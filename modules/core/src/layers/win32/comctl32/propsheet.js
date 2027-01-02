@@ -313,6 +313,64 @@ const wizardFlags = flags=>(flags & (PSH_WIZARD | PSH_WIZARD_LITE | PSH_WIZARD97
  */
 
 /**
+ * The sheet's template: the caption, and its controls where the sheet
+ * will lay them out once it knows its pages.
+ *
+ * @param {number} flags @param {string} caption
+ */
+const sheetTemplate = (flags, caption)=>{
+    const shown = (/** @type {boolean} */ on)=>(on ? WS_VISIBLE : 0);
+    // A Wizard97 header, shown for the pages that have one: the band,
+    // its title and subtitle, and the line under it.
+    /** @type {[number, string | number, string, number][]} */
+    const header = (flags & (PSH_WIZARD97 | PSH_WIZARD97_OLD)) !== 0
+        ? [
+            [IDC_HEADER_BAND, 0x82, '', SS_NOPREFIX],
+            [IDC_HEADER_TITLE, 0x82, '', SS_NOPREFIX],
+            [IDC_HEADER_SUBTITLE, 0x82, '', SS_NOPREFIX],
+            [IDC_SUNKEN_LINEHEADER, 0x82, '', SS_ETCHEDHORZ],
+        ]
+        : [];
+    /** @type {[number, string | number, string, number][]} id, class, text, style */
+    const controls = wizardFlags(flags)
+        ? [
+            ...header,
+            [IDC_TABCONTROL, 'SysTabControl32', '', WS_CLIPSIBLINGS],
+            [IDC_BACK_BUTTON, 0x80, '< &Back', WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON],
+            [IDC_NEXT_BUTTON, 0x80, '&Next >', WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON],
+            [IDC_FINISH_BUTTON, 0x80, 'Finish',
+                shown((flags & PSH_WIZARDHASFINISH) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
+            [IDCANCEL, 0x80, 'Cancel', WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON],
+            [IDHELP, 0x80, '&Help',
+                shown((flags & PSH_HASHELP) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
+            [IDC_SUNKEN_LINE, 0x82, '', WS_VISIBLE | SS_ETCHEDHORZ],
+        ]
+        : [
+            [IDC_TABCONTROL, 'SysTabControl32', '',
+                WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | WS_GROUP],
+            [IDOK, 0x80, 'OK', WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON],
+            [IDCANCEL, 0x80, 'Cancel', WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON],
+            [IDC_APPLY_BUTTON, 0x80, '&Apply', shown((flags & PSH_NOAPPLYNOW) === 0)
+                | WS_DISABLED | WS_TABSTOP | BS_PUSHBUTTON],
+            [IDHELP, 0x80, '&Help',
+                shown((flags & PSH_HASHELP) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
+        ];
+    const style = (flags & PSH_MODELESS) !== 0 ? SHEET_STYLE | WS_VISIBLE : SHEET_STYLE;
+    return dialogTemplate({ style, title: caption, font: SHEET_FONT, box: [0, 0, 212, 188],
+        items: controls.map(([id, type, text, itemStyle])=>({ id, type, text,
+            style: itemStyle, box: [0, 0, BUTTON.width, BUTTON.height] })) });
+};
+
+/** The dialogs of a sheet and of a wizard as comctl32.dll has them among its resources, by their
+ * numbers there: MFC takes the font of a program's pages from them. */
+const RT_DIALOG_SHEET = 1006;
+const RT_DIALOG_WIZARD = 1020;
+export const SHEET_RESOURCES = Object.freeze([
+    { type: RT_DIALOG, id: RT_DIALOG_SHEET, bytes: sheetTemplate(0, '') },
+    { type: RT_DIALOG, id: RT_DIALOG_WIZARD, bytes: sheetTemplate(PSH_WIZARD, '') },
+]);
+
+/**
  * @param {SheetHost} host
  */
 export function createPropertySheetFunctions(host){
@@ -610,55 +668,6 @@ export function createPropertySheetFunctions(host){
 
     /** @param {Sheet} sheet @param {number} id */
     const item = (sheet, id)=>api('GetDlgItem', [sheet.hwnd, id]) >>> 0;
-
-    /**
-     * The sheet's template: the caption, and its controls where the sheet
-     * will lay them out once it knows its pages.
-     *
-     * @param {number} flags @param {string} caption
-     */
-    const sheetTemplate = (flags, caption)=>{
-        const shown = (/** @type {boolean} */ on)=>(on ? WS_VISIBLE : 0);
-        // A Wizard97 header, shown for the pages that have one: the band,
-        // its title and subtitle, and the line under it.
-        /** @type {[number, string | number, string, number][]} */
-        const header = (flags & (PSH_WIZARD97 | PSH_WIZARD97_OLD)) !== 0
-            ? [
-                [IDC_HEADER_BAND, 0x82, '', SS_NOPREFIX],
-                [IDC_HEADER_TITLE, 0x82, '', SS_NOPREFIX],
-                [IDC_HEADER_SUBTITLE, 0x82, '', SS_NOPREFIX],
-                [IDC_SUNKEN_LINEHEADER, 0x82, '', SS_ETCHEDHORZ],
-            ]
-            : [];
-        /** @type {[number, string | number, string, number][]} id, class, text, style */
-        const controls = wizardFlags(flags)
-            ? [
-                ...header,
-                [IDC_TABCONTROL, 'SysTabControl32', '', WS_CLIPSIBLINGS],
-                [IDC_BACK_BUTTON, 0x80, '< &Back', WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON],
-                [IDC_NEXT_BUTTON, 0x80, '&Next >', WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON],
-                [IDC_FINISH_BUTTON, 0x80, 'Finish',
-                    shown((flags & PSH_WIZARDHASFINISH) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
-                [IDCANCEL, 0x80, 'Cancel', WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON],
-                [IDHELP, 0x80, '&Help',
-                    shown((flags & PSH_HASHELP) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
-                [IDC_SUNKEN_LINE, 0x82, '', WS_VISIBLE | SS_ETCHEDHORZ],
-            ]
-            : [
-                [IDC_TABCONTROL, 'SysTabControl32', '',
-                    WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | WS_GROUP],
-                [IDOK, 0x80, 'OK', WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON],
-                [IDCANCEL, 0x80, 'Cancel', WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON],
-                [IDC_APPLY_BUTTON, 0x80, '&Apply', shown((flags & PSH_NOAPPLYNOW) === 0)
-                    | WS_DISABLED | WS_TABSTOP | BS_PUSHBUTTON],
-                [IDHELP, 0x80, '&Help',
-                    shown((flags & PSH_HASHELP) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
-            ];
-        const style = (flags & PSH_MODELESS) !== 0 ? SHEET_STYLE | WS_VISIBLE : SHEET_STYLE;
-        return dialogTemplate({ style, title: caption, font: SHEET_FONT, box: [0, 0, 212, 188],
-            items: controls.map(([id, type, text, itemStyle])=>({ id, type, text,
-                style: itemStyle, box: [0, 0, BUTTON.width, BUTTON.height] })) });
-    };
 
     /**
      * A copy of a page's template made a control of the sheet: a child with

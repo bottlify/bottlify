@@ -19,6 +19,8 @@ import { utf8 } from '../../../system/text.js';
  * than read. It is pure, so an image can be built and checked without a guest.
  */
 
+import { UI_LANGUAGE } from './resources.js';
+
 const DOS_MAGIC = 0x5a4d; // "MZ"
 const PE_SIGNATURE = 0x00004550; // "PE\0\0"
 const MACHINE_I386 = 0x014c;
@@ -124,6 +126,21 @@ const DEFAULT_ORDINAL_BASE = 1;
  */
 
 /**
+ * @typedef {{ type: number, id: number, bytes: Uint8Array }} ModuleResource
+ */
+
+/** Under which a library's table names its resources (`ModuleResource[]`). */
+export const RESOURCES = Symbol('resources');
+
+/** A node of a resource directory and an entry of one, and what a leaf says of its bytes. */
+const RESOURCE_NODE = 16;
+const RESOURCE_ENTRY = 8;
+const RESOURCE_LEAF = 16;
+const RESOURCE_SUBDIRECTORY = 0x80000000;
+/** Each resource's bytes start on a dword, as a resource compiler lays them. */
+const RESOURCE_ALIGN = 4;
+
+/**
  * @typedef {Object} SynthesisedModule
  * @property {Uint8Array} bytes            The whole image, ready to be written at `base`.
  * @property {number} size                 SizeOfImage; equals bytes.length.
@@ -151,6 +168,8 @@ const DEFAULT_ORDINAL_BASE = 1;
  * @param {boolean} [options.long]
  *   The module serves an x86-64 process: its trampolines open with a no-op
  *   that is one in long mode (`LONG_HOT_PATCH_PROLOGUE`).
+ * @param {ModuleResource[]} [options.resources]
+ *   What a program finds in the library by FindResource, each in the user interface's language.
  * @returns {SynthesisedModule}
  */
 export function synthesiseModule(options){
@@ -221,7 +240,7 @@ function fixups(entry, rva, base, long, layout, view){
 }
 
 /** @param {Parameters<typeof synthesiseModule>[0]} options */
-function layoutOf({ name, base, exports, entryPoint }){
+function layoutOf({ name, base, exports, entryPoint, resources = [] }){
     requireAscii(name, 'module name');
     const entryIndex = entryPoint === undefined ? -1
         : exports.findIndex(entry=>entry.name === entryPoint);
@@ -279,6 +298,10 @@ function layoutOf({ name, base, exports, entryPoint }){
             addresses[index] = base + trampolinesRva + index * TRAMPOLINE_STRIDE;
         }
     }
+    // What the library has for FindResource, read-only after its code.
+    const resourceRva = resources.length === 0 ? 0 : align(cursor, TRAMPOLINE_STRIDE);
+    const resourceSize = resourceSizeOf(resources);
+    cursor = resourceRva === 0 ? cursor : resourceRva + resourceSize;
     const sectionSize = cursor - SECTION_RVA;
 
     // The variables, on the pages after the code -- outside the directory's
@@ -309,18 +332,70 @@ function layoutOf({ name, base, exports, entryPoint }){
         new Set(exports.filter(entry=>entry.unlisted).map(entry=>entry.name)),
         ordinalBase, functionCount) };
     return {
-        summary, sectionSize, dataSize, exportDirectorySize, stringsRva,
+        summary, sectionSize, dataSize, exportDirectorySize, stringsRva, resourceRva, resourceSize,
         table, trampolinesRva, functionsRva, namesRva, nameOrdinalsRva, ordinalBase, functionCount,
     };
+}
+
+/** The types among some resources, in the order a directory keeps them. @param {ModuleResource[]} of */
+const typesOf = of=>[...new Set(of.map(({ type })=>type))].sort((a, b)=>a - b);
+
+/** How many bytes the directory of some resources takes before their own. @param {ModuleResource[]} of */
+const resourceTreeSize = of=>RESOURCE_NODE + typesOf(of).length * (RESOURCE_ENTRY + RESOURCE_NODE)
+    + of.length * (RESOURCE_ENTRY + RESOURCE_NODE + RESOURCE_ENTRY + RESOURCE_LEAF);
+
+/** @param {ModuleResource[]} of */
+const resourceSizeOf = of=>(of.length === 0 ? 0
+    : of.reduce((end, { bytes })=>align(end, RESOURCE_ALIGN) + bytes.length, resourceTreeSize(of)));
+
+/**
+ * Writes the resource directory at `rva`: types, the ids of each, one language of each id, then
+ * where each one's bytes lie, and the bytes.
+ *
+ * @param {Uint8Array} bytes @param {DataView} view @param {number} rva @param {ModuleResource[]} of
+ */
+function writeResources(bytes, view, rva, of){
+    let next = 0;
+    let data = resourceTreeSize(of);
+    /** A node of `count` entries; answers where the first is. @param {number} count */
+    const node = count=>{
+        const at = next;
+        view.setUint16(rva + at + 14, count, true); // NumberOfIdEntries
+        next += RESOURCE_NODE + count * RESOURCE_ENTRY;
+        return at + RESOURCE_NODE;
+    };
+    /** @param {number} at @param {number} id @param {number} to */
+    const entry = (at, id, to)=>{
+        view.setUint32(rva + at, id, true);
+        view.setUint32(rva + at + 4, to >>> 0, true);
+    };
+    const types = typesOf(of);
+    const top = node(types.length);
+    types.forEach((type, t)=>{
+        entry(top + t * RESOURCE_ENTRY, type, next | RESOURCE_SUBDIRECTORY);
+        const ours = of.filter(one=>one.type === type).sort((a, b)=>a.id - b.id);
+        const ids = node(ours.length);
+        ours.forEach((one, n)=>{
+            entry(ids + n * RESOURCE_ENTRY, one.id, next | RESOURCE_SUBDIRECTORY);
+            const language = node(1);
+            entry(language, UI_LANGUAGE, next);
+            data = align(data, RESOURCE_ALIGN);
+            view.setUint32(rva + next, rva + data, true); // OffsetToData, an RVA
+            view.setUint32(rva + next + 4, one.bytes.length, true);
+            next += RESOURCE_LEAF;
+            bytes.set(one.bytes, rva + data);
+            data += one.bytes.length;
+        });
+    });
 }
 
 /**
  * @param {Parameters<typeof synthesiseModule>[0]} options
  * @param {ReturnType<typeof layoutOf>} layout
  */
-function materialise({ name, base, exports, long = false }, layout){
+function materialise({ name, base, exports, resources = [], long = false }, layout){
     const {
-        summary, sectionSize, dataSize, exportDirectorySize, stringsRva,
+        summary, sectionSize, dataSize, exportDirectorySize, stringsRva, resourceRva, resourceSize,
         table, trampolinesRva, functionsRva, namesRva, nameOrdinalsRva, ordinalBase, functionCount,
     } = layout;
     const { size, exportDirectoryRva, entryPointRva, dataRva } = summary;
@@ -329,8 +404,9 @@ function materialise({ name, base, exports, long = false }, layout){
     const view = new DataView(bytes.buffer);
     writeHeaders(bytes, view, {
         base, size, sectionSize, dataRva, dataSize,
-        exportDirectoryRva, exportDirectorySize, entryPointRva, long,
+        exportDirectoryRva, exportDirectorySize, entryPointRva, long, resourceRva, resourceSize,
     });
+    resourceRva !== 0 && writeResources(bytes, view, resourceRva, resources);
 
     exports.forEach((entry, index)=>{
         const slot = trampolinesRva + index * TRAMPOLINE_STRIDE;
@@ -678,6 +754,8 @@ function assignOrdinals(exports, ordinals){
  * @param {number} layout.exportDirectoryRva
  * @param {number} layout.exportDirectorySize
  * @param {number} layout.entryPointRva
+ * @param {number} [layout.resourceRva]  Zero or none for no resources.
+ * @param {number} [layout.resourceSize]
  * @param {boolean} [layout.long]  a 64-bit process's module: PE32+, as the program
  *     that walks its headers itself (a packer finding its imports) reads them
  * @param {{ base: number, importDirectoryRva: number, importDirectorySize: number,
@@ -730,6 +808,8 @@ function writeHeaders(bytes, view, layout){
         view.setUint32(optional + 108, 16, true); // NumberOfRvaAndSizes
         view.setUint32(optional + 112, layout.exportDirectoryRva, true);
         view.setUint32(optional + 116, layout.exportDirectorySize, true);
+        view.setUint32(optional + 128, layout.resourceRva ?? 0, true);
+        view.setUint32(optional + 132, layout.resourceSize ?? 0, true);
         if (layout.program)
         {
             view.setUint32(optional + 120, layout.program.importDirectoryRva, true);
@@ -763,6 +843,8 @@ function writeHeaders(bytes, view, layout){
     view.setUint32(optional + 92, 16, true); // NumberOfRvaAndSizes
     view.setUint32(optional + 96, layout.exportDirectoryRva, true);
     view.setUint32(optional + 100, layout.exportDirectorySize, true);
+    view.setUint32(optional + 112, layout.resourceRva ?? 0, true);
+    view.setUint32(optional + 116, layout.resourceSize ?? 0, true);
     if (layout.program)
     {
         view.setUint32(optional + 104, layout.program.importDirectoryRva, true);

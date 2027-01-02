@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { imagePlacementOf, installedHeaders, synthesiseModule, synthesiseProgram }
     from './synth.js';
 import { parsePe, readExports, readImports, rvaToFileOffset } from './pe.js';
+import { findResource } from './resources.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
 const BASE = 0x70000000;
@@ -764,5 +765,31 @@ test('AMD64 export jumps reach distant targets without clobbering the next slot'
                 [0x66, 0x90, 0xff, 0x25, 0, 0, 0, 0]);
             assert.equal(view.getBigUint64(0x1008, true), BigInt(target));
         }
+    }
+});
+
+test('what a library has for FindResource is found in its image, and nothing else is', ()=>{
+    const resources = [{ type: 5, id: 1020, bytes: Uint8Array.of(4, 5) },
+        { type: 9, id: 3, bytes: Uint8Array.of(6) },
+        { type: 5, id: 1006, bytes: Uint8Array.of(1, 2, 3) }];
+    for (const long of [false, true])
+    {
+        const options = { name: 'some.dll', base: 0x10000000, long,
+            exports: [{ name: 'Works', target: 0x20000000 },
+                { name: 'variable', data: Uint8Array.of(7, 7) }] };
+        const { bytes, addressOf } = synthesiseModule({ ...options, resources });
+        const image = parsePe(bytes, { wide: true });
+        for (const { type, id, bytes: own } of resources)
+        {
+            const found = /** @type {any} */ (findResource(bytes, image, type, id));
+            assert.deepEqual([...bytes.subarray(found.rva, found.rva + found.size)], [...own]);
+        }
+        assert.equal(findResource(bytes, image, 5, 1007), null);
+        assert.equal(findResource(bytes, image, 6, 1006), null);
+        const variable = /** @type {number} */ (addressOf('variable')) - options.base;
+        assert.deepEqual([...bytes.subarray(variable, variable + 2)], [7, 7]);
+
+        const without = synthesiseModule(options).bytes;
+        assert.equal(findResource(without, parsePe(without, { wide: true }), 5, 1006), null);
     }
 });

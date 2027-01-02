@@ -23,6 +23,10 @@ import { programInPlaceOf } from '../layers/win32/programs/table.js';
 import { RT_MANIFEST, WHOLE_READ_BYTES, fillFileRange, walkFile } from './libraries.js';
 import { supportedOsOf } from '../layers/win32/kernel32/versions.js';
 
+/** What is read for a module's resources: of a library of ours, the image it is made as, made now
+ * where the program named it. @param {any} module @param {boolean} named */
+const readFor = (module, named)=>module?.resourceImage?.(named) ?? module;
+
 /**
  * How a program reaches a module's resources by the instance it holds.
  *
@@ -63,7 +67,7 @@ export function resourceLookup(main, byBase, dataFiles = new Map(), viewMemory){
         }
         return (instance & 3) !== 0
             ? dataFiles.get(wholeAddress(instance)) ?? null
-            : byBase.get(wholeAddress(instance)) ?? null;
+            : readFor(byBase.get(wholeAddress(instance)), true) ?? null;
     };
     /** The handle is the address of the live data entry. A null
      * instance or another loaded image need not own that entry.
@@ -87,8 +91,9 @@ export function resourceLookup(main, byBase, dataFiles = new Map(), viewMemory){
         {
             return program;
         }
-        for (const module of byBase.values())
+        for (const loaded of byBase.values())
         {
+            const module = readFor(loaded, false);
             if (contains(module, handle))
             {
                 return module;

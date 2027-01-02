@@ -13,7 +13,8 @@
  * loading it, letting it go - is the module table's and the loader's.
  */
 
-import { imagePlacementOf, installedHeaders } from '../layers/loader/internal/synth.js';
+import { RESOURCES, imagePlacementOf, installedHeaders } from '../layers/loader/internal/synth.js';
+import { parsePe } from '../layers/loader/internal/pe.js';
 import { libraryPlaces } from './library-layout.js';
 
 /**
@@ -298,19 +299,32 @@ export function createSystemModules(host){
             (own.granules[1] - own.granules[0]) * GRANULE, installed);
         /** @type {import('../layers/win32/kernel32/routine-faults.js').Routine[]} */
         const routines = [];
+        /** Its image, where it has resources to be found in it. @type {{ image: any }} */
+        const holds = { image: null };
         const held = loader.hold({ name, base, size, long, region, exportsAt: ()=>{
             const table = tableOf();
+            const resources = /** @type {any} */ (table)[RESOURCES];
             const { made: exports, taken } = inPlace(region, own, ()=>
                 exportsOf(name, table, qualified=>leftOutAt64.push(qualified)));
             return { exports, entryPoint: 'DllMain' in table ? 'DllMain' : undefined,
+                resources,
                 headers: installed ? installedHeaders(installed, base) ?? undefined : undefined,
                 written: (/** @type {any} */ module)=>{
+                    holds.image = resources ? { base,
+                        image: parsePe(module.bytes, { wide: true }) } : null;
                     unbroken(table, exports, module.ownAddressOf);
                     routines.push(...routinesOf(exports, module.ownAddressOf));
                     places.took?.(region, { ...taken, granules: Math.ceil(module.size / GRANULE) });
                 } };
         } });
-        return recordOf(name, base, size, held, routines);
+        const record = recordOf(name, base, size, held, routines);
+        return Object.assign(record, {
+            /** @param {boolean} named  Whether a program asks it of this one. */
+            resourceImage: named=>{
+                // Made by its record, which keeps what the loader made of it.
+                named && record.addressOf('');
+                return holds.image;
+            } });
     };
 
     /**

@@ -389,6 +389,7 @@ export function createLoaderModule(){
                  *     region?: string, exportsAt: () => {
                  *         exports: import('./internal/synth.js').SynthExport[],
                  *         entryPoint?: string, headers?: Uint8Array,
+                 *         resources?: import('./internal/synth.js').ModuleResource[],
                  *         written?: (module: any) => void } }} options
                  * @returns {{ placed: () => boolean, place: () =>
                  *     (Omit<ReturnType<typeof synthesiseModule>, 'bytes'>
@@ -401,8 +402,9 @@ export function createLoaderModule(){
                     const record = { base, entryPoint: 0, unresolved: [], name };
                     took(record);
                     return deferredPlacement(()=>{
-                        const { exports, entryPoint, headers, written } = exportsAt();
-                        const module = synthesiseModule({ name, base, exports, entryPoint, long });
+                        const { exports, entryPoint, headers, resources, written } = exportsAt();
+                        const module = synthesiseModule({ name, base, exports, entryPoint, long,
+                            resources });
                         if (module.size > size)
                         {
                             throw new Error(`loader: ${region} came out ${module.size} bytes,`

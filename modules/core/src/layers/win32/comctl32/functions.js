@@ -16,7 +16,8 @@ import { DATA_ORDINALS, createDataStructureFunctions } from './dpa.js';
 import { createFlatScrollBarFunctions } from './flatsb.js';
 import { createHelperFunctions } from './helpers.js';
 import { createImageListFunctions } from './imagelist-stream.js';
-import { createPropertySheetFunctions } from './propsheet.js';
+import { RESOURCES } from '../../loader/internal/synth.js';
+import { SHEET_RESOURCES, createPropertySheetFunctions } from './propsheet.js';
 import { createSubclassFunctions } from './subclass.js';
 import { DLLVERSIONINFO2, INITCOMMONCONTROLSEX, fieldsIn } from './structs.js';
 import { TRACKMOUSEEVENT, structIn, userLayouts } from '../user32/structs.js';
@@ -141,13 +142,13 @@ export function commonControlsFaces(host){
     const system = Object.fromEntries(Object.entries(table)
         .filter(([name])=>!VERSION_6_EXPORTS.includes(name)));
     return {
-        system: { ...system, DllGetVersion: signed(
+        system: { ...system, [RESOURCES]: SHEET_RESOURCES, DllGetVersion: signed(
             'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             dllGetVersion(host, VERSION_5)),
         RegisterClassNameW: signed(
             'BOOL RegisterClassNameW(LPCWSTR className)',
             registerClassName(host, CLASSES_5)) },
-        assembly: { ...table, DllGetVersion: signed(
+        assembly: { ...table, [RESOURCES]: SHEET_RESOURCES, DllGetVersion: signed(
             'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             dllGetVersion(host, VERSION_6)),
         RegisterClassNameW: signed(
