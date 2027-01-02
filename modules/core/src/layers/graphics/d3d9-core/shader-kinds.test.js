@@ -16,10 +16,14 @@ import { readFileSync } from 'node:fs';
 import { NOT_TAKEN, VERSIONS, shadersOf } from './shader-kinds.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL('./d3d9.wasm', import.meta.url)));
-/** The core with no GPU: each thing it asks for is a function that does nothing. */
-const core = /** @type {any} */ (new WebAssembly.Instance(wasm, Object.fromEntries(Object.entries(
-    Object.groupBy(WebAssembly.Module.imports(wasm), one=>one.module)).map(([name, all])=>
-    [name, Object.fromEntries((all ?? []).map(one=>[one.name, ()=>0]))]))).exports);
+/** The core with no GPU: each thing it asks for is a function that does nothing.
+ * @type {Record<string, Record<string, () => number>>} */
+const nothing = {};
+for (const { module, name } of WebAssembly.Module.imports(wasm))
+{
+    (nothing[module] ??= {})[name] = ()=>0;
+}
+const core = /** @type {any} */ (new WebAssembly.Instance(wasm, nothing).exports);
 
 for (const [version, of] of VERSIONS)
 {
