@@ -2518,7 +2518,7 @@ pub unsafe extern "C" fn uniforms(state: *const State, slots: *const u32, count:
     let s = &*state;
     let mut derived = None;
     for i in 0..count {
-        let from = slots.add(i*5);
+        let from = slots.add(shader::VECTORS_AT + i*5);
         let source = *from as usize;
         for k in 0..4 {
             let value = if *from >= shader::DERIVED {

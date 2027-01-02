@@ -117,7 +117,7 @@ impl Shader<'_> {
 
     fn slot_anew(&mut self, data: [u32; 5]) -> Option<usize> {
         let k = self.count;
-        self.slots.get_mut(..TEXTURES_AT)?.get_mut(5 * k..5 * k + 5)?.copy_from_slice(&data);
+        self.slots.get_mut(VECTORS_AT + 5 * k..)?.get_mut(..5)?.copy_from_slice(&data);
         self.count += 1;
         Some(k)
     }

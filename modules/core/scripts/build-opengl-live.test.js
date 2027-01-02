@@ -42,7 +42,7 @@ import { glRun } from '../src/layers/graphics/opengl/run.fixture.js';
 import { roomy } from '../src/layers/cache/testing.fixture.js';
 
 /** Of a pipeline's table: where its textures, and the count of its vec4s, lie (shader.rs). */
-const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [2560, 2576, 2597];
+const [TEXTURES_AT, COUNT_AT, VECTORS_AT, SLOT_WORDS] = [0, 16, 37, 2597];
 const url = new URL('../src/layers/graphics/opengl-core/live/renderer.wasm', import.meta.url);
 const module = new WebAssembly.Module(readFileSync(url));
 /** How many commands were played, negative where one of them was left out. */
@@ -153,7 +153,7 @@ test('two draws share one list, shader layout, bindings and equal uniforms', ()=
 test('a draw\'s uniforms are written anew only where a bit of them differs', ()=>{
     const c = context();
     // The first vector is the current colour, the others constants.
-    new Uint32Array(c.memory.buffer, c.layout, 2).set([COLOUR, 1]);
+    new Uint32Array(c.memory.buffer, c.layout + VECTORS_AT*4, 2).set([COLOUR, 1]);
     const params = new Uint32Array(c.memory.buffer, c.state[PARAMS], 512);
     const colour = (...rgba)=>record('glColor4f',
         ...new Uint32Array(Float32Array.from(rgba).buffer));
@@ -229,7 +229,7 @@ test('the fixed shader packs only live fields and respects dynamic offset alignm
     assert.deepEqual(linked.blocks, [{ binding: 0, size: 96, offset: 0 }]);
     assert.doesNotMatch(linked.code, /uniforms\.transform/);
     c.vectors[0] = 17;
-    new Uint32Array(c.memory.buffer, c.layout, 2).set([COLOUR, 1]);
+    new Uint32Array(c.memory.buffer, c.layout + VECTORS_AT*4, 2).set([COLOUR, 1]);
     assert.equal(c.play(triangle, record('glColor4f', ...floats(1, 0, 0, 1)), triangle), 3);
     assert.equal(c.draws[1][2], 512);
     c.vectors[0] = 513;
@@ -6764,7 +6764,7 @@ test('point size changes keep one instance pipeline and leave triangles and line
     const at = new Uint32Array(c.memory.buffer, c.state.byteOffset, c.wasm.context_words())
         .indexOf(floats(7)[0]);
     assert.ok(at > 0);
-    new Uint32Array(c.memory.buffer, c.layout, 2).set([at, 1]);
+    new Uint32Array(c.memory.buffer, c.layout + VECTORS_AT*4, 2).set([at, 1]);
     c.play(record('glPointSize', ...floats(1)));
     assert.equal(c.play(points, record('glPointSize', ...floats(3)), points,
         record('glPointSize', ...floats(42)), points,
@@ -7093,15 +7093,22 @@ async function glslPair(t, deviceOptions, twinCounts = false){
     const { directRoot } = await import('../src/layers/graphics/opengl-core/live/direct.mjs');
     fetch.mock.restore();
     const memory = new WebAssembly.Memory({ initial: 512, maximum: 32768, shared: true });
-    const owned = new Set();
+    const owned = new Map();
+    /** What was given back, by its size. @type {Map<number, number[]>} */
+    const spare = new Map();
     let next = 65536;
     const run = { memory, place(size){
-        const address = next;
-        next += (size+15)&~15;
+        const address = spare.get(size)?.pop() ?? next;
+        address === next && (next += (size+15)&~15);
         assert.ok(next <= memory.buffer.byteLength);
-        owned.add(address);
+        owned.set(address, size);
         return address;
-    }, give(address){ assert.ok(owned.delete(address), 'unknown allocation '+address); } };
+    }, give(address){
+        const size = owned.get(address);
+        assert.ok(owned.delete(address), 'unknown allocation '+address);
+        spare.has(size) || spare.set(size, []);
+        spare.get(size).push(address);
+    } };
     const fake = createFakeDevice(deviceOptions);
     const { device, queue } = fake;
     device.queue = queue;
@@ -7142,7 +7149,9 @@ async function glslPair(t, deviceOptions, twinCounts = false){
         next = memory.buffer.byteLength;
         memory.grow(1024);
     };
-    return { lost, gl, js, send, both, owned, fake, play, grow, allocated: ()=>next };
+    /** The bytes that are taken. */
+    const held = ()=>[...owned.values()].reduce((all, size)=>all + size, 0);
+    return { lost, gl, js, send, both, owned, held, fake, play, grow, allocated: ()=>next };
 }
 
 function glslProgram(gl, vs, fs){
@@ -7518,6 +7527,54 @@ test('an assembled colour is held from nought to one where every target has it s
             .descriptor;
         assert.equal(code.includes('col=clamp('), held, `0x${format.toString(16)}`);
     }
+});
+
+test('the stack of a context has its room past the constants of the core', ()=>{
+    // `dylink.0` begins with how many bytes of data the module has (type 1 and a length first).
+    const [section] = WebAssembly.Module.customSections(new WebAssembly.Module(readFileSync(url)),
+        'dylink.0');
+    const bytes = new Uint8Array(section);
+    const size = (bytes[2] & 127) + (bytes[3] & 127) * 2 ** 7 + (bytes[4] & 127) * 2 ** 14;
+    assert.ok(bytes[0] === 1 && size > 65536, `${size} bytes of constants`);
+    assert.ok(STATE_AT - size >= 16 * 1024, `${STATE_AT - size} bytes of stack`);
+});
+
+test('a program that is deleted leaves no pipeline behind, and the others keep theirs', async t=>{
+    const { gl, lost, fake, held } = await glslPair(t);
+    const vertex = 'void main(){gl_Position=gl_Vertex;}';
+    const made = k=>{
+        const id = glslProgram(gl, vertex, `void main(){gl_FragColor=vec4(${k}.0);}`);
+        gl.glGetAttachedShaders(id).forEach(shader=>gl.glDeleteShader(shader));
+        return id;
+    };
+    const draws = id=>{
+        gl.glUseProgram(id);
+        gl.glRectf(-1, -1, 1, 1);
+    };
+    const kept = [made(1), made(2), made(3)];
+    const pipelines = ()=>fake.count('createRenderPipeline');
+    kept.forEach(draws);
+    gl.glFinish();
+    const gone = count=>{
+        for (let k = 0; k < count; k++)
+        {
+            const id = made(k);
+            draws(id);
+            // One that is in use goes with the next that is, and a draw that waits is drawn.
+            gl.glDeleteProgram(id);
+            k % 50 === 49 && gl.swap();
+        }
+    };
+    gone(100);
+    const before = held();
+    gone(1200);
+    assert.equal(fake.count('draw') + fake.count('drawIndexed'), 3 + 1300);
+    assert.ok(held() - before < 65536, `${held() - before} bytes more`);
+    assert.equal(pipelines(), 3 + 1300);
+    kept.forEach(draws);
+    gl.glFinish();
+    assert.equal(pipelines(), 3 + 1300, 'those of the programs that are there are there');
+    assert.deepEqual(lost, []);
 });
 
 test('an attribute that is an array has a location each element, and is listed as one', async t=>{

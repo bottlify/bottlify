@@ -108,7 +108,7 @@ pub(super) fn made_for(word: u32) -> u32 {
 impl Shader<'_> {
     fn slot(&mut self, data: [u32; 5]) -> Option<usize> {
         for k in 0..self.count {
-            if self.slots[5 * k..5 * k + 5] == data {
+            if self.slots[VECTORS_AT + 5 * k..][..5] == data {
                 return Some(k);
             }
         }
@@ -116,7 +116,7 @@ impl Shader<'_> {
         if k >= VECTORS {
             return None;
         }
-        self.slots[5 * k..5 * k + 5].copy_from_slice(&data);
+        self.slots[VECTORS_AT + 5 * k..][..5].copy_from_slice(&data);
         self.count += 1;
         Some(k)
     }
@@ -1206,10 +1206,10 @@ unsafe fn clean(at: u32, len: u32) -> Option<String> {
     String::from_utf8(text).ok()
 }
 
-// What a pipeline's draws gather: `VECTORS` slots of five words, a word of each texture bound, the vec4s
-// of these and those of a program of GLSL before them. After it, for the adapter: where the text
-// is, and the text itself for `link_over`.
-pub const TEXTURES_AT: usize = VECTORS * 5;
+// What a pipeline's draws gather: a word of each texture bound, the vec4s of its uniforms and those
+// of a program of GLSL before them; for the adapter, where the text is, and the text itself for
+// `link_over`; and last, as a pipeline keeps no more than it has, five words of each vec4.
+pub const TEXTURES_AT: usize = 0;
 /// An ARB program's parameters are 256, and the other stage has its own.
 pub const VECTORS: usize = 512;
 /// The textures a pipeline binds: all a stage may read by GL_MAX_TEXTURE_IMAGE_UNITS.
@@ -1219,7 +1219,8 @@ pub const LEAD_AT: usize = COUNT_AT + 1;
 const TEXT_AT: usize = LEAD_AT + 1;
 /// How many buffers and images the fragment stage writes, and a word of each (`glsl_kept.rs`).
 const KEPT_AT: usize = TEXT_AT + 2;
-const SLOT_WORDS: usize = KEPT_AT + 1 + glsl::MOST;
+pub const VECTORS_AT: usize = KEPT_AT + 1 + glsl::MOST;
+const SLOT_WORDS: usize = VECTORS_AT + 5 * VECTORS;
 
 /// The text of the state's pipeline, `slots` filled for its draws: its length, or an error below.
 #[no_mangle]

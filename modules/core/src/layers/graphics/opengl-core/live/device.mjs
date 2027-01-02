@@ -43,7 +43,7 @@ const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
 /** The first name of the core's own stores (named.rs OWN). */
 const SCRATCH = 0xd5c05a00 | 0;
-const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
+const [COUNT_AT, KEPT_AT, VECTORS_AT, SLOT_WORDS] = [16, 20, 37, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
@@ -952,21 +952,25 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** A call of the module's in a stack for shaders (`bridge.mjs`). @type {any} */
     const inDeepStack = holder?.deep
         ?? ((/** @type {any} */ call, /** @type {any[]} */ ...args)=>call(...args));
-    /** The text of the state's pipeline, what its draws gather put in a place. @param {any} slot */
-    function translate(slot){
-        const size = inDeepStack(wasm.link, s.byteOffset, slot);
+    /** The text of the state's pipeline, and what its draws gather in a place of its length. */
+    function translate(){
+        const room = run.place(SLOT_WORDS*4, ROOM);
+        const size = inDeepStack(wasm.link, s.byteOffset, room);
         if (size <= 0)
         {
-            run.give(slot);
+            run.give(room);
             throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
         }
-        const words = new Uint32Array(run.memory.buffer, slot, SLOT_WORDS);
+        const words = new Uint32Array(run.memory.buffer, room, SLOT_WORDS).slice();
+        run.give(room);
         const [count, lead, text, owner] = words.subarray(COUNT_AT);
         const code = utf8.decode(new Uint8Array(run.memory.buffer, text, size).slice());
         wasm.link_over(owner);
-        const sampled = [...words.subarray(TEXTURES_AT, COUNT_AT)]
+        const slot = run.place((VECTORS_AT + 5*count)*4, ROOM);
+        new Uint32Array(run.memory.buffer, slot).set(words.subarray(0, VECTORS_AT + 5*count));
+        const sampled = [...words.subarray(0, COUNT_AT)]
             .map((encoded, unit)=>({ unit, encoded, target: VIEWS[encoded >>> 28] }));
-        return { code, textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16,
+        return { slot, code, textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16,
             written: [...words.subarray(KEPT_AT+1, KEPT_AT+1+words[KEPT_AT])] };
     }
     /** @type {any} */
@@ -1038,8 +1042,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             streams[s[a+6]].attributes.push({ shaderLocation: location++,
                 offset: s[a+7], format });
         }
-        const slot = run.place(SLOT_WORDS*4, ROOM);
-        const linked = translate(slot);
+        const linked = translate();
+        const { slot } = linked;
         const module = gpu.createShaderModule({ code: linked.code });
         const group = readLayout(linked, 3);
         /** @param {any} at */
@@ -1084,7 +1088,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         return slot;
     }
 
-    const letPipelinesGo = ()=>pipelines.forEach((p, id)=>run.give(p.slot, pipelines.delete(id)));
+    /** @param {any} p @param {number} id */
+    const letPipelineGo = (p, id)=>run.give(p.slot, pipelines.delete(id));
     /** A bind group a draw is about to use. @param {number} id */
     function groupFor(id){
         const bound = groups.get(id);
@@ -1510,16 +1515,15 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     }
     /** A compute program's pipeline, among those of draws. @param {number} id */
     function createKernel(id){
-        const slot = run.place(SLOT_WORDS*4, ROOM);
-        const linked = translate(slot);
+        const linked = translate();
         const group = readLayout(linked, 4);
         const written = linked.written.length ? storeLayout(linked.written, 4) : null;
-        pipelines.set(id, { ...linked, slot, group, written, handle: gpu.createComputePipeline({
+        pipelines.set(id, { ...linked, group, written, handle: gpu.createComputePipeline({
             layout: gpu.createPipelineLayout({
                 bindGroupLayouts: written ? [group, written] : [group] }),
             compute: { module: gpu.createShaderModule({ code: linked.code,
                 label: 'gl-rust:compute' }), entryPoint: 'computeMain' } }) });
-        return slot;
+        return linked.slot;
     }
     /** @param {any} w @param {number} i @param {number} id @param {number} bound */
     function compute(w, i, id, bound){
@@ -1761,7 +1765,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             closed = true;
             flush();
             wasm.release_context(s.byteOffset);
-            letPipelinesGo();
+            pipelines.forEach(letPipelineGo);
             for (const t of textures.values())
             {
                 t.gpu?.destroy();
@@ -1976,7 +1980,8 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 13: return madeOf(s[P+7] & 2048 ? createKernel : createPipeline, mode);
                 case 14: bind(pipelines.get(length), mode); break;
-                case 15: groups.clear(); mode && letPipelinesGo(); break;
+                case 15: groups.clear(); mode && pipelines.forEach(letPipelineGo); break;
+                case 103: letPipelineGo(pipelines.get(length), length); break;
                 case 55: createTransfer(i*4+mode, length); break;
                 case 56: transfer(w, i, mode); break;
                 case 57: copyImage(w, i, length, mode); break;

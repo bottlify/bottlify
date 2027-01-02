@@ -13,9 +13,6 @@ import { gpuFeaturesOf, gpuLimitsOf } from '/src/layers/graphics/webgpu/features
 import { openGl } from '/sandbox/gl-depth-draw.mjs';
 import { drawn, prepare } from '/sandbox/gl-program-draw.mjs';
 
-/** Programs a context draws: the page's memory is given back with it. */
-const A_CONTEXT = 400;
-
 /** @typedef {import('./gl-program-draw.mjs').Program} Program */
 /** @typedef {import('./gl-program-draw.mjs').Drawn & { said: string[] }} Said */
 
@@ -43,19 +40,14 @@ async function begin(){
 
 /** @type {Awaited<ReturnType<typeof begin>> | null} */
 let opened = null;
-let count = 0;
 
 /** @param {Program[]} programs @returns {Promise<Said[]>} */
 export async function values(programs){
     const all = [];
     for (const one of programs)
     {
-        if (!opened || count++ % A_CONTEXT === 0)
-        {
-            opened?.device.destroy();
-            opened = await begin();
-        }
-        const { device, gl } = opened;
+        // Thousands in one context, whose memory is no more for those that are deleted.
+        const { device, gl } = opened ??= await begin();
         gl.said.length = 0;
         device.pushErrorScope('validation');
         let found;
@@ -65,7 +57,7 @@ export async function values(programs){
         }
         catch (e){
             found = { numbers: [], refused: `it threw: ${e}` };
-            count = 0;
+            opened = null;
         }
         const wrong = await device.popErrorScope();
         all.push({ ...found, said: [...gl.said, wrong?.message].filter(Boolean) });
