@@ -21,6 +21,7 @@ import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { createGpuRenderer } from './gpu.js';
+import { markRun } from './mark-run.fixture.js';
 import { glRun } from './run.fixture.js';
 import { rustPlayer } from '../opengl-core/live/bridge.mjs';
 import { createDevice } from '../opengl-core/live/device.mjs';
@@ -157,7 +158,7 @@ export async function side(remote, { tebs = false, told: logged = false, room } 
                 return root;
             };
             return recordedOpengl(MODELS ? own : factory,
-                { ...services, holds: heldIn(held) }, sender,
+                { ...services, holds: heldIn(held), markRun }, sender,
                 shared.holdPages);
         },
     });

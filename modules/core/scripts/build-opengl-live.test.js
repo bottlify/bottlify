@@ -18,7 +18,9 @@ import { createDevice } from '../src/layers/graphics/opengl-core/live/device.mjs
 import { linkStages } from '../src/layers/graphics/opengl-core/live/shaders.mjs';
 import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { KEPT_FRAMES, playedKeep } from '../src/layers/graphics/opengl/kept-ranges.js';
-import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
+import { GL_COMMANDS, PASSED } from '../src/layers/graphics/opengl/commands.js';
+import { markRun } from '../src/layers/graphics/opengl/mark-run.fixture.js';
+import { RunMarks } from '../src/system/byte-source.js';
 import { copiedDraws, copiedImages } from '../src/layers/graphics/opengl/copied-elements.fixture.js';
 
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
@@ -794,6 +796,123 @@ test('a report after a context is deleted asks the one left, and with none left 
     assert.equal(root.diagnostics().rust, undefined);
 });
 
+test('a run played for a twin marks the lists the walk in JavaScript does, in one pass', async()=>{
+    const run = await createRun({ memory: { hot: 64 << 20 } });
+    let seed = 7;
+    const below = n=>((seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 8) % n;
+    /** What is asked of each list, and answered by its place alone. @type {number[][]} */
+    const [walked, played] = [[], []];
+    const how = address=>['kept', 'handed', 'written', null][address / 4 % 4];
+    const keep = Object.assign(()=>null, { asks(){}, frame(){},
+        still(kind, address, length){
+            played.push([kind, address, length]);
+            return { kept: 1, handed: 2 }[how(address)] ?? 0;
+        },
+        stillAt(kind, address, length){
+            walked.push([kind, address, length]);
+            return how(address);
+        } });
+    const root = createRustRoot({ run, model: true, keep, guest: {} }, module, ()=>assert.fail());
+    const gl = root.CreateContext();
+    gl.attach({ width: 64, height: 64 });
+    const [vertices, other] = [3, 4];
+    const named = { kept: 0, handed: 0, written: 0 };
+    const seen = { writes: new Set(), marks: 0, passed: 0 };
+    const list = ()=>{
+        const [mode, type, width] = [[4, 0x1405, 4], [4, 0x1403, 2], [1, 0x1405, 4], [5, 0x1405, 4],
+            [4, 0x1401, 1]][below(5)];
+        const bytes = [2032, 2040, 2044, 4096, 40][below(5)];
+        // A list whose record does not hold it all is one no routine copied.
+        return [mode, type, bytes / width, 4 * below(5000) + below(2) * width % 4,
+            new Array(Math.ceil(bytes / 4) - below(2)).fill(0)];
+    };
+    for (let k = 0; k < 4000; k++)
+    {
+        const records = [];
+        for (let n = 1 + below(12); n > 0; n--)
+        {
+            const [mode, type, count, at, copy] = list();
+            records.push(...[
+                ()=>record('glBindBufferARB', 0x8892, [vertices, other][below(2)]),
+                ()=>record('glBufferDataARB', 0x8892, 4, 0, 0x88e4, 0),
+                ()=>record('glActiveTextureARB', 0x84c0 + below(3)),
+                ()=>record('glBindTexture', 0xde1, 1 + below(3)),
+                ()=>record('glTexParameteri', 0xde1, 0x2801, [0x2600, 0x2601][below(2)]),
+                ()=>record('glDrawElements', mode, count, type, at, ...copy),
+                ()=>record('glDrawRangeElementsEXT', mode, 0, 9, count, type, at, ...copy),
+                ()=>record('glEnable', 0xbe2)][below(8)]());
+        }
+        const bytes = new Uint8Array(Uint32Array.from(records).buffer);
+        const [expected, marks] = [new RunMarks(), new RunMarks()];
+        const passed = [PASSED.bound, PASSED.unread, null][below(3)];
+        seen.writes.add(markRun(bytes, 0, keep, expected, named));
+        gl.leaves(passed, 0, named);
+        gl.commands(bytes, marks);
+        const pairs = of=>[...of.words.subarray(of.at, of.at + of.count * 2)];
+        assert.deepEqual(pairs(marks), pairs(expected), `run ${k}`);
+        assert.deepEqual(played, walked, `run ${k}`);
+        seen.marks += marks.count;
+        played.length = walked.length = 0;
+    }
+    assert.ok(seen.marks > 300 && seen.writes.size === 4,
+        `${seen.marks} marks, ${seen.writes.size} mixes of what is written`);
+    root.close();
+});
+
+test('a bind a run leaves to its twin is made once the run writes into what is bound', async()=>{
+    const run = await createRun({ memory: { hot: 64 << 20 } });
+    const made = ()=>{
+        const root = createRustRoot({ run, model: true, guest: {} }, module, ()=>assert.fail());
+        const gl = root.CreateContext();
+        gl.attach({ width: 64, height: 64 });
+        return gl;
+    };
+    let seed = 3;
+    const below = n=>((seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 8) % n;
+    const state = gl=>({
+        sizes: [1, 2, 3].map(id=>{
+            gl.glBindBufferARB(0x8892, id);
+            return gl.glGetBufferParameterivARB(0x8892, 0x8764);
+        }),
+        filters: [1, 2, 3].map(id=>{
+            gl.glBindTexture(0xde1, id);
+            return gl.glGetTexParameteriv(0xde1, 0x2801)[0];
+        }),
+        error: gl.glGetError() });
+    let late = 0;
+    for (let k = 0; k < 400; k++)
+    {
+        const calls = [record('glBindBufferARB', 0x8892, 1 + below(3)),
+            record('glBindTexture', 0xde1, 1 + below(3))];
+        for (let n = 2 + below(14); n > 0; n--)
+        {
+            calls.push([
+                ()=>record('glBindBufferARB', 0x8892, 1 + below(3)),
+                ()=>record('glBufferDataARB', 0x8892, 4 * (1 + below(9)), 0, 0x88e4, 0),
+                ()=>record('glActiveTextureARB', 0x84c0 + below(3)),
+                ()=>record('glBindTexture', 0xde1, 1 + below(3)),
+                ()=>record('glTexParameteri', 0xde1, 0x2801, [0x2600, 0x2601, 0x2700][below(3)]),
+                ()=>record('glEnable', 0xbe2)][below(6)]());
+        }
+        const bytes = new Uint8Array(Uint32Array.from(calls.flat()).buffer);
+        // The units begin with a texture bound: one never bound would be another's to write.
+        const before = gl=>[0, 1, 2].forEach(unit=>{
+            gl.glActiveTextureARB(0x84c2 - unit);
+            gl.glBindTexture(0xde1, 1 + unit);
+        });
+        const [all, some] = [made(), made()];
+        [[all, null], [some, PASSED.bound]].forEach(([gl, passed])=>{
+            before(gl);
+            gl.leaves(passed, 0, null);
+            gl.commands(bytes, null);
+        });
+        assert.deepEqual(state(some), state(all), `run ${k}`);
+        late += calls.findIndex(one=>one[0] === GL_COMMANDS.commandSlot('glTexParameteri')) > 3;
+        [all, some].forEach(gl=>gl.destroy());
+    }
+    assert.ok(late > 50, `${late} runs wrote after binds they had left`);
+});
+
 test('a shared ring is read in place after growth, and unrelated batches from scratch', async()=>{
     const run = await createRun({ memory: { hot: 32 << 20, reserve: 64 << 20 } });
     const { memory } = run;
@@ -810,8 +929,7 @@ test('a shared ring is read in place after growth, and unrelated batches from sc
     }));
     const drawable = root.CreateContext();
     drawable.attach({ width: 640, height: 480 });
-    const play = records=>drawable.commands({ records, cuts: [0, records.length],
-        base: 0, cutsAt: 0, marks: [0], marksAt: 0, count: 1 });
+    const play = records=>drawable.commands(records, null);
     const bytes = new Uint8Array(ring, at, clear.length*4);
     assert.equal(play(bytes), 1);
     assert.deepEqual(seen[0], [1, at+8, 0x4000]);
@@ -13124,8 +13242,7 @@ test('debug marks that ride the ring leave the Rust context what they leave the 
         {
             const bytes = new Uint8Array(new Uint32Array(record(...one)).buffer);
             assert.equal(gl === js ? GL_COMMANDS.runCommands(gl, bytes, [], ()=>{})
-                : gl.commands({ records: bytes, base: 0, cuts: [0, bytes.length], cutsAt: 0,
-                    marks: [], marksAt: 0, count: 1 }), 1, one[0]);
+                : gl.commands(bytes, null), 1, one[0]);
             at.push([one[0], gl.glGetError(), gl.glGetIntegerv(D.DEBUG_GROUP_STACK_DEPTH)[0]]);
         }
         return { at, label: gl.glGetObjectLabel(D.BUFFER, 1),

@@ -115,7 +115,7 @@ const CLEAR_DEPTH: usize = PIXEL_REPORTS + 1;
 const TESSELLATION: usize = CLEAR_DEPTH + 2;
 /// Each array's last pointer call, as the command ring's block has them (`ring_words.rs`).
 const POINTED: usize = TESSELLATION + 8;
-/// The table of what a run leaves to the context that draws, 0 for none.
+/// How a run of the ring is played, four words (`ring_words::leaves`).
 const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
 /// The viewport and the layer a repeated draw is for, as whole numbers; negative for any.
 const ROUTE: usize = LEAVES + 4; // the last of its four words is `assembly::WRONG_AT`
@@ -2407,24 +2407,13 @@ pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, m
     let input = core::slice::from_raw_parts(data, words as usize);
     let mut at = 0;
     let mut calls = 0;
-    let mut waiting = None;
     while at < input.len() {
         if at+2 > input.len() { return -1; }
         let length = input[at+1] as usize;
         let next = if mode == 1 { input.len() } else { at+length/4 };
         if length < 8 || length & 3 != 0 || next > input.len() { return -1; }
         let op = input[at];
-        // A call made by itself is made, whatever the ring's last run left.
-        let left = if mode < LENT { ring_words::left(&*state, op) } else { 0 };
-        if left == ring_words::UNDONE { waiting = Some(at); }
-        if left == 0 {
-            // Of what the next one undoes, the last before a call that is made.
-            if let Some(from) = waiting.take() {
-                let to = from + input[from + 1] as usize / 4;
-                apply(&mut *state, input[from], &input[from + 2..to], mode);
-            }
-        }
-        if (left == 0 || ring_words::checked(op)) && !apply(&mut *state,op,&input[at+2..next],mode) {
+        if !apply(&mut *state,op,&input[at+2..next],mode) {
             left_out(&mut *state, op);
         }
         at = next; calls += 1;
