@@ -53,6 +53,7 @@ import { createLentRoom, lentRoomBytes } from './lent-room.js';
 import { WORD_STORES_BYTES, createWordStores } from './word-stores.js';
 import { createLeftInstructions } from './left-instructions.js';
 import { createTinyFloats } from './tiny-floats.js';
+import { createStillLoop } from './still-loop.js';
 import { AT, MACHINE, TSC_CELLS_BYTES, UPTIME, openTsc } from './tsc.js';
 import { PagingTimes, TimedPageFile } from './paging-times.js';
 import { bitsFloat } from '../../../system/floats.js';
@@ -5118,6 +5119,19 @@ export function createCorkHost(config){
             depth < 0 && waitedAt < 0 && readyWhole();
         }
     };
+    /** Made at the first look (`still-loop.js`). @type {ReturnType<typeof createStillLoop> | null} */
+    let stillLoop = null;
+    /** Whether the thread on the processor goes round and waits for another's write, `most`
+     * instructions of it run to tell. @param {number} most */
+    const standsStill = most=>{
+        // cold: once a processor.
+        stillLoop ??= createStillLoop({ eip, bits: long ? 64 : 32,
+            decode: at=>engine.decode(codeByte, at, long ? { bits: 64 } : undefined),
+            step: ()=>runSlice(1, true), flags: ()=>eflagsWord() >>> 0,
+            half: (name, high)=>(long ? host.readRegHalf(name, high)
+                : high ? 0 : host.readReg32(name)) >>> 0 });
+        return !halted && !trapFlag() && eip() >= runsFrom && stillLoop.stands(most);
+    };
     /** Where others read how this executor does, and whether it may go on with its thread past a
      * slice: none for the process's own. */
     const others = config.counted ?? null;
@@ -6378,7 +6392,9 @@ export function createCorkHost(config){
         interrupts: ()=>interrupts,
         /** What this space's frames wait for threads by, for a gate. */
         framesQuiet: ()=>section?.quiet ?? null,
-        runSlice, runSlices,
+        runSlice, runSlices, standsStill,
+        /** Instructions the last `standsStill` ran. */
+        stillRan: ()=>stillLoop?.ran() ?? 0,
         /** Till when `runSlices` makes many: a cell, as a fraction handed over is an object. */
         slicesUntil: wasmTier?.clock.subarray(1) ?? new Float64Array(1),
         openSlices, goOnSlice, closeSlices,
