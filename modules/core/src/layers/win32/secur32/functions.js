@@ -25,6 +25,7 @@
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
 import { partsOf } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 const SEC_E_OK = 0;
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
@@ -46,6 +47,22 @@ const ERROR_INVALID_PARAMETER = 87;
 const NAME_SAM_COMPATIBLE = 2;
 const NAME_DISPLAY = 3;
 
+/** SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION_4, the table that ends as `PROVIDER_CALLS` does. */
+const TABLE_VERSION = 4;
+/**
+ * SecurityFunctionTable's functions in their order: a `*` has an entry for each width, and null is
+ * a place kept empty.
+ */
+const PROVIDER_CALLS = Object.freeze(['EnumerateSecurityPackages*', 'QueryCredentialsAttributes*',
+    'AcquireCredentialsHandle*', 'FreeCredentialsHandle', null, 'InitializeSecurityContext*',
+    'AcceptSecurityContext', 'CompleteAuthToken', 'DeleteSecurityContext', 'ApplyControlToken',
+    'QueryContextAttributes*', 'ImpersonateSecurityContext', 'RevertSecurityContext',
+    'MakeSignature', 'VerifySignature', 'FreeContextBuffer', 'QuerySecurityPackageInfo*', null,
+    null, 'ExportSecurityContext', 'ImportSecurityContext*', 'AddCredentials*', null,
+    'QuerySecurityContextToken', 'EncryptMessage', 'DecryptMessage', 'SetContextAttributes*',
+    'SetCredentialsAttributes*']);
+const PROVIDER_TABLE = struct([['version', 'u32'], ['calls', 'ptr', PROVIDER_CALLS.length]]);
+
 /** The handle LsaConnectUntrusted gives: one, there being one local authority. */
 const LSA_HANDLE = 0x5e000004;
 
@@ -53,6 +70,8 @@ const LSA_HANDLE = 0x5e000004;
  * @typedef {Object} SecurityHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
+ * @property {(bytes: number) => number} [allocate]  for the providers' table, kept to the end
+ * @property {(name: string) => number} [addressOf]  where an export of secur32's is called at
  */
 
 /**
@@ -106,20 +125,43 @@ export function createSecur32Functions(host){
 
     /**
      * QuerySecurityPackageInfo in either width: there is no package by any
-     * name, and NULL is written where its record would go.
+     * name, and the place for its record is left as it was.
      */
     const packageInfo = {
         sig: 'SECURITY_STATUS QuerySecurityPackageInfo(LPSTR pszPackageName, '
             + 'PSecPkgInfoA *ppPackageInfo)',
-        /** @param {number[]} args */
-        handler: ([, out])=>{
-            if (out !== 0)
-            {
-                guest.setPtr(out, 0);
-            }
-            return SEC_E_SECPKG_NOT_FOUND;
-        },
+        handler: ()=>SEC_E_SECPKG_NOT_FOUND,
     };
+
+    /** The table of each width, made when it is first asked for. @type {Map<string, number>} */
+    const tables = new Map();
+    /**
+     * InitSecurityInterface in one width: the table of the calls below, one for the process.
+     *
+     * @param {'A' | 'W'} width
+     */
+    const providerTable = width=>({ [`InitSecurityInterface${width}`]: {
+        sig: `PSecurityFunctionTable InitSecurityInterface${width}(void)`,
+        handler: ()=>{
+            const known = tables.get(width);
+            if (known !== undefined)
+            {
+                return known;
+            }
+            const T = PROVIDER_TABLE.at(guest.pointerSize);
+            const table = host.allocate?.(T.SIZE) ?? 0;
+            if (table !== 0)
+            {
+                guest.fill(table, 0, T.SIZE);
+                guest.set32(table + T.version, TABLE_VERSION);
+                PROVIDER_CALLS.forEach((name, at)=>void guest.setPtr(
+                    table + T.calls + at * guest.pointerSize,
+                    name === null ? 0 : host.addressOf?.(name.replace('*', width)) ?? 0));
+                tables.set(width, table);
+            }
+            return table;
+        },
+    } });
 
     /** EnumerateSecurityPackages in either width: none, and no array to free. */
     const enumeratePackages = {
@@ -140,6 +182,8 @@ export function createSecur32Functions(host){
     };
 
     return {
+        ...providerTable('A'),
+        ...providerTable('W'),
         ...answering(SEC_E_SECPKG_NOT_FOUND, [
             'SECURITY_STATUS AcquireCredentialsHandleA(LPSTR pszPrincipal, LPSTR pszPackage, '
                 + 'unsigned long fCredentialUse, void *pvLogonId, void *pAuthData, '
@@ -149,6 +193,9 @@ export function createSecur32Functions(host){
                 + 'unsigned long fCredentialUse, void *pvLogonId, void *pAuthData, '
                 + 'SEC_GET_KEY_FN pGetKeyFn, void *pvGetKeyArgument, PCredHandle phCredential, '
                 + 'PTimeStamp ptsExpiry)',
+            ...['A', 'W'].map(width=>`SECURITY_STATUS ImportSecurityContext${width}(`
+                + 'LPSTR pszPackage, PSecBuffer pPackedContext, void *Token, '
+                + 'PCtxtHandle phContext)'),
         ]),
         ...answering(SEC_E_INVALID_HANDLE, [
             'SECURITY_STATUS InitializeSecurityContextA(PCredHandle phCredential, '
@@ -185,6 +232,21 @@ export function createSecur32Functions(host){
                 + 'PSecBufferDesc pMessage, unsigned long MessageSeqNo)',
             'SECURITY_STATUS VerifySignature(PCtxtHandle phContext, PSecBufferDesc pMessage, '
                 + 'unsigned long MessageSeqNo, unsigned long *pfQOP)',
+            'SECURITY_STATUS ImpersonateSecurityContext(PCtxtHandle phContext)',
+            'SECURITY_STATUS RevertSecurityContext(PCtxtHandle phContext)',
+            'SECURITY_STATUS QuerySecurityContextToken(PCtxtHandle phContext, HANDLE *Token)',
+            'SECURITY_STATUS ExportSecurityContext(PCtxtHandle phContext, ULONG fFlags, '
+                + 'PSecBuffer pPackedContext, void **pToken)',
+            ...['A', 'W'].flatMap(width=>[
+                `SECURITY_STATUS QueryCredentialsAttributes${width}(PCredHandle phCredential, `
+                    + 'unsigned long ulAttribute, void *pBuffer)',
+                `SECURITY_STATUS SetCredentialsAttributes${width}(PCredHandle phCredential, `
+                    + 'unsigned long ulAttribute, void *pBuffer, unsigned long cbBuffer)',
+                `SECURITY_STATUS AddCredentials${width}(PCredHandle phCredential, `
+                    + 'LPSTR pszPrincipal, LPSTR pszPackage, unsigned long fCredentialUse, '
+                    + 'void *pAuthData, SEC_GET_KEY_FN pGetKeyFn, void *pvGetKeyArgument, '
+                    + 'PTimeStamp ptsExpiry)',
+            ]),
         ]),
         // Nothing here hands out a buffer to free, and freeing NULL is fine.
         ...answering(SEC_E_OK, ['SECURITY_STATUS FreeContextBuffer(PVOID pvContextBuffer)']),

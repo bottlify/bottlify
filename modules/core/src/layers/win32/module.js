@@ -5590,7 +5590,9 @@ export function createWin32Module(){
                 // No security package and no key storage provider: what a library
                 // that offers the system's TLS or a proxy sign-in falls back from.
                 'Secur32.dll': ({ createSecur32Functions })=>createSecur32Functions({ guest,
-                    setLastError: setError }),
+                    setLastError: setError, allocate: bytes=>heap.allocate(bytes),
+                    addressOf: name=>/** @type {any} */ (modules.find('Secur32.dll'))
+                        ?.addressOf(name) ?? 0 }),
                 'ncrypt.dll': ({ createNcryptFunctions })=>createNcryptFunctions({ guest,
                     setLastError: setError }),
 

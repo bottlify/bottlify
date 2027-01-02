@@ -38,7 +38,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'bcrypt.dll': [[1, 0, 24], [1, 0, 24]],
     'gdiplus.dll': [[1, 0, 619], [1, 0, 619]],
     'bcryptprimitives.dll': [[1, 0, 1], [1, 0, 1]],
-    'Secur32.dll': [[1, 0, 31], [1, 0, 31]],
+    'Secur32.dll': [[1, 0, 45], [1, 0, 45]],
     'ncrypt.dll': [[1, 0, 15], [1, 0, 15]],
     'cryptbase.dll': [[1, 0, 0], [1, 0, 0]],
     'cryptnet.dll': [[1, 0, 0], [1, 0, 0]],
