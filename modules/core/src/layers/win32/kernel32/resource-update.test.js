@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
-import { createResourceUpdates, peChecksum } from './resource-update.js';
+import { createResourceUpdates, peChecksum, rewriteResources } from './resource-update.js';
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource, listResources } from '../../loader/internal/resources.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -42,10 +42,13 @@ const DATA = 0x40000040;
  *
  * @param {Section[]} sections
  * @param {{ checksum?: number, overlay?: number[], directories?: Record<number, number>,
- *     resources?: number }} [extra]
+ *     resources?: number, wide?: boolean }} [extra]  `wide`: a 64-bit image's optional header
  */
 function image(sections, extra = {}){
-    const { checksum = 0, overlay = [], directories = {}, resources = 3 * PAGE } = extra;
+    const { checksum = 0, overlay = [], directories = {}, resources = 3 * PAGE,
+        wide = false } = extra;
+    const headerBytes = wide ? 0xf0 : 0xe0;
+    const counts = wide ? 108 : 92;
     const size = Math.max(PAGE, ...sections.map(section=>section.raw + section.rawSize));
     const bytes = new Uint8Array(size + overlay.length);
     bytes.set(overlay, size);
@@ -53,29 +56,29 @@ function image(sections, extra = {}){
     view.setUint16(0, 0x5a4d, true);
     view.setUint32(0x3c, 0x40, true);
     view.setUint32(0x40, 0x4550, true);
-    view.setUint16(0x44, 0x14c, true);
+    view.setUint16(0x44, wide ? 0x8664 : 0x14c, true);
     view.setUint16(0x46, sections.length, true);
-    view.setUint16(0x54, 0xe0, true);
+    view.setUint16(0x54, headerBytes, true);
     view.setUint16(0x56, 0x2102, true);
     const optional = 0x58;
-    view.setUint16(optional, 0x10b, true);
-    view.setUint32(optional + 28, 0x10000000, true);
+    view.setUint16(optional, wide ? 0x20b : 0x10b, true);
+    view.setUint32(optional + (wide ? 24 : 28), 0x10000000, true);
     view.setUint32(optional + 32, PAGE, true);
     view.setUint32(optional + 36, PAGE, true);
     view.setUint32(optional + 56, Math.max(PAGE, ...sections.map(section=>
         section.va + section.vsize)), true);
     view.setUint32(optional + 60, 0x200, true);
     view.setUint32(optional + 64, checksum, true);
-    view.setUint32(optional + 92, 16, true);
-    view.setUint32(optional + 96 + 2 * 8, resources, true);
-    view.setUint32(optional + 96 + 2 * 8 + 4, PAGE, true);
+    view.setUint32(optional + counts, 16, true);
+    view.setUint32(optional + counts + 4 + 2 * 8, resources, true);
+    view.setUint32(optional + counts + 4 + 2 * 8 + 4, PAGE, true);
     for (const [at, rva] of Object.entries(directories))
     {
-        view.setUint32(optional + 96 + Number(at) * 8, rva, true);
-        view.setUint32(optional + 96 + Number(at) * 8 + 4, 0x10, true);
+        view.setUint32(optional + counts + 4 + Number(at) * 8, rva, true);
+        view.setUint32(optional + counts + 4 + Number(at) * 8 + 4, 0x10, true);
     }
     sections.forEach((section, at)=>{
-        const header = optional + 0xe0 + at * 40;
+        const header = optional + headerBytes + at * 40;
         bytes.set([...section.name].map(c=>c.charCodeAt(0)), header);
         view.setUint32(header + 8, section.vsize, true);
         view.setUint32(header + 12, section.va, true);
@@ -281,6 +284,31 @@ test('a section after the resource one moves down by what it grew, and its direc
     assert.equal(pe.directories[5].address, 6 * PAGE + 0x10);
     assert.equal(pe.sizeOfImage, 7 * PAGE);
 });
+
+test('a 64-bit image is rewritten as a 32-bit one is, its directories where its header has them',
+    ()=>{
+        const kept = [section('.text', PAGE, 1), section('.rsrc', 3 * PAGE, 1)];
+        const text = { type: 10, name: 'ONE', language: 0, data: new Uint8Array(0x1800).fill(7) };
+        for (const [what, sections, extra, resources] of /** @type {const} */ ([
+            ['grown in place', kept, {}, [text]],
+            ['one after it moved', [...kept, section('.reloc', 4 * PAGE, 1)],
+                { directories: { 5: 4 * PAGE } }, [text]],
+            ['a section made', [section('.text', PAGE, 1)], { resources: 0 }, [text]],
+            ['none left', [section('.text', PAGE, 1)], { resources: 0 }, []]]))
+        {
+            const [narrow, wide] = [false, true].map(is=>{
+                const made = rewriteResources(image([...sections], { ...extra, wide: is }),
+                    /** @type {any} */ (resources));
+                assert.ok(typeof made === 'object', `${what}: ${made}`);
+                const pe = parsePe(made, { wide: true });
+                return { sections: pe.sections, directories: pe.directories,
+                    size: pe.sizeOfImage, length: made.length,
+                    found: resources.length === 0 ? null : findResource(made, pe, 10, 'ONE') };
+            });
+            assert.deepEqual(wide, narrow, what);
+            assert.equal(wide.found === null, resources.length === 0, what);
+        }
+    });
 
 test('named resources come first, kept in upper case, and are found by name', ()=>{
     const { fns, disk, PATH, NAME, ansi, put, onDisk } = setup();
