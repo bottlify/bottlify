@@ -410,9 +410,9 @@ let heldSites = 0;
 
 /**
  * Takes the device's lock (`SHADOW.HELD`), the device's block in `base` (a ModR/M register number),
- * EAX its own and EDI kept as it was, or leaves for `busy`, the host: at once where the host holds
- * it, and after `HELD_TRIES` looks where a routine on another executor does. Read before it is
- * exchanged, so that who waits does not write over whose it is.
+ * EAX its own and EDI kept as it was, or leaves for `busy`, the host, where the host or a routine
+ * on another executor holds it yet after `HELD_TRIES` looks. Read before it is exchanged, so that
+ * who waits does not write over whose it is.
  *
  * @param {number} base @param {string} busy
  * @returns {Part[]}
@@ -436,8 +436,6 @@ export const takeHeld = (base, busy)=>{
         withWord([0xbf], HELD_TRIES),                        // mov edi, HELD_TRIES
         { label: look },
         withWord([0x8b, 0x80 | base], SHADOW.HELD),          // mov eax, [base+HELD]
-        [0x83, 0xf8, HELD_HOST],                             // cmp eax, HELD_HOST
-        { jcc: 0x74, to: host },                             // je host
         [0x85, 0xc0],                                        // test eax, eax
         { jcc: 0x75, to: again },                            // jnz again
         taking[0], taking[1], taking[2],
@@ -449,6 +447,8 @@ export const takeHeld = (base, busy)=>{
         [0xf3, 0x90],                                        // pause
         [0x83, 0xef, 0x01],                                  // sub edi, 1
         { jcc: 0x75, to: look },                             // jnz look
+        [0x83, 0xf8, HELD_HOST],                             // cmp eax, HELD_HOST
+        { jcc: 0x74, to: host },                             // je host
         countLeft(base, SHADOW.LEFT_HELD),                   // lock inc dword [base+LEFT_HELD]
         { jcc: 0xeb, to: out },                              // jmp out
         { label: host },

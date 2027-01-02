@@ -14,6 +14,8 @@
 import { GUID, RECT, struct } from '../../../system/layout.js';
 import { BITMAPINFOHEADER_LAYOUT } from '../gdi32/structs.js';
 
+const EMPTY = new Uint8Array(0);
+
 export const AM_MEDIA_TYPE = struct([['majortype', GUID], ['subtype', GUID],
     ['bFixedSizeSamples', 'u32'], ['bTemporalCompression', 'u32'], ['lSampleSize', 'u32'],
     ['formattype', GUID], ['pUnk', 'ptr'], ['cbFormat', 'u32'], ['pbFormat', 'ptr']]);
@@ -44,8 +46,11 @@ export function mediaTypes(guest, heap){
     return {
         SIZE: T.SIZE,
 
-        /** @param {number} at @returns {MediaType} */
-        read(at){
+        /**
+         * A caller retaining the task allocation already owns its format.
+         * @param {number} at @param {boolean} [withFormat] @returns {MediaType}
+         */
+        read(at, withFormat = true){
             const bytes = guest.u32(at + T.cbFormat);
             const format = guest.ptr(at + T.pbFormat);
             return {
@@ -55,8 +60,7 @@ export function mediaTypes(guest, heap){
                 sampleSize: guest.u32(at + T.lSampleSize),
                 formatType: guest.guid(at + T.formattype),
                 // A copy: the media type keeps its format block past the call.
-                format: bytes > 0 && format !== 0 ? guest.snapshot(format, bytes)
-                    : new Uint8Array(0),
+                format: withFormat && bytes && format ? guest.snapshot(format, bytes) : EMPTY,
             };
         },
 

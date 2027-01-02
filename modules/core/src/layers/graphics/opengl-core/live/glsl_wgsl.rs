@@ -201,9 +201,10 @@ impl<'a> Shader<'a> {
     /// The scene's values a stage reads.
     fn scene(&mut self, text: &StageText) -> Option<()> {
         if text.code.contains("uniforms.misc") {
+            let height = self.height(HEIGHT);
             add!(self, "uniforms.misc=vec4f(0.,0.,",
                 if framebuffer::offscreen(self.state) { "-1." } else { "1." }, ",",
-                self.state[HEIGHT] as usize, ".);");
+                height, ".);");
         }
         if text.code.contains("uniforms.modelViewProjection") {
             add!(self, "uniforms.modelViewProjection=");
@@ -484,7 +485,8 @@ impl<'a> Shader<'a> {
             if framebuffer::offscreen(self.state) {
                 add!(self, "v.position;");
             } else {
-                add!(self, "vec4f(v.position.x,", self.state[HEIGHT] as usize,
+                let height = self.height(HEIGHT);
+                add!(self, "vec4f(v.position.x,", height,
                     ".-v.position.y,v.position.zw);");
             }
         }

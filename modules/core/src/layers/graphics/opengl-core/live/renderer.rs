@@ -122,6 +122,9 @@ const ROUTE: usize = LEAVES + 4; // the last of its four words is `assembly::WRO
 const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
 const _: () = assert!(WORDS * 4 == 1041 * 1024 + 240); // as bridge.mjs places it
 const _: () = assert!(HIGH_MATRICES + 512 < assembly::WORDS_END);
+/// A texture unit before a program changed it: its mode, its combiner, its sources and operands.
+const NEW_UNIT: [u32; 20] = [0, 0, 0, 0x2100, 0x2100, 0x2100, 1, 1, 0x1702, 0x8578, 0x8576, 0x1702,
+    0x8578, 0x8576, 0x300, 0x300, 0x302, 0x302, 0x302, 0x302];
 fn unit_at(unit: usize) -> usize {
     if unit < 8 { UNITS + unit * 32 } else { HIGH_UNITS + (unit - 8) * 32 }
 }
@@ -174,6 +177,7 @@ mod lighting;
 mod generation;
 mod environment;
 mod named;
+mod named_text;
 mod paged;
 mod pipelines;
 mod assembly;
@@ -250,12 +254,7 @@ pub unsafe extern "C" fn init(state: *mut State, w: u32, h: u32) {
     vao::init(s);
     for n in 0..16 {
         let t = unit_at(n);
-        s[t+3] = 0x2100; s[t+4] = 0x2100; s[t+5] = 0x2100;
-        s[t+6] = 1; s[t+7] = 1;
-        s[t+8] = 0x1702; s[t+9] = 0x8578; s[t+10] = 0x8576;
-        s[t+11] = 0x1702; s[t+12] = 0x8578; s[t+13] = 0x8576;
-        s[t+14] = 0x300; s[t+15] = 0x300;
-        s[t+16..t+20].fill(0x302);
+        s[t+3..t+20].copy_from_slice(&NEW_UNIT[3..]);
     }
 }
 

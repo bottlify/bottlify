@@ -397,6 +397,7 @@ const MULTISAMPLE: u32 = 1 << 8;
 const DITHER: u32 = 1 << 15;
 const COLOR_LOGIC_OP: u32 = 1 << 17;
 const DISCARD: u32 = 1 << 24;
+pub(super) const TWO_SIDE: u32 = 1 << 23;
 // One bit per unit and target, outside the shader-visible 2D and cube map
 // mask. Binding/upload for the extra targets is independent of these enables.
 pub(super) const TEXTURE_BITS: usize = read_state::RESULT + 38;
@@ -492,7 +493,7 @@ fn flag(key: u32) -> Option<u32> {
         0x884f => 1 << 20,
         0x92e0 => 1 << 21,
         0x8242 => 1 << 22,
-        0x8643 => 1 << 23,
+        0x8643 => TWO_SIDE,
         0x8c89 => DISCARD,
         // The reference checks boolean state in glIsEnabled. Its drawable
         // query for DOUBLEBUFFER lives separately in glGet*.

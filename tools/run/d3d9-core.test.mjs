@@ -149,9 +149,9 @@ test('storages past 4 GiB are told from one another, two of them 4 GiB apart', (
     const { core } = probe();
     const [first, second] = [0x140001000, 0x140001000 + 2 ** 32];
     assert.equal(core.create_vertex_buffer(7, 40, 520, 0, 0), 0);
-    assert.equal(core.add_storage(7, first, 1), 0);
-    assert.equal(core.add_storage(7, second, 0), 0);
-    assert.equal(core.add_storage(7, second, 0), -1, 'there already');
+    assert.equal(core.storage(7, first, 3), 0);
+    assert.equal(core.storage(7, second, 0), 0);
+    assert.equal(core.storage(7, second, 0), -1, 'there already');
     const [one, two] = [first, second].map(address=>core.lock(7, 0, 0, 16, address));
     assert.ok(one > 0 && two > 0 && one !== two);
     assert.equal(core.lock(7, 0, 0, 16, first % 2 ** 32), -1, 'its low half names neither');
@@ -230,9 +230,9 @@ test('bad object lists, locked draws and malformed ranges do not submit or rebin
     const { core, log } = probe();
     assert.equal(core.create_vertex_buffer(17, 60, 520, 322, 0), 0);
     assert.equal(core.create_index_buffer(18, 8, 520, 101, 0), 0);
-    assert.equal(core.add_storage(17, 0x1000, 1), 0);
-    assert.equal(core.add_storage(17, 0x2000, 0), 0);
-    assert.equal(core.add_storage(17, 0x2000, 0), -1);
+    assert.equal(core.storage(17, 0x1000, 3), 0);
+    assert.equal(core.storage(17, 0x2000, 0), 0);
+    assert.equal(core.storage(17, 0x2000, 0), -1);
     const index = record('SetIndices', 18);
     assert.equal(send(core, [...setup, bind, index]), 4);
     const ptr = core.lock(17, 0, 0, 16);
@@ -1305,7 +1305,7 @@ test('deferred reads merge adjacent writes to one physical buffer, reset keeps i
     core.reset(edge, edge);
     core.lazy_buffers(1);
     assert.equal(core.create_vertex_buffer(17, 120, 0, 0, 1), 0);
-    assert.equal(core.add_storage(17, 32, 1), 0);
+    assert.equal(core.storage(17, 32, 3), 0);
     assert.equal(core.reset_state(edge, edge), 0);
     assert.equal(send(core, [...setup, bind, draw, record('DrawPrimitive', 4, 3, 1)]), 5);
     assert.deepEqual(reads, [[17, 32, 0, 60, 120], [17, 32, 60, 60, 120]]);
@@ -1544,8 +1544,8 @@ test('a complete mirror only suppresses repeat checks of the same physical slot 
         },
     });
     rust.createVertexBuffer(17, 120, 520, 0, 0);
-    rust.addStorage(17, 4096, true);
-    rust.addStorage(17, 8192);
+    rust.storage(17, 4096, 3);
+    rust.storage(17, 8192);
     /** @param {...any} records */
     const run = (...records)=>{
         const data = bytes(...records);

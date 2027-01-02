@@ -25,9 +25,9 @@ export const WAITS = new RegExp('!(GetMessage[AW]|WaitMessage|MsgWaitFor.*|Sleep
     + '|CoWaitFor.*|Nt(Wait|Delay|Remove).*|select|WSAWaitFor.*)$');
 
 /**
- * @typedef {{ name: string, at: number, ms: number, later: boolean }} LongCall
- *     `at`: when it began, by the engine's clock; `later`: its answer came later, the engine free
- *     meanwhile, or else the engine was at work on it
+ * @typedef {{ name: string, at: number, ms: number, engineMs: number }} LongCall
+ *     `at`: when it began, by the engine's clock; `engineMs`: of `ms` the engine at work on it, the
+ *     rest waited for an answer that came later, the engine free meanwhile
  */
 
 /** @param {number} [kept] */
@@ -36,26 +36,27 @@ export function createLongCalls(kept = KEPT){
     const names = new Array(kept).fill('');
     const began = new Float64Array(kept);
     const took = new Float64Array(kept);
-    const isLater = new Uint8Array(kept);
+    const worked = new Float64Array(kept);
     let count = 0;
-    /** @param {string} name @param {number} from @param {number} ms @param {boolean} later */
-    const keep = (name, from, ms, later)=>{
+    /** @param {string} name @param {number} from @param {number} ms @param {number} engineMs */
+    const keep = (name, from, ms, engineMs)=>{
         const at = count++ % kept;
         names[at] = name;
         began[at] = from;
         took[at] = ms;
-        isLater[at] = later ? 1 : 0;
+        worked[at] = engineMs;
     };
     return {
         /** The engine worked on a call from then on. @param {string} name @param {number} from
          * @param {number} ms */
         worked(name, from, ms){
-            ms >= LONG_CALL_MS && keep(name, from, ms, false);
+            ms >= LONG_CALL_MS && keep(name, from, ms, ms);
         },
         /** A call's answer came later, its thread with nothing to run. @param {string} name
-         * @param {number} from @param {number} ms */
-        waited(name, from, ms){
-            ms >= LONG_CALL_MS && !WAITS.test(name) && keep(name, from, ms, true);
+         * @param {number} from @param {number} ms @param {number} engineMs  at work on it */
+        waited(name, from, ms, engineMs){
+            ms >= LONG_CALL_MS && (engineMs >= LONG_CALL_MS || !WAITS.test(name))
+                && keep(name, from, ms, engineMs);
         },
         /** How many there were, those no longer kept among them. */
         count: ()=>count,
@@ -65,7 +66,7 @@ export function createLongCalls(kept = KEPT){
             for (let at = 0; at < Math.min(count, kept); at++)
             {
                 all.push({ name: names[at], at: began[at], ms: took[at],
-                    later: isLater[at] === 1 });
+                    engineMs: worked[at] });
             }
             return all;
         },

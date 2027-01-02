@@ -35,7 +35,8 @@ export function bindings(device, api = 9, resolve = null){
     bind('SetDepthStencilSurface', (/** @type {any} */ obj)=>SetDepthStencilSurface.call(device, obj));
     bind('BeginScene', ()=>BeginScene.call(device));
     bind('EndScene', ()=>EndScene.call(device));
-    bind('Buffer.Rename', (/** @type {any} */ obj, /** @type {number} */ address)=>obj.Rename(address));
+    // The class's own: the object's tells the core of a move it does not know (`resources.mjs`).
+    bind('Buffer.Rename', (/** @type {any} */ o, at = 0)=>Object.getPrototypeOf(o).Rename.call(o, at));
     if (api === 8)
     {
         setters[256] = (/** @type {any} */ buffer, id = 0, i = 0, stride = 0)=>{
