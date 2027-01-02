@@ -5,8 +5,8 @@
  */
 
 /**
- * Pages of the program's memory held from its stores while the graphics worker reads them where they
- * lie (`graphics/remote/fence.js`). A store there, or a host write, has the readers claim the page
+ * Pages of the program's memory held from its stores while the graphics worker reads them where
+ * they lie (`graphics/remote/fence.js`). A store there, or a host write, has the readers claim the page
  * (Cellar's `claim`), opens it and goes on. Who reads what is the readers' own index
  * (`PageReader.reads`, Cellar's `outOver`); kept here are only the ranges closed, a few looked at
  * per hold or trapped store, so that pages nothing reads any more open without a trap each. A
