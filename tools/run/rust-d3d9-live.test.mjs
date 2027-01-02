@@ -11,7 +11,8 @@ import { test } from 'node:test';
 import { liveHooks, workerHooks } from './rust-d3d9-live.mjs';
 import { packets } from '../../modules/core/src/layers/graphics/d3d9-core/live/packets.mjs';
 import { bindings } from '../../modules/core/src/layers/graphics/d3d9-core/live/bindings.mjs';
-import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { commandSlot, D3D9_COMMANDS } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { D3D8_COMMANDS } from '../../modules/core/src/layers/graphics/d3d8/commands.js';
 import { storageReads } from '../../modules/core/src/layers/graphics/d3d9-core/live/memory.mjs';
 import { declaration } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
 import { coreAlone } from './d3d9-core-alone.mjs';
@@ -59,6 +60,42 @@ test('the same object IDs accompany direct and batched commands across memory gr
     assert.throws(()=>pipe.send(bytes, [], -4, 8), RangeError);
     assert.throws(()=>pipe.send(bytes, [], 4, 17), RangeError);
     assert.throws(()=>pipe.send(new Uint8Array(132), []), RangeError);
+});
+
+test('a run longer than the input is played in parts of whole records, each with its objects', ()=>{
+    for (const legacy of [undefined, { api: 8, set: D3D8_COMMANDS }])
+    {
+        const { send, inParts } = packets({ input: new Uint8Array(64), replay: ()=>1 },
+            (/** @type {any} */ obj)=>obj.id, legacy);
+        const slot = (legacy?.set ?? D3D9_COMMANDS).commandSlot;
+        // A texture, a state, and a texture of none, seven times over: 48 bytes a turn.
+        const objects = Array.from({ length: 14 }, (_, i)=>i % 2 ? null : { id: i });
+        const words = Uint32Array.from([7, 7, ...Array.from({ length: 7 }, (_, i)=>[
+            slot('SetTexture'), 16, i, 1, slot('SetRenderState'), 16, 7, i,
+            slot('SetTexture'), 16, i, 0]).flat()]);
+        const bytes = new Uint8Array(words.buffer);
+        /** @type {any[][]} */
+        const played = [];
+        const calls = inParts(bytes, objects, 8, bytes.length, (records, refs, from, to)=>{
+            assert.ok(to - from <= 64 && (from - 8) % 16 === 0, `${from} to ${to}`);
+            send(records, refs, from, to);
+            const textures = [];
+            for (let at = from / 4; at < to / 4; at += 4)
+            {
+                if (words[at] === slot('SetTexture'))
+                {
+                    textures.push(words[at + 2]);
+                }
+            }
+            assert.equal(refs.length, textures.length, 'as many as its records name');
+            played.push(...refs);
+            return (to - from) / 16;
+        });
+        assert.equal(calls, 21);
+        assert.deepEqual(played, objects, 'and in their order');
+        words[3] = 0;
+        assert.throws(()=>inParts(bytes, objects, 8, bytes.length, ()=>0), /record of 0 bytes/);
+    }
 });
 
 test('direct calls keep the signed base vertex and the original float constant bits', ()=>{

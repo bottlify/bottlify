@@ -228,9 +228,8 @@ export function rustFactory(services, create, notify, replayed = false){
                     return 0;
                 };
                 const apply = bindings(device);
-                device.commands =
-                function(/** @type {any} */ bytes, /** @type {any} */ refs, from = 0,
-                    to = bytes.byteLength)
+                const play = (/** @type {any} */ bytes, /** @type {any} */ refs,
+                    /** @type {number} */ from, /** @type {number} */ to)=>
                 {
                     try
                     {
@@ -248,6 +247,8 @@ export function rustFactory(services, create, notify, replayed = false){
                         throw e;
                     }
                 };
+                device.commands = (/** @type {any} */ bytes, /** @type {any} */ refs, from = 0,
+                    to = bytes.byteLength)=>pipe.inParts(bytes, refs, from, to, play);
                 const installBlocks = stateBlocks(device, probe, pipe, individual);
                 for (const name of individual)
                 {

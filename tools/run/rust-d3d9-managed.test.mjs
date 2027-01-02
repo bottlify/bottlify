@@ -129,6 +129,15 @@ test('a packet may sample the old region before marking the new one', t=>{
     assert.deepEqual(send(draw), []);
 });
 
+test('a run longer than the core\'s input draws and marks as one that fits it', t=>{
+    // D3DRS_LIGHTING set 70 000 times: more than a MiB between the draws.
+    const many = Array.from({ length: 70000 }, (_, i)=>record('SetRenderState', 137, i & 1));
+    const { send, texture, copied } = setup(t);
+    assert.deepEqual([...send([...draw, mark, ...many, mark, ...draw], [texture, texture]),
+        ...copied()], part(10));
+    assert.deepEqual(send(draw), []);
+});
+
 test('a rejected packet does not mark a managed mip or submit an earlier draw', t=>{
     const { send, texture, events } = setup(t);
     const invalid = record('Texture.AddDirtyRect', 1, 1, 16, 16, 17, 17);
