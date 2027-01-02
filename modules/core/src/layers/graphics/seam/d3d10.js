@@ -49,7 +49,7 @@ import {
     D3D10_CPU_ACCESS, D3D10_LIMITS, D3D10_MAP, D3D10_MAP_FLAG_DO_NOT_WAIT,
     D3D10_RESOURCE_DIMENSION, D3D10_USAGE,
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_MORE_DATA, DXGI_ERROR_UNSUPPORTED, E_FAIL, E_INVALIDARG,
-    E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, IID, S_OK, formatPitch,
+    D3D10_QUERY, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, IID, S_OK, formatPitch,
 } from '../d3d10/constants.js';
 import {
     DXGI_MODE_DESC, VIEW_UNION, readModeDesc, readSwapChainDesc, readSwapChainDesc1,
@@ -142,6 +142,8 @@ export const CONTEXT_RING = Object.freeze({
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
     RSSetViewports: 'ContextRSSetViewports',
+    Begin: 'ContextBegin',
+    End: 'ContextEnd',
     VSGetShader: 'ContextVSGetShader',
     PSGetShader: 'ContextPSGetShader',
     GSGetShader: 'ContextGSGetShader',
@@ -1129,6 +1131,20 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
         }
     };
+    /**
+     * A query begun and ended in its device's ring, but for one that asks the time of the call.
+     *
+     * @param {any} device @param {any} query
+     */
+    const attachQuery = (device, query)=>{
+        const ring = ringOf(device);
+        const kind = query.desc.Query;
+        if (ring && kind !== D3D10_QUERY.TIMESTAMP && kind !== D3D10_QUERY.TIMESTAMP_DISJOINT)
+        {
+            query.guestState = ring.address;
+        }
+        return query;
+    };
     /** The buffers whose maps the guest makes. @type {WeakSet<object>} */
     const mappedInGuest = new WeakSet();
     /** @type {Record<string, number>} usage -> maps of buffers the guest does not map */
@@ -1157,6 +1173,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         ? Object.fromEntries([['Map', 'BufferMap'], ['Unmap', 'BufferUnmap']]
             .filter(([name])=>!traps.has(`Buffer.${name}`)).map(([name, routine])=>[name,
                 guestOf(routine)]))
+        : {};
+    /** A query's begin and end, the same. */
+    const queryGuests = ringAllocate
+        ? Object.fromEntries(['Begin', 'End'].filter(name=>!traps.has(`Query.${name}`))
+            .map(name=>[name, guestOf(`Query${name}`)]))
         : {};
     /** The device's methods that run in the guest, where a device has a ring. */
     const ringGuests = ringAllocate
@@ -3130,7 +3151,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     // A predicate is a query and a query is an asynchronous object, one vtable
     // for all three; which of them an object answers to is its own to say.
     const queryDescriptors = [IID.ID3D10Query, IID.ID3D10Asynchronous, IID.ID3D10Predicate]
-        .map(id=>describe(id, ID3D10QUERY_SLOTS, queryMethods))
+        .map(id=>describe(id, ID3D10QUERY_SLOTS, queryMethods, queryGuests))
         .concat(describe(IID.ID3D10DeviceChild, ID3D10DEVICECHILD_SLOTS, queryMethods),
             eleven.faces.query);
 
@@ -4058,7 +4079,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     }
                     return hr;
                 }
-                return handBack(held.query, queryDescriptors, IID.ID3D10Query, out);
+                return handBack(attachQuery(device, held.query), queryDescriptors, IID.ID3D10Query,
+                    out);
             },
             /** @param {any} device @param {number[]} args */
             CreatePredicate: (device, [descAt, out])=>{
@@ -4075,7 +4097,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     }
                     return hr;
                 }
-                return handBack(held.query, queryDescriptors, IID.ID3D10Predicate, out);
+                return handBack(attachQuery(device, held.query), queryDescriptors,
+                    IID.ID3D10Predicate, out);
             },
             /** @param {any} device @param {number[]} args */
             CreateCounter: (device, [descAt, out])=>{
@@ -4331,7 +4354,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         writeQueryDesc: (desc, out)=>{
             fields.writeStruct(out, D3D10_QUERY_DESC, desc);
         },
-        mapInto, unmapFrom, ringOf, attachRing, attachBuffer, markView,
+        mapInto, unmapFrom, ringOf, attachRing, attachBuffer, attachQuery, markView,
         created: device=>{
             created.push(device);
         },

@@ -613,6 +613,41 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         wide: true,
     },
+    asked: {
+        convention: 'stdcall',
+        params: ['u32', 'u32', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
+        wide: true,
+    },
+    QueryBegin: {
+        convention: 'stdcall',
+        params: ['ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    ContextBegin: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    QueryEnd: {
+        convention: 'stdcall',
+        params: ['ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    ContextEnd: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
 });
 
 export const COMPILED = declareGuestCode('layers/graphics/seam/d3d10-inguest.js', FUNCTIONS, {

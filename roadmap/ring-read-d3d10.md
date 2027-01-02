@@ -34,8 +34,9 @@ engine goes over the ring no more: up to a third of its thread in this program. 
 
 ## What is in the way
 
-1. **A run is not one call.** Copies have no slot in the table, so the host cuts the run at each and makes
-   it by the device's method (`seam/d3d10-ring.js`, `copy`). `ring.lies()` says where the whole run
+1. **A run is not one call.** Copies, and since 2027-01-02 a query's begin and end, have no slot in the
+   table, so the host cuts the run at each and makes it by its object's method (`seam/d3d10-ring.js`,
+   `apart`). `ring.lies()` says where the whole run
    begins, not its part, and a part cut from a span has no hand. Either the hand is told of parts, each with
    its own beginning, or copies get slots, which both walks then have to know: the engine's since
    2a9ffa2345, the drawing core's not. Parts first, as the smaller step; slots before the last.

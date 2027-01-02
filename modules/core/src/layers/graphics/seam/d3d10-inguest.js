@@ -100,6 +100,9 @@ const UPDATE_SUBRESOURCE = 34;
 const BUFFER_UNMAP = 98;
 /** Direct3D 11's viewports, six floats each: the record after the buffer's unmap. */
 const RS_SET_VIEWPORTS11 = 99;
+/** A query's begin and end, which the host makes between two runs (`d3d10-ring.js`). */
+const QUERY_BEGIN = 100;
+const QUERY_END = 101;
 
 /** `BUFFER10`'s offsets (`d3d10-ring.js`): a dynamic buffer's block. */
 const B_FLAGS = 0;
@@ -2238,6 +2241,93 @@ export function RSGetScissorRects({ u32, setU32, host, pointerBytes }, self,
 {
     if (handCounted({ u32, setU32, pointerBytes }, self, SCISSORS, SCISSOR_WORDS, 4,
         0, countAt, out) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * A query's record: 0 once written, 1 for the host's. The query's word is its device's block, or
+ * zero where the moment of the call is what it asks (a timestamp's).
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
+ * @param {u32} block @param {u32} query @param {u32} slot
+ * @returns {u32}
+ */
+export function asked({ u32, setU32, compareExchange, pointerBytes }, block, query, slot){
+    if (query === 0 || block === 0 || u32(query + pointerBytes) !== block)
+    {
+        return 1;
+    }
+    const record = reserve({ u32, compareExchange }, block, ARGS + 4);
+    if (record === 0)
+    {
+        return 1;
+    }
+    setU32(record + ARGS, query);
+    return publish({ setU32, compareExchange }, block, record, slot, ARGS + 4);
+}
+
+/**
+ * void ID3D10Asynchronous::Begin(this)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self
+ * @returns {u32}
+ */
+export function QueryBegin({ u32, setU32, compareExchange, host, pointerBytes }, self){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), self >>> 0,
+        QUERY_BEGIN) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::Begin(this, ID3D11Asynchronous *query): a deferred context has no ring.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} query
+ * @returns {u32}
+ */
+export function ContextBegin({ u32, setU32, compareExchange, host, pointerBytes }, self, query){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), query,
+        QUERY_BEGIN) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D10Asynchronous::End(this)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self
+ * @returns {u32}
+ */
+export function QueryEnd({ u32, setU32, compareExchange, host, pointerBytes }, self){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), self >>> 0,
+        QUERY_END) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::End(this, ID3D11Asynchronous *query): a deferred context has no ring.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} query
+ * @returns {u32}
+ */
+export function ContextEnd({ u32, setU32, compareExchange, host, pointerBytes }, self, query){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), query,
+        QUERY_END) !== 0)
     {
         return host();
     }

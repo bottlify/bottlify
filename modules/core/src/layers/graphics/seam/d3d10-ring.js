@@ -169,10 +169,10 @@ export function createDeviceRing(deps){
                 }
                 if (end > 0)
                 {
-                    // cold: a copy's, some tens in a frame of thousands of records.
+                    // cold: a copy's or a query's, some tens in a frame of thousands of records.
                     made += device.commands(rest.subarray(0, end), objects);
                 }
-                const copied = copy(rest, end);
+                const copied = apart(rest, end);
                 if (copied === 0)
                 {
                     refuse('a record of no call the ring carries');
@@ -286,16 +286,18 @@ export function createDeviceRing(deps){
     };
     const copySlot = D3D10_COMMANDS.commandSlot('CopySubresourceRegion');
     const wholeSlot = D3D10_COMMANDS.commandSlot('CopyResource');
+    const beginSlot = D3D10_COMMANDS.commandSlot('Query.Begin');
+    const endSlot = D3D10_COMMANDS.commandSlot('Query.End');
     const near = new SpanWords();
     /**
-     * A copy, which is the device's own call, between two runs of the rest: what it may not do is
-     * for the device to say, and the twin has it as any call made on the host.
+     * A copy or a query's begin or end, each a call of its own between two runs of the rest: what
+     * it may not do is for its object to say, and the twin has it as any call made on the host.
      *
      * @param {import('../internal/guest-span.js').ByteSource} records
      * @param {number} from  the record's first byte in them
      * @returns {number} its bytes, 0 where it is none
      */
-    const copy = (records, from)=>{
+    const apart = (records, from)=>{
         const all = walkWords(records, near);
         const at = wordBase(records) + from / 4;
         const slot = commandWord(all, at);
@@ -304,6 +306,16 @@ export function createDeviceRing(deps){
         if (slot === wholeSlot)
         {
             device.CopyResource(objectAt(given(0)), objectAt(given(1)));
+            return bytes;
+        }
+        if (slot === beginSlot)
+        {
+            objectAt(given(0))?.Begin();
+            return bytes;
+        }
+        if (slot === endSlot)
+        {
+            objectAt(given(0))?.End();
             return bytes;
         }
         if (slot !== copySlot)

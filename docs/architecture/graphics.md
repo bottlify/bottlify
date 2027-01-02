@@ -454,7 +454,9 @@ flowchart TB
   the viewports, scissors and targets, the four draws and the two clears go into the device's
   ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
   `d3d10/commands.js`) and, as of Direct3D 8 and 9, between the engine's turns once it holds
-  16 KiB. It is 256 KB long. What a routine binds it keeps in the device's block as well (`BOUND10`), and the getters
+  16 KiB. It is 256 KB long. The two copies and a query's begin and end are in it too, but not in the run: the
+  host makes each as a call of its own between the runs on either side (`apart`). A timestamp's end is
+  the host's at once, as the moment of the call is what it asks. What a routine binds it keeps in the device's block as well (`BOUND10`), and the getters
   hand it out from there, a reference taken on each object, with no crossing and no play of the ring. A
   call of the host's that may bind anything moves the block's turn on, which puts every entry out of date;
   the host's own getter says it again. A view of a resource that can also be drawn into is the

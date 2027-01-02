@@ -529,6 +529,7 @@ const STAGE_SHADERS = Object.freeze({
  * @property {(object: any) => any} ringOf
  * @property {(device: any) => void} attachRing
  * @property {(view: any) => any} markView
+ * @property {(device: any, query: any) => any} attachQuery
  * @property {(device: any, buffer: any) => void} attachBuffer
  * @property {(device: any) => void} created
  * @property {(swapChain: any, device: any) => void} pairSwapChain
@@ -903,7 +904,8 @@ export function createDirect3D11Seam(describe, kit, guests){
             const hr = device.CreateQuery(isNull(descAt) ? null : k().readQueryDesc(descAt),
                 isNull(out) ? null : held);
             return hr === S_OK && held.query
-                ? k().handBack(held.query, k().lists.query, IID.ID3D11Query, out)
+                ? k().handBack(k().attachQuery(device, held.query), k().lists.query,
+                    IID.ID3D11Query, out)
                 : failed(out, hr);
         },
         /** @param {any} device @param {number[]} args */
@@ -913,7 +915,8 @@ export function createDirect3D11Seam(describe, kit, guests){
             const hr = device.CreatePredicate(isNull(descAt) ? null
                 : k().readQueryDesc(descAt), isNull(out) ? null : held);
             return hr === S_OK && held.query
-                ? k().handBack(held.query, k().lists.query, IID.ID3D11Predicate, out)
+                ? k().handBack(k().attachQuery(device, held.query), k().lists.query,
+                    IID.ID3D11Predicate, out)
                 : failed(out, hr);
         },
         /** @param {any} device @param {number[]} args */

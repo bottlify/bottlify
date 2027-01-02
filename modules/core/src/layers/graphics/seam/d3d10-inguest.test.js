@@ -23,7 +23,7 @@ const COMPILED = compiled;
 import * as sources from './d3d10-inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { FLAG_SLOW_PATH, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW } from './block.js';
-import { ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS } from './d3d10.js';
+import { ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS, ID3D10QUERY_SLOTS } from './d3d10.js';
 import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
 import { parametersOf, partsOf } from '../../../system/signature.js';
 import { BOUND10 } from './d3d10-bound.js';
@@ -64,7 +64,8 @@ test('a routine takes each address of its method\'s signature whole, past 4 GiB 
         const [slots, method] = name.startsWith('Context')
             ? [ID3D11DEVICECONTEXT_SLOTS, name.slice(7)]
             : name.startsWith('Buffer') ? [ID3D10BUFFER_SLOTS, name.slice(6)]
-                : [ID3D10DEVICE_SLOTS, name];
+                : name.startsWith('Query') ? [ID3D10QUERY_SLOTS, name.slice(5)]
+                    : [ID3D10DEVICE_SLOTS, name];
         const sig = slots.find(([entry])=>entry === method)?.[2];
         if (sig === undefined)
         {
@@ -76,9 +77,11 @@ test('a routine takes each address of its method\'s signature whole, past 4 GiB 
         assert.deepEqual(wrong, [], name);
         assert.equal(params[0], 'ptr', `${name}: the interface`);
     }
-    assert.deepEqual(shared.sort(), ['counted', 'hand', 'handCounted', 'handOut', 'handRun',
-        'handWords', 'handable', 'keep', 'letGo', 'mapStorage', 'one', 'publish', 'refer',
-        'reserve', 'slots', 'take', 'tally', 'told', 'touch', 'unmapStorage', 'updateBuffer']);
+    assert.deepEqual(shared.sort(), [
+        'asked', 'counted', 'hand', 'handCounted', 'handOut', 'handRun', 'handWords',
+        'handable', 'keep', 'letGo', 'mapStorage', 'one', 'publish', 'refer', 'reserve',
+        'slots', 'take', 'tally', 'told', 'touch', 'unmapStorage', 'updateBuffer',
+    ]);
 });
 
 test('the offsets and slots the guest code reads are the block\'s and the device\'s', async()=>{
@@ -120,6 +123,8 @@ test('the offsets and slots the guest code reads are the block\'s and the device
     }
     assert.equal(checked, 31, 'every routine has its slot');
     assert.equal(literal('BUFFER_UNMAP'), D3D10_COMMANDS.commandSlot('Buffer.Unmap'));
+    assert.equal(literal('QUERY_BEGIN'), D3D10_COMMANDS.commandSlot('Query.Begin'));
+    assert.equal(literal('QUERY_END'), D3D10_COMMANDS.commandSlot('Query.End'));
     for (const [name, offset] of Object.entries({ B_FLAGS: BUFFER10.FLAGS,
         B_DEVICE: BUFFER10.DEVICE, B_CURRENT: BUFFER10.CURRENT, B_LENGTH: BUFFER10.LENGTH,
         B_MAPPED: BUFFER10.MAPPED,
@@ -163,6 +168,10 @@ const SHAPES = /** @type {Record<string, (next: () => number) => number[]>} */ (
     ClearRenderTargetView: next=>[next(), next() % 8 === 0 ? 0 : ARRAYS],
     ClearDepthStencilView: next=>[next(), next() % 4, next(), next()],
     CopyResource: next=>[next(), next()],
+    QueryBegin: ()=>[],
+    QueryEnd: ()=>[],
+    ContextBegin: next=>[query(next)],
+    ContextEnd: next=>[query(next)],
     ...Object.fromEntries(['VS', 'PS', 'GS'].flatMap(stage=>
         /** @type {[string, (next: () => number) => number[]][]} */ ([
             [`${stage}GetShader`, next=>[array(next)]],
@@ -201,6 +210,12 @@ function count(next){
 /** @param {() => number} next */
 function array(next){
     return next() % 10 === 0 ? 0 : ARRAYS;
+}
+
+/** A query of this device's, one that names none (`SELF`'s own word, a object's), or none.
+ * @param {() => number} next */
+function query(next){
+    return [0, SELF, SELF, OBJECTS][next() % 4];
 }
 
 /** An out-parameter apart from `array`'s, now and then none.
