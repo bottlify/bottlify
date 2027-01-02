@@ -131,10 +131,17 @@ impl<'a> Parser<'a> {
         Ok(made)
     }
 
+    /// GL_EXT_gpu_shader4 names the type by two words.
+    fn unsigned_int(&self, offset: usize) -> bool {
+        self.text(offset) == "unsigned" && self.text(offset + 1) == "int"
+            && self.language.extension("GL_EXT_gpu_shader4")
+    }
+
     fn starts_type(&self, offset: usize) -> bool {
         let text = self.text(offset);
         self.ident(offset)
             && (text == "struct"
+                || self.unsigned_int(offset)
                 || self.language.names_type(text)
                 || self.structs.contains(&text))
     }
@@ -198,6 +205,14 @@ impl<'a> Parser<'a> {
                 "out" if global => Some(Storage::Out),
                 _ => None,
             };
+            // GL_EXT_gpu_shader4's `varying out`: a fragment stage's own output.
+            if q.storage == Some(Storage::Varying) && matches!(text, "in" | "out")
+                && self.language.extension("GL_EXT_gpu_shader4")
+            {
+                if text == "out" { q.storage = Some(Storage::Out); }
+                self.at += 1;
+                continue;
+            }
             if storage.is_some() {
                 if q.storage.is_some() {
                     fail!(at, "'{text}' : only one storage qualifier is allowed");
@@ -281,6 +296,10 @@ impl<'a> Parser<'a> {
             self.at += 1;
         }
         let at = self.name();
+        if self.unsigned_int(0) {
+            self.at += 2;
+            return Ok(TypeSpec { at, kind: Spec::Basic(super::types::UINT), arrays: self.arrays()? });
+        }
         if self.accept("struct") {
             let made = self.deeper(|p| p.struct_rest(at.at))?;
             return Ok(TypeSpec { at, kind: Spec::Struct(made), arrays: self.arrays()? });
@@ -487,7 +506,7 @@ impl<'a> Parser<'a> {
             return Ok(inner);
         }
         if self.ident(0) {
-            if self.language.names_type(text) || self.structs.contains(&text) {
+            if self.starts_type(0) && text != "struct" {
                 let spec = self.type_spec()?;
                 if !self.is("(") {
                     fail!(

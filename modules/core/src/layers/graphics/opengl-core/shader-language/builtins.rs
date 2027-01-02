@@ -11,7 +11,7 @@ use super::catalog::{FUNCTIONS, TYPES};
 use super::prelude::*;
 use super::tree::Direction;
 use super::types::*;
-use super::versions::{Feature, Language, Stage};
+use super::versions::{Feature, Language, Profile, Stage};
 
 /// The implementation's limits, as the language and `glGetIntegerv` both tell them.
 pub mod limits {
@@ -171,7 +171,8 @@ fn catalogued(name: &str, language: &Language, renamed: Option<&'static str>) ->
         let own = since.max(overload_since(name, &params));
         if (own <= language.version || brought)
             && typed
-            && (flags & 2 == 0 || language.compatibility || renamed.is_some())
+            && (flags & 2 == 0 || language.compatibility || renamed.is_some()
+                || (language.deprecated && name != "ftransform"))
         {
             // A lookup with a bias takes a level from derivatives, which only fragments have.
             let stages = if flags & 1 != 0 { FRAGMENT } else { function_stages(name) };
@@ -186,8 +187,50 @@ fn plain(params: &[Type], returns: Type, stages: u8) -> Overload {
     Overload { params, returns, stages, canonical: None }
 }
 
+/// What 1.30 calls a lookup an extension named by its sampler, and the sampler it is of:
+/// GL_ARB_shader_texture_lod's and GL_EXT_gpu_shader4's. What a shadow's answers is another type
+/// there, and is not among them.
+fn renamed(name: &str, language: &Language) -> Option<(&'static str, Texture)> {
+    #[rustfmt::skip]
+    const LOOKUPS: [(&str, &str); 12] = [("", "texture"), ("Lod", "textureLod"),
+        ("Grad", "textureGrad"), ("Offset", "textureOffset"), ("LodOffset", "textureLodOffset"),
+        ("GradOffset", "textureGradOffset"), ("Proj", "textureProj"),
+        ("ProjLod", "textureProjLod"), ("ProjGrad", "textureProjGrad"),
+        ("ProjOffset", "textureProjOffset"), ("ProjLodOffset", "textureProjLodOffset"),
+        ("ProjGradOffset", "textureProjGradOffset")];
+    #[rustfmt::skip]
+    const SAMPLERS: [(&str, Dim, bool); 8] = [("1DArray", Dim::D1, true),
+        ("2DArray", Dim::D2, true), ("2DRect", Dim::Rect, false), ("Buffer", Dim::Buffer, false),
+        ("1D", Dim::D1, false), ("2D", Dim::D2, false), ("3D", Dim::D3, false),
+        ("Cube", Dim::Cube, false)];
+    let whole = language.extension("GL_EXT_gpu_shader4");
+    let levels = ["GL_ARB_shader_texture_lod", "GL_EXT_shader_texture_lod"];
+    let by_level = levels.into_iter().any(|one| language.extension(one));
+    let (rest, fixed) = [("texelFetch", "texelFetch"), ("textureSize", "textureSize")].into_iter()
+        .find_map(|(head, core)| Some((name.strip_prefix(head)?, Some(core))))
+        .or_else(|| Some((name.strip_prefix("texture")?, None)))?;
+    let (rest, dim, array) = SAMPLERS.into_iter()
+        .find_map(|(text, dim, array)| Some((rest.strip_prefix(text)?, dim, array)))?;
+    let plain = rest.strip_suffix("ARB").or(rest.strip_suffix("EXT")).unwrap_or(rest);
+    let core = match fixed {
+        Some("texelFetch") if plain == "Offset" => "texelFetchOffset",
+        Some(core) if plain.is_empty() => core,
+        Some(_) => return None,
+        None => LOOKUPS.into_iter().find(|one| one.0 == plain)?.1,
+    };
+    let there = whole || (fixed.is_none() && by_level && (plain.ends_with("Lod") || plain.ends_with("Grad")))
+        || (fixed.is_none() && array && language.extension("GL_EXT_texture_array"));
+    there.then_some((core, Texture { dim, shadow: false, array, ms: false, sampled: Base::Float }))
+}
+
 /// The functions extensions define themselves, in every version.
 fn extended(name: &str, language: &Language) -> Vec<Overload> {
+    if let Some((core, of)) = renamed(name, language) {
+        let mut found = catalogued(core, language, Some(core));
+        found.retain(|one| matches!(&one.params[0].0, Type::Sampler(other)
+            if (other.dim, other.array, other.shadow, other.ms) == (of.dim, of.array, false, false)));
+        return found;
+    }
     let (core, extension) = match name {
         "textureQueryLOD" => ("textureQueryLod", "GL_ARB_texture_query_lod"),
         "anyInvocationARB" => ("anyInvocation", "GL_ARB_shader_group_vote"),
@@ -324,6 +367,8 @@ fn early(name: &str) -> Vec<Overload> {
 /// The overloads of a built-in function a shader has, in any stage: whether its stage is among
 /// them (`Overload::stages`) is the caller's to check, and to say.
 pub fn overloads(name: &str, language: &Language) -> Vec<Overload> {
+    // An extension's lookup has all of the version's own of the name, in every stage.
+    if renamed(name, language).is_some() { return extended(name, language); }
     let mut found =
         if language.version >= 130 { catalogued(name, language, None) } else { early(name) };
     found.extend(extended(name, language));
@@ -385,7 +430,7 @@ fn constant_here(name: &str, language: &Language) -> bool {
             at >= 400
         }
         "gl_MaxVertexUniformVectors" | "gl_MaxFragmentUniformVectors"
-        | "gl_MaxVaryingVectors" => at >= 410,
+        | "gl_MaxVaryingVectors" => at >= 410 || language.profile == Some(Profile::Es),
         "gl_MaxViewports" => at >= 410 || language.has(Feature::ViewportArray),
         "gl_MaxCullDistances" | "gl_MaxCombinedClipAndCullDistances" => {
             language.has(Feature::CullDistance)
@@ -712,7 +757,11 @@ fn stage_variable(stage: Stage, language: &Language, name: &str) -> Option<Varia
             "gl_SampleMaskIn" if has(Feature::GpuShader5) => input(array(INT, 1)),
             "gl_Layer" | "gl_ViewportIndex" if has(Feature::FragmentLayerViewport) => input(INT),
             "gl_FragDepth" => output(FLOAT),
-            _ if language.compatibility => early_variable(stage, language, name),
+            _ if language.compatibility
+                || (language.deprecated && matches!(name, "gl_FragColor" | "gl_FragData")) =>
+            {
+                early_variable(stage, language, name)
+            }
             _ => None,
         },
         Stage::Compute => match name {

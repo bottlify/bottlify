@@ -38,8 +38,8 @@ function probe(){
     /** @type {any[]} */
     const log = [];
     const gpu = Object.fromEntries(['upload', 'clear', 'draw', 'submit',
-        'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer', 'idle_buffer', 'refused',
-        'read_buffer'].map(name=>
+        'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer', 'idle_buffer',
+        'refused', 'read_buffer'].map(name=>
         [name, (/** @type {any[]} */ ...args)=>log.push([name, ...args])]));
     const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(edge, edge), 0);
