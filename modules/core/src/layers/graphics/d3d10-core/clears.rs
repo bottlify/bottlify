@@ -12,6 +12,7 @@ use crate::declare;
 use crate::device::Device;
 use crate::frame::Grid;
 use crate::objects::{Object, Range, Target};
+use crate::stages::Patch;
 use crate::passes::{Pass, CLEARED};
 use crate::staged::Bytes;
 use crate::table::*;
@@ -328,7 +329,7 @@ impl Device {
                 &mut self.frame.numbers);
             let pipeline = self.compile(text(format, volume).as_str(), &[given]);
             self.passes.insert(key.clone(), Ok(Pass { pipeline, own: None, given,
-                streams: Vec::new() }));
+                streams: Vec::new(), patch: Patch::default() }));
         }
         let Ok(pass) = &self.passes[&key] else { return };
         let words = texel.map(u32::to_le_bytes);

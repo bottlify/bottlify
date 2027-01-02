@@ -418,6 +418,12 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
         code.includes('fn vertexPatches') && asTaken(one.groups[1], groups[1].resolved,
             code);
         code.includes('fn geometryMain') && asCut(one.groups[1], groups[1].resolved);
+        // The tessellator counts, its second word 0, before there is where each patch's begin.
+        if (code.includes('fn tessellatePatches'))
+        {
+            const told = groups[0].resolved.find((/** @type {any} */ of)=>of.binding === 5);
+            wordsAt(told, 2)[1] || (one.groups[0][2] = 'unread');
+        }
         /** What is written is bound once, or a device refuses the pass. */
         const written = new Set();
         groups.forEach((/** @type {any} */ { group, resolved }, /** @type {number} */ at)=>{

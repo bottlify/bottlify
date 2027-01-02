@@ -24,8 +24,8 @@ const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
  * @param {32 | 64} bits @param {boolean} [geometry]  draws through a geometry shader too */
 const eleven = (bits, geometry = true)=>()=>
     d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry });
-/** Its draws are of patches, which the core has no part for. */
-const patches = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, patches: true,
+/** Its vertex shader writes through a view, which the core has no part for. */
+const stores = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, stores: true,
     another });
 /** A shader Rust leaves undrawn. */
 const READS_IMAGE = `#version 430 compatibility
@@ -130,7 +130,7 @@ test('what the core of Direct3D 10 and 11 has not stops the program by name', { 
         const { thread, openWorker } = graphicsThread({ frames: 'none' });
         try
         {
-            const app = await createApp({ executable: patches(),
+            const app = await createApp({ executable: stores(),
                 graphics: { rust: 'direct3d10' },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, openWorker,
@@ -139,7 +139,7 @@ test('what the core of Direct3D 10 and 11 has not stops the program by name', { 
             {
                 const ended = await app.run({ timeoutMs: 60000 }).then(
                     (/** @type {number} */ code)=>`ended with ${code}`, String);
-                assert.match(ended, /cannot draw this yet: a draw through the tessellator/);
+                assert.match(ended, /cannot draw this yet: a vertex shader that writes/);
             }
             finally
             {
@@ -160,7 +160,7 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
         const said = [];
         try
         {
-            const app = await createApp({ executable: patches(true),
+            const app = await createApp({ executable: stores(true),
                 graphics: { rust: 'direct3d10-census' },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, openWorker,
@@ -176,13 +176,16 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
                 {
                     await setTimeout(20);
                 }
-                assert.match(told().d3d10Lacks, new RegExp('^\\d{3,} calls asked of it; 50 times, '
-                    + 'frames 0 to 9, from [\\d.]+ s: a draw through the tessellator$'));
+                // Once it is made, and the draws by it are lost.
+                assert.match(told().d3d10Lacks, new RegExp('^\\d{3,} calls asked of it; 1 times, '
+                    + 'frames 0 to 0, from [\\d.]+ s: a vertex shader that writes through views '
+                    + '\\| 50 times, frames 0 to 9, .*: lost: a draw was skipped'));
                 assert.match(told().drawnBy, /^d3d10 in JavaScript, .*counted beside it: 1$/);
                 const now = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'graphics');
                 assert.equal(now.metrics.d3d10Lacks, told().d3d10Lacks);
-                assert.deepEqual(said,
-                    ['the core has not, frame 0: a draw through the tessellator']);
+                assert.deepEqual(said, ['a vertex shader that writes through views', 'lost: a draw '
+                    + 'was skipped: its vertex shader writes through views'].map(one=>
+                    `the core has not, frame 0: ${one}`));
             }
             finally
             {
