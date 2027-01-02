@@ -36,15 +36,11 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
     function release(owner, id){
         for (const address of owner.storages)
         {
-            drop(id, address);
-        }
-    }
-    /** @param {number} id @param {number} address */
-    function drop(id, address){
-        // The address can be reused before the next Present sweeps this buffer.
-        if (storages.get(address)?.id === id)
-        {
-            storages.delete(address);
+            // The address can be reused before the next Present sweeps this buffer.
+            if (storages.get(address)?.id === id)
+            {
+                storages.delete(address);
+            }
         }
     }
 
@@ -235,5 +231,5 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
         bring(probe, id, address, count);
         return true;
     }
-    return { add, attach, drop, release, readBuffer, processed };
+    return { add, attach, release, readBuffer, processed };
 }
