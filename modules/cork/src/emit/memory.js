@@ -3192,20 +3192,30 @@ const countsToZero = (instructions, end, values)=>SHORT.less < 0
     && fixedRegister(values, SHORT.from) && values.delta[SHORT.from] === -1;
 const NOT_EQUAL = 5;
 
+/** Whether some stream goes by a register. @param {Stream[]} streams @param {number} r */
+function goesBy(streams, r){
+    for (let i = 0; i < streams.length; i++)
+    {
+        if (r >= 0 && (streams[i].base === r || streams[i].index === r))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** The values cut to 32 bits that a stream goes by, off the registers it does: of a count beside
  * them nothing is asked. @param {Values} values @param {Stream[]} streams
  * @param {boolean} counted  the loop `countsToZero` */
 function rangesOf(values, streams, counted){
     /** @type {Range[]} */
     let ranges = NO_RANGES;
-    /** @param {number} r */
-    const used = r=>r >= 0 && streams.some(one=>one.base === r || one.index === r);
     for (let i = 0; i < values.cuts; i++)
     {
         const row = CUTS[i];
         const { base, index, scale } = row;
         if (fixedRegister(values, base) && fixedRegister(values, index)
-            && (used(base) || used(index)))
+            && (goesBy(streams, base) || goesBy(streams, index)))
         {
             row.ends = counted && index < 0 && base === SHORT.from && row.lo >= SHORT.limit;
             row.lo = row.ends ? SHORT.limit : row.lo;
