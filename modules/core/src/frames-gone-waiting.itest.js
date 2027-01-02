@@ -52,9 +52,6 @@ const PROGRAMS = {
         fills: true, readsBack: true }),
     'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0 }),
     'Direct3D 11, 64 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0, bits: 64 }),
-    // A map's bytes not read by the next wait (`promised.js`).
-    'Direct3D 11, the worker behind':
-        ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0 }),
     'Direct3D 11, a geometry shader': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0,
         geometry: true }),
     OpenGL: ()=>glFramesProgram({ ...SHAPE, stream: true }),

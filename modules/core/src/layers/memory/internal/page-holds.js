@@ -5,16 +5,12 @@
  */
 
 /**
- * Pages of the program's memory held from its stores while the graphics worker
- * reads them where they lie (`graphics/remote/fence.js`). A store there, or a host
- * write, has the readers claim the page (Cellar's `claim`), opens it and goes on.
- * Who reads what is the readers' own index (`PageReader.reads`, Cellar's `outOver`);
- * kept here are only the ranges closed, a few looked at per hold or trapped store,
- * so pages nothing reads any more open without a trap each, and a trapped store
- * opens the ranges over its page that its claim left read in place by nothing.
- *
- * A range nobody writes before it is read is kept (`keep`): its pages stay open, and only its
- * frames stay in the memory until then.
+ * Pages of the program's memory held from its stores while the graphics worker reads them where they
+ * lie (`graphics/remote/fence.js`). A store there, or a host write, has the readers claim the page
+ * (Cellar's `claim`), opens it and goes on. Who reads what is the readers' own index
+ * (`PageReader.reads`, Cellar's `outOver`); kept here are only the ranges closed, a few looked at
+ * per hold or trapped store, so that pages nothing reads any more open without a trap each. A
+ * range nobody writes before it is read is kept (`keep`): open, its frames in the memory till then.
  */
 
 /*
@@ -87,18 +83,15 @@ const LOOKED_AT = 4;
 /** The pages of a range still read walked at every look; a longer one is walked once. */
 const WALKED_PAGES = 16;
 
+/** @typedef {(address: number, length: number) => boolean} AskedOf  a range of pages
+ * @typedef {(address: number, length: number) => void} Done */
 /**
- * @param {Object} options
- * @param {(address: number, length: number) => true | string} options.close  Hold whole pages.
- *     Preserve existing holds. On failure answer why, without closing new pages.
- * @param {(address: number, length: number) => void} options.open  Open held pages.
- * @param {(address: number, length: number) => boolean} [options.pin]  Brings a range's frames
- *     back where they are out and keeps them in the memory: false where it cannot.
- * @param {(address: number, length: number) => void} [options.unpin]  Lets go of them.
- * @param {(detail: string) => void} options.lost  Report a reader that timed out
- *     before the write proceeds over unread bytes.
- * @param {(address: number, length: number) => boolean} [options.held]  Any page held?
- * @param {(address: number, length: number) => boolean} [options.untested]  May skip page checks?
+ * @param {{ close: (address: number, length: number) => true | string, open: Done, pin?: AskedOf,
+ *     unpin?: Done, lost: (detail: string) => void, held?: AskedOf, untested?: AskedOf }} options
+ *     `close` holds whole pages over holds there are, or says why not and closes none; `pin` has
+ *     a range's frames in the memory, brought back, until `unpin`: false where it cannot; `lost` is
+ *     told of a reader that timed out, before the write goes over unread bytes; `held`, whether
+ *     any page is; `untested`, whether stores there may skip the check
  */
 export function createPageHolds({ close, open: release, lost, held = ()=>true,
     untested = ()=>false, pin = ()=>true, unpin = ()=>{} })
@@ -524,13 +517,12 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             return hold;
         },
         /**
-         * Keeps a range's frames in the memory until `reader` has read `lend`, its pages open: for
-         * bytes nobody writes before that. `lend` is asked for once they are there, as a frame
-         * brought back may lie elsewhere. Its answer, or -1 where they cannot be kept.
+         * Keeps a range's frames until `reader` has read `lend`, its pages open: for bytes nobody
+         * writes before that. Lent once they are there, as one brought back may lie elsewhere.
          *
          * @param {number} address @param {number} length @param {PageReader} reader
          * @param {(address: number, length: number, kind: string) => number} lend
-         * @param {string} kind  what it is lent as
+         * @param {string} kind @returns {number}  its answer, or -1 where they cannot be kept
          */
         keep(address, length, reader, lend, kind){
             letGoRead();
