@@ -79,7 +79,7 @@ A fourth is optional: `/bundles/<id>/pipelines`, the list of render pipelines ot
 program asked for. The page hands its bytes to `createApp` as
 [`graphics.pipelines`](configuration.md#graphics), and a first run has them made while the program
 loads, where a frame that needs a new one waits for it. It is made by playing:
-`await app.debug.pipelines()`, or `node tools/run/game.mjs <id> --graphics-worker --keep-pipelines`.
+`await app.debug.pipelines()`, or `node tools/run/game.mjs <id> --coi --worker --graphics-worker --keep-pipelines`.
 It holds no code or data of the program (`node tools/read/pipeline-recipes.mjs <file>` checks that),
 and a bottle without one runs as before.
 

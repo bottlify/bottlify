@@ -378,7 +378,7 @@ export async function lendBackend(worker, cache, bottle, pipelines){
     worker.handlers.cache = { kept: ()=>cache.persist?.() };
     // cold: once a run.
     await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle,
-        ...pipelines && { pipelines } }]);
+        pipelines }]);
     return { prefix: served.prefix };
 }
 

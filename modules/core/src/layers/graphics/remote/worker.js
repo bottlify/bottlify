@@ -280,6 +280,7 @@ export function serveGraphics(scope, deps){
         {
             // cold: once a run.
             const body = await recode(packed, 'deflate-raw', false);
+            // cold: once a run.
             await ready?.begin(body, true);
         }
         catch (e){
@@ -289,10 +290,8 @@ export function serveGraphics(scope, deps){
     };
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
-        if (ready && noStore)
-        {
-            recipesGiven ? ready.unstored('no store') : ready.close('no store');
-        }
+        // What the run asks for is listed all the same (`app.debug.pipelines`).
+        noStore && ready?.unstored('no store');
         if (ready && pipelinesKept)
         {
             let part = 0;

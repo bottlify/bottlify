@@ -494,3 +494,83 @@ test('a list of another machine brings no text of its own, and a few are made at
     assert.equal(third.figures().making, 0);
     assert.equal(most, 4);
 });
+
+test('the report says how long after its creation each shader is first drawn with', ()=>{
+    let at = 0;
+    const only = run({ now: ()=>at });
+    assert.equal(only.ready.figures().shaders, 'none said');
+    const sources = /** @type {any} */ (only.device).sources('build', ()=>null);
+    /** @param {string} shader */
+    const draw = shader=>{
+        const all = only.asked(1);
+        const module = only.device.createShaderModule({ code: `// ${shader}
+            @vertex fn v() -> @builtin(position) vec4f { return vec4f(0.0); }
+            @fragment fn f() -> @location(0) vec4f { return vec4f(0.0); }`,
+        source: JSON.stringify([shader, 0, [[0], null]]), by: 'build' });
+        only.device.createRenderPipeline({ ...all, vertex: { ...all.vertex, module },
+            fragment: { ...all.fragment, module } });
+    };
+    ['a', 'b', 'c', 'a'].forEach(sources.came);
+    draw('a');
+    at = 5000;
+    draw('b');
+    draw('a');
+    assert.equal(only.ready.figures().shaders, '3 created, 1 not drawn with; the rest first after '
+        + '20 ms 1, 200 ms 0, 2000 ms 0, 20000 ms 1, longer 0');
+});
+
+for (const how of ['with nothing of its own', 'while its own are made', 'as its own are all made'])
+{
+    test(`a list that comes ${how} is made`, async()=>{
+        const first = run();
+        const own = translating(first, 'build');
+        ['[1]', '[2]', '[3]'].forEach(source=>{
+            own.create(source);
+            own.draw(source);
+        });
+        const list = first.ready.recipes();
+        const before = run();
+        const mine = how === 'with nothing of its own' ? null
+            : [5, 6].map(colour=>before.device.createRenderPipeline(before.asked(colour)))
+                && before.ready.kept();
+
+        const second = run();
+        // As the worker does: what the bottle kept, then the list once it is unpacked.
+        const made = second.ready.begin(mine);
+        how === 'as its own are all made' && await made;
+        void second.ready.begin(list, true);
+        const there = translating(second, 'other build');
+        // The renderer comes, and the shaders one by one, with pauses between.
+        for (const source of ['[1]', '[2]', '[3]'])
+        {
+            await settled();
+            there.create(source);
+        }
+        await settled();
+        assert.equal(second.made(), (mine ? 2 : 0) + 3);
+        ['[1]', '[2]', '[3]'].forEach(source=>there.draw(source));
+        assert.equal(second.ready.figures().ready, 3);
+        assert.equal(second.ready.figures().making, 0);
+    });
+}
+
+test('a list of names no renderer knows leaves the others to be made', async()=>{
+    const first = run();
+    const own = translating(first, 'build');
+    ['[1]', '[2]'].forEach(source=>{
+        own.create(source);
+        own.draw(source);
+    });
+    const body = JSON.parse(new TextDecoder().decode(first.ready.recipes()));
+    body.pipelines[0][0] = body.pipelines[0][0].replaceAll('[1]', '[[9');
+    const second = run();
+    void second.ready.begin(new TextEncoder().encode(JSON.stringify(body)), true);
+    const sources = /** @type {any} */ (second.device).sources('build', (/** @type {any} */ name)=>{
+        JSON.parse(name);
+        return '@vertex fn v() -> @builtin(position) vec4f { return vec4f(0.0); }'
+            + '@fragment fn f() -> @location(0) vec4f { return vec4f(0.0); }';
+    });
+    sources.came('x');
+    await settled();
+    assert.equal(second.made(), 1);
+});
