@@ -23,6 +23,7 @@
 import { undecorateName, undecorateType } from '../../../system/undname.js';
 import { fnv1aLowBytes } from '../../../system/hash.js';
 import { wholeAddress } from '../common/pointers.js';
+import { classData, typeOf } from './throw-data.js';
 
 /**
  * A class's fields by the pointer's width. An exception: its vtable, where it
@@ -87,33 +88,14 @@ const HIERARCHY = {
  */
 function rttiOf(name, pointer = 4){
     const { DECORATED } = layoutOf(pointer);
-    const bases = [name, ...HIERARCHY[name]];
     const decorated = `.?AV${name}@@`;
-    /** @param {string} of */
-    const descriptor = of=>`??_R0?AV${of}@@@8`;
-    /** @param {string} of */
-    const baseDescriptor = of=>`??_R1A@?0A@EA@${of}@@8`;
-    /** @param {number} count @param {Record<number, number>} [values] */
-    const words = (count, values = {})=>()=>{
-        const bytes = new Uint8Array(count * 4);
-        const view = new DataView(bytes.buffer);
-        for (const [at, value] of Object.entries(values))
-        {
-            view.setUint32(Number(at) * 4, value >>> 0, true);
-        }
-        return bytes;
-    };
-    // The pieces name each other by address in an i386 image, and by offset from the image's
-    // base in an x64 one: a dword at either width.
-    const image = pointer === 8;
-    const locator = `??_R4${name}@@6B@`;
     const slots = [`??_E${name}@@UAEPAXI@Z`, ...name === 'type_info' ? []
         : ['?what@exception@@UBEPBDXZ']]
         // cold: as the library is made
-        .map(slot=>(image ? longName(slot) : slot));
+        .map(slot=>(pointer === 8 ? longName(slot) : slot));
     return {
         // The type descriptor: type_info's vtable, a spare word, the name.
-        [descriptor(name)]: {
+        [typeOf(name)]: {
             data: ()=>{
                 const bytes = new Uint8Array(DECORATED + decorated.length + 1);
                 bytes.set([...decorated].map(character=>character.charCodeAt(0)), DECORATED);
@@ -121,36 +103,8 @@ function rttiOf(name, pointer = 4){
             },
             pointers: [{ at: 0, to: '??_7type_info@@6B@' }],
         },
-        // As a base of itself and of whatever derives from it: at offset 0,
-        // not a virtual base (pdisp -1), with its own bases counted.
-        [baseDescriptor(name)]: {
-            data: words(6, { 1: bases.length - 1, 3: -1 }),
-            pointers: [{ at: 0, to: descriptor(name), image }],
-        },
-        [`??_R2${name}@@8`]: {
-            data: words(bases.length),
-            // cold: as the library is made
-            pointers: bases.map((base, index)=>({ at: index * 4, to: baseDescriptor(base),
-                image })),
-        },
-        [`??_R3${name}@@8`]: {
-            data: words(4, { 2: bases.length }),
-            pointers: [{ at: 12, to: `??_R2${name}@@8`, image }],
-        },
-        // An x64 locator says by its signature that it holds offsets, and ends with its own.
-        [locator]: {
-            data: image ? words(6, { 0: 1 }) : words(5),
-            pointers: [{ at: 12, to: descriptor(name), image },
-                { at: 16, to: `??_R3${name}@@8`, image },
-                ...image ? [{ at: 20, to: locator, image }] : []],
-        },
-        // The vtable, exported at its first slot with the locator before it.
-        [`??_7${name}@@6B@`]: {
-            data: ()=>new Uint8Array((1 + slots.length) * pointer),
-            entry: pointer,
-            // cold: as the library is made
-            pointers: [locator, ...slots].map((to, index)=>({ at: index * pointer, to })),
-        },
+        ...classData(pointer, [name, ...HIERARCHY[name]],
+            { vtable: `??_7${name}@@6B@`, slots }),
     };
 }
 

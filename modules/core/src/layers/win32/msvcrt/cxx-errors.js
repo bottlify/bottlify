@@ -13,7 +13,7 @@
 import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
 import { longName } from './classes.js';
-import { throwData, throwInfoOf, typeData } from './throw-data.js';
+import { classData, throwData, throwInfoOf, typeData } from './throw-data.js';
 
 /** The classes it throws, each with its bases nearest first; every one an `exception`. */
 const ERRORS = {
@@ -178,6 +178,7 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
         [WHAT]: crt['?what@exception@std@@UBEPBDXZ'],
         [COPY]: base.copy,
         ...typeData(pointer, 'exception@std', { size, copier: COPY }),
+        ...classData(pointer, ['exception@std']),
         '?_Xbad_alloc@std@@YAXXZ': cdecl('void _Xbad_alloc(void)',
             ()=>raise('bad_alloc', textAt('bad allocation'))),
         '?_Xbad_function_call@std@@YAXXZ': cdecl('void _Xbad_function_call(void)',
@@ -185,6 +186,7 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
     };
     for (const [name, bases] of Object.entries(ERRORS))
     {
+        const chain = [name, ...bases, 'exception'].map(one=>`${one}@std`);
         // 2013's headers throw their own.
         if (name === 'regex_error' && !numbered)
         {
@@ -215,16 +217,12 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
                 }
                 return self;
             }),
-            // The vtable, exported at its first slot: no object locator before
-            // it, so typeid of one finds no type.
-            [vtableOf(name)]: { data: ()=>new Uint8Array(3 * pointer), entry: pointer, pointers: [
-                { at: pointer, to: named(`??_G${name}@std@@UAEPAXI@Z`) },
-                { at: 2 * pointer, to: WHAT }] },
+            ...classData(pointer, chain, { vtable: vtableOf(name),
+                slots: [named(`??_G${name}@std@@UAEPAXI@Z`), WHAT] }),
             ...typeData(pointer, `${name}@std`, {
                 size: size + (more[name] ?? 0) * pointer,
                 copier: copierOf(name) }),
-            ...throwData(pointer, [name, ...bases, 'exception'].map(one=>`${one}@std`),
-                destructorOf(name)),
+            ...throwData(pointer, chain, destructorOf(name)),
         });
     }
 
