@@ -16,7 +16,7 @@ import { editRecords } from '../../../system/records.js';
  * into them. A decoder reads its whole stream when initialized and decodes
  * every frame then (frames.js); what Windows defers to CopyPixels it does at
  * once, which changes nothing a program can observe but when the work is
- * done. Encoders, metadata readers and writers and colour transforms are not
+ * done. Encoders are `encoders.js`'s. Metadata readers and writers and colour transforms are not
  * provided: refused with the HRESULT Windows gives for a component it does
  * not have, and said through the divergence reporter.
  */
@@ -31,6 +31,7 @@ import { PixelWork, bgraOf, checkedRect, clippedSource, conversionOf, convertedS
     flippedSource, guestSource, heldSource, overlappingRows, scaledSource,
     withBlock } from './sources.js';
 import { E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK, createKit } from './kit.js';
+import { createEncoders, writes } from './encoders.js';
 import { createInfos } from './info.js';
 import { withGuestBytes } from '../common/guest.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
@@ -65,6 +66,7 @@ const ERROR_FILE_NOT_FOUND = 0x80070002 | 0;
 const ERROR_ARITHMETIC_OVERFLOW = 0x80070216 | 0;
 const WICBitmapDecoderCapabilityCanDecodeAllImages = 2;
 const READ_CHUNK = 0x10000;
+const GENERIC_WRITE = 0x40000000;
 
 /** @param {import('./kit.js').CodecsHost} host */
 export function createCodecs(host){
@@ -996,9 +998,10 @@ export function createCodecs(host){
      * A file of the volume, held open and read where it lies a Read at a
      * time, as a file stream reads it.
      *
-     * @param {any} node @param {number} size @returns {StreamBody}
+     * @param {any} node @param {number} size @param {boolean} [writable]
+     * @returns {StreamBody}
      */
-    const fileBody = (node, size)=>({
+    const fileBody = (node, size, writable = false)=>({
         size: async()=>size,
         file: { node, offset: 0 },
         readInto: async(_, at, count, out)=>{
@@ -1017,8 +1020,15 @@ export function createCodecs(host){
             }
             return result;
         },
-        write: async()=>{
-            throw new CodecError(STG_E_ACCESSDENIED, 'a file stream opened for reading');
+        write: async(_, at, source, count)=>{
+            if (!writable)
+            {
+                throw new CodecError(STG_E_ACCESSDENIED, 'a file stream opened for reading');
+            }
+            const written = withGuestBytes(guest, source, count,
+                bytes=>host.files.write(node, at, bytes));
+            size = Math.max(size, at + written);
+            return written;
         },
     });
 
@@ -1106,7 +1116,7 @@ export function createCodecs(host){
     const makeStream = ()=>{
         /**
          * @type {{ body: StreamBody | null, position: number,
-         *     kind: '' | 'memory' | 'file' | 'region' | 'istream', inner: number }}
+         *     kind: '' | 'memory' | 'file' | 'written' | 'region' | 'istream', inner: number }}
          */
         const state = { body: null, position: 0, kind: '', inner: 0 };
         /** @type {Held[]} */
@@ -1185,7 +1195,8 @@ export function createCodecs(host){
                 }
                 const body = live();
                 const caller = thread();
-                if (state.kind !== 'region' && state.position + count > await body.size(caller))
+                if (state.kind !== 'region' && state.kind !== 'written'
+                    && state.position + count > await body.size(caller))
                 {
                     return STG_E_MEDIUMFULL;
                 }
@@ -1256,16 +1267,18 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                if (mode & 0x40000000)
-                {
-                    diverge('IWICStream::InitializeFromFilename', 'a file opened for writing');
-                    return E_NOTIMPL;
-                }
                 if (state.body)
                 {
                     return WINCODEC.WRONGSTATE;
                 }
                 const path = guest.wstr(name, 260 * 2);
+                if (mode & GENERIC_WRITE)
+                {
+                    opened = host.files.open(path, { read: true, write: true, create: true,
+                        truncate: true });
+                    return opened ? start('written', fileBody(opened, 0, true))
+                        : ERROR_FILE_NOT_FOUND;
+                }
                 const entry = host.files.stat(path);
                 opened = entry && !entry.isDirectory ? host.files.open(path, { read: true }) : null;
                 if (!entry || !opened)
@@ -1314,6 +1327,9 @@ export function createCodecs(host){
 
     /** @param {ComObject} object @returns {Held[]} */
     const heldOf = object=>object.state.held;
+
+    const { makeEncoder, optionsOf } = createEncoders({ kit, host, access, ours, thread, hold,
+        holding, sourceAt, copyPixels, paletteOf, infoOf: clsid=>infos.make(clsid) });
 
     // ---- decoders --------------------------------------------------------------
 
@@ -1801,15 +1817,20 @@ export function createCodecs(host){
         },
         CreateEncoder: (object, [format, vendor, out])=>{
             void vendor;
-            if (out !== 0)
+            if (format === 0 || out === 0)
             {
-                guest.setPtr(out, 0);
+                return E_INVALIDARG;
             }
-            const container = format === 0 ? null
-                : CONTAINERS.find(c=>c.guid === guest.guid(format));
-            diverge('IWICImagingFactory::CreateEncoder',
-                `no encoder is provided (${container?.name ?? 'unknown container'})`);
-            return WINCODEC.COMPONENTNOTFOUND;
+            guest.setPtr(out, 0);
+            const container = CONTAINERS.find(c=>c.guid === guest.guid(format));
+            const encoder = container ? makeEncoder(container) : null;
+            if (!encoder)
+            {
+                diverge('IWICImagingFactory::CreateEncoder',
+                    `no encoder is provided (${container?.name ?? 'unknown container'})`);
+                return WINCODEC.COMPONENTNOTFOUND;
+            }
+            return hand(encoder, 'IWICBitmapEncoder', out);
         },
         CreatePalette: creator(()=>makePalette(), 'IWICPalette'),
         CreateFormatConverter: creator(makeConverter, 'IWICFormatConverter'),
@@ -1951,7 +1972,8 @@ export function createCodecs(host){
         CreateMetadataWriterFromReader: refuse('CreateMetadataWriterFromReader'),
         CreateQueryReaderFromBlockReader: refuse('CreateQueryReaderFromBlockReader'),
         CreateQueryWriterFromBlockWriter: refuse('CreateQueryWriterFromBlockWriter'),
-        CreateEncoderPropertyBag: refuse('CreateEncoderPropertyBag'),
+        CreateEncoderPropertyBag: (object, [bags, count, out])=>(out === 0 || !bags && count > 0
+            ? E_INVALIDARG : hand(optionsOf(bags, count), 'IPropertyBag2', out)),
     };
 
     /**
@@ -2002,6 +2024,7 @@ export function createCodecs(host){
 
     const infos = createInfos(kit, host, {
         decoder: container=>makeDecoder(container),
+        encoder: container=>makeEncoder(container),
         converter: makeConverter,
     });
 
@@ -2122,6 +2145,9 @@ export function createCodecs(host){
             [GUID.CLSID_DefaultFormatConverter, makeConverter],
             ...CONTAINERS.filter(c=>c.decode).map(c=>/** @type {[string, () => ComObject]} */ (
                 [c.decoder, ()=>makeDecoder(c)])),
+            ...CONTAINERS.filter(c=>writes(c.name)).map(c=>
+                /** @type {[string, () => ComObject]} */ (
+                    [c.encoder, ()=>/** @type {ComObject} */ (makeEncoder(c))])),
         ]),
     };
 }
