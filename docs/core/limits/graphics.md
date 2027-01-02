@@ -55,6 +55,9 @@
   shader of `vs_2_sw` or `vs_3_sw` that reads past c2047 is not drawn, a loss said. Every other
   kind of shader the Direct3D 8 and 9 specifications allow is taken, versions 1.0 to 3.0
   (`npm run cdp:kinds`).
+- What a program writes into a Direct3D 8 or 9 buffer past the range it locked is not drawn, where
+  Windows draws it: of a buffer that is neither managed nor dynamic the locked range alone goes to
+  the GPU. Of a dynamic one a draw reads what it reaches, as on Windows.
 - D3DX 10 and 11 read DDS (classic and DX10), BMP, PNG, JPEG, GIF and TIFF (strips, plain,
   LZW or PackBits); a JPEG XR file is refused with `E_FAIL`, as some Windows installs refuse it.
   BC6H and BC7 files are loaded as they are: a size or format asked of them that their file does
@@ -81,7 +84,8 @@
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
   translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
-  captured (such a program does not link); arrays of subroutine uniforms are refused. Every
+  captured (such a program does not link); arrays of subroutine uniforms, and arrays of blocks
+  passed from a stage to the next, are refused. Every
   target draws with one sample a pixel. A framebuffer whose attachments differ in size, has
   separate depth and stencil images, or a slice of a 3D texture is
   `GL_FRAMEBUFFER_UNSUPPORTED`; `glBlitFramebuffer` copies colour only. Some limits are below
@@ -92,6 +96,9 @@
   the device has WebGPU's `primitive-index`; elsewhere, and in a draw of wide points or of
   outlines, it is 0, which the journal says. An array of uniform or storage blocks is read by a
   variable index; written by one, the program is refused.
+- A cube of whole numbers, and a cube of depths compared at a level the shader names
+  (`textureLod`, `textureGrad`, a bias), are read at their largest level, which the journal says
+  where there are smaller ones.
 - Direct3D 3 to 9 keep these render states and no draw reads them, which is said once when a program
   sets one to what would be seen: `D3DRS_WRAP0` to `WRAP15` (coordinates go the straight way between
   two vertices), `LASTPIXEL`, `MULTISAMPLEMASK`, `ANTIALIASEDLINEENABLE`, and of the older versions
@@ -104,9 +111,6 @@
 - A program that locks a part of a vertex buffer and writes outside it has what it wrote there drawn
   only once that part is locked too. Windows shows it at once where the buffer is in the default or
   the system pool.
-- A cube of whole numbers, and a cube of depths compared at a level the shader names
-  (`textureLod`, `textureGrad`, a bias), are read at their largest level, which the journal says
-  where there are smaller ones.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the

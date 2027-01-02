@@ -94,9 +94,9 @@ export function createGuestStreams(host){
          */
         write: async(stream, file)=>(await withBlock(file.size + 4, async at=>{
             guest.set32(at, 0);
-            encodeInto(guest, at + 4, file);
-            const hr = await method(stream, 4, [at + 4, file.size, at]);
-            return hr < 0 || guest.u32(at) === file.size ? hr : 0x80030070 | 0;
+            const size = encodeInto(guest, at + 4, file);
+            const hr = await method(stream, 4, [at + 4, size, at]);
+            return hr < 0 || guest.u32(at) === size ? hr : 0x80030070 | 0;
         })) ?? (0x8007000e | 0),
     };
 }

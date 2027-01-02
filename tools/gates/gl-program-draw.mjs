@@ -7,7 +7,7 @@
 /**
  * A program of GLSL drawn by calls of OpenGL alone, and the numbers it leaves: the pixels of its
  * targets, and what it writes into buffers and images. The same over any OpenGL that is given: the
- * renderer on a page's GPU (`gl-values-draw.mjs`), or another.
+ * renderer on a page's GPU (`gl-values-draw.mjs`) or the system's own (`lib/system-gl.mjs`).
  */
 
 /**
@@ -210,7 +210,7 @@ async function image({ call }, format, unit){
     const shape = one ? whole ? 0x8d94 : 0x1903 : whole ? 0x8d99 : RGBA;
     const type = !whole ? FLOAT : format.endsWith('ui') ? UNSIGNED : INT;
     const numbers = Array.from({ length: one ? 16 : 64 }, (_, k)=>(whole ? k + unit : k % 16 / 16));
-    await call('glActiveTexture', 0x84c0 + 9);
+    await call('glActiveTexture', 0x84c0 + KINDS_AT + KEPT.length);
     await call('glBindTexture', TEXTURE_2D, IMAGE + unit);
     await call('glTexParameteri', TEXTURE_2D, 0x2801, 0x2600);
     await call('glTexImage2D', TEXTURE_2D, 0, inside, 4, 4, 0, shape, type,
@@ -406,11 +406,14 @@ async function numbersOf(gl, id, source, [mode, first, count]){
     const counts = source.includes('atomic_uint');
     /buffer|atomic_uint|uniform\s+\w+\s*\{/.test(source) && await fill(gl);
     const images = [];
-    for (const [, format] of source.matchAll(/layout\((\w+)[^)]*\)[\w\s]*\b[iu]?image\w+/g))
+    await call('glUseProgram', id);
+    for (const [, format, name] of source
+        .matchAll(/layout\((\w+)[^)]*\)[\w\s]*\b[iu]?image\w+\s+(\w+)/g))
     {
+        await call('glUniform1i', await call('glGetUniformLocation', id, { bytes: text(name) }),
+            images.length);
         images.push(await image(gl, format, images.length));
     }
-    await call('glUseProgram', id);
     await giveUniforms(gl, id);
     /** @type {number[]} */
     const numbers = [];

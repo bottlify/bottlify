@@ -46,7 +46,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'SFC.dll': [[1, 0, 5], [1, 0, 5]],
     'OLEDLG.dll': [[1, 0, 23], [1, 0, 23]],
     'faultrep.dll': [[1, 0, 1], [1, 0, 1]],
-    'urlmon.dll': [[1, 0, 13], [1, 0, 13]],
+    'urlmon.dll': [[1, 0, 14], [1, 0, 14]],
     'HID.DLL': [[1, 0, 41], [1, 0, 41]],
     'ODBC32.dll': [[1, 0, 15], [1, 0, 15]],
     'SYSSETUP.dll': [[1, 0, 3], [1, 0, 3]],

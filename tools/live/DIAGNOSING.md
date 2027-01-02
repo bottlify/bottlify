@@ -137,8 +137,8 @@ Raising the heap limit or hiding memory pressure is not a fix; it was measured a
   pixel divided by it.
 - Judge pictures on SwiftShader on a machine whose GPU driver distorts (a VM); judge speed on the
   hardware adapter.
-- `app.debug.freeze(true)` holds the frame still for switches and dumps; never resume a game a
-  person paused.
+- `app.debug.pick(x, y)` reads the running program's next frame; never resume a game a person
+  paused for it, ask them to.
 
 ## 6. Things that hurt
 

@@ -88,6 +88,7 @@ export async function openGl(device, size, whole = false){
     const call = (name, args)=>{
         // What one call points at lies together.
         let next = BYTES;
+        answered = args.some(arg=>arg?.answer) ? 0 : answered;
         const put = (/** @type {ArrayLike<number>} */ values)=>{
             const place = next;
             bytes.set(values, place);

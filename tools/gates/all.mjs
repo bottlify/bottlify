@@ -86,6 +86,7 @@ export const NOT_GATES = {
     game: 'plays a game, which no repository has',
     frames: 'reads frames of a game',
     text: 'draws text to be looked at, and judges nothing',
+    reference: 'by hand, on a machine that has Mesa: ten minutes against another OpenGL',
     garbage: 'by hand and before main: its list is taken on a quiet machine, over ten minutes',
 };
 

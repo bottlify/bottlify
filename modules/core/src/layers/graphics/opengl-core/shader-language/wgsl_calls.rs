@@ -437,18 +437,7 @@ impl Writer<'_> {
         let given: Vec<String> = values.iter().map(|value| cast(value, "u32")).collect();
         let kept = if words { "u32" } else { kind };
         if name == "atomicCompSwap" {
-            let r = self.temp_name();
-            out.push(format!("var {r}: {kept};"));
-            out.push(self.retries(&r));
-            out.push(format!(
-                "    let {r}r = atomicCompareExchangeWeak(&{target}, {}, {});",
-                given[0], given[1]
-            ));
-            out.push(format!(
-                "    if ({r}r.exchanged || {r}r.old_value != {}) {{ {r} = {r}r.old_value; break; }}",
-                given[0]
-            ));
-            out.push("}".into());
+            let r = self.swapped(&target, &given[0], &given[1], kept, out);
             return Ok(cast(&r, "i32"));
         }
         if words && signed && matches!(name, "atomicMin" | "atomicMax") {
@@ -469,6 +458,26 @@ impl Writer<'_> {
         let code = format!("{name}(&{target}, {})", given[0]);
         let made = self.temp(out, &code, kept);
         Ok(cast(&made, "i32"))
+    }
+
+    /// What was there as `value` was put in the place of `old`, or was not.
+    fn swapped(
+        &mut self,
+        target: &str,
+        old: &str,
+        value: &str,
+        kind: &str,
+        out: &mut Lines,
+    ) -> String {
+        let r = self.temp_name();
+        out.push(format!("var {r}: {kind};"));
+        out.push(self.retries(&r));
+        out.push(format!("    let {r}r = atomicCompareExchangeWeak(&{target}, {old}, {value});"));
+        out.push(format!(
+            "    if ({r}r.exchanged || {r}r.old_value != {old}) {{ {r} = {r}r.old_value; break; }}"
+        ));
+        out.push("}".into());
+        r
     }
 
     /// The loop an exchange is asked again in. A fragment's helper invocations write nothing, so
@@ -499,7 +508,20 @@ impl Writer<'_> {
             "atomicCounterIncrement" => format!("atomicAdd(&{target}, 1u)"),
             "atomicCounterDecrement" => format!("atomicSub(&{target}, 1u) - 1u"),
             "atomicCounter" => format!("atomicLoad(&{target})"),
-            _ => return Err(format!("the built-in '{name}' has no translation")),
+            // Those of 4.60.
+            _ => {
+                let mut values = Vec::new();
+                for arg in &args[1..] {
+                    let value = self.expr(arg, out)?;
+                    values.push(self.temp(out, &value, "u32"));
+                }
+                let what = name.trim_start_matches("atomicCounter");
+                if let (Some(value), "CompSwap") = (values.get(1), what) {
+                    return Ok(self.swapped(&target, &values[0], value, "u32", out));
+                }
+                let what = if what == "Subtract" { "Sub" } else { what };
+                format!("atomic{what}(&{target}, {})", values[0])
+            }
         };
         Ok(self.temp(out, &code, "u32"))
     }

@@ -392,6 +392,40 @@ test('D3DX10CompileFromMemory with no compiler refuses, with an error blob and t
         assert.equal(published.length, 1);
     });
 
+test('a compile from a file asks the process\'s D3DCompile on the thread that called', async()=>{
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { host } = machine(pointerSize);
+        const { guest } = host;
+        const caller = { name: 'caller' };
+        let inHandler = false;
+        /** @type {any[]} */
+        const asked = [];
+        const fns = createD3dx10Functions({ ...host, compiler: async()=>0x7000,
+            currentThread: ()=>(inHandler ? caller : undefined),
+            readIntoHeap: async()=>({ at: 0x2000, size: 4 }),
+            callGuest: async call=>{
+                asked.push([call.entry, call.thread]);
+                return 0;
+            } }, 43);
+        guest.writeAnsi(0x400, 'a.hlsl', 16);
+        guest.writeAnsi(0x300, 'main', 16);
+        guest.writeAnsi(0x320, 'ps_4_0', 16);
+        for (const [name, source] of /** @type {const} */ ([['File', [0x400]],
+            ['Memory', [0x2000, 4, 0]]]))
+        {
+            inHandler = true;
+            // The bridge hands a handler its frame after the arguments.
+            const answer = /** @type {any} */ (fns[`D3DX10CompileFrom${name}${name === 'File'
+                ? 'A' : ''}`]).handler([...source, 0, 0, 0x300, 0x320, 0, 0, 0, 0x500, 0x510, 0],
+                { frame: true });
+            inHandler = false;
+            assert.equal(await answer, 0);
+            assert.deepEqual(asked.splice(0), [[0x7000, caller]], `${name}, ${pointerSize * 8}`);
+        }
+    }
+});
+
 test('D3DX10CompileFromMemory hands its compile to the process\'s D3DCompile', async()=>{
     // d3dx10_43 calls d3dcompiler_43's D3DCompile with its own arguments but
     // the thread pump; the answer is the call's and pHResult's both.

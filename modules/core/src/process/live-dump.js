@@ -18,25 +18,18 @@
  * that drew it, which a diagnostics table read a report later need not be.
  *
  * @param {import('../layers/graphics/remote/connect.js').WorkerLink | null} [worker]
- * @param {{ pause: () => void, resume: () => void, paused: () => boolean,
- *     pauseForPick?: () => Promise<void> }} [control]
+ * @param {{ pause: () => void, resume: () => void, paused: () => boolean }} [control]
  */
 export function liveDumpOf(worker, control){
     /** @type {{ lines: string[], frame: number } | null} */
     let last = null;
     let frozen = false;
     let ownsPause = false;
-    let picking = 0;
-    /** @type {Promise<void> | null} */
-    let paused = null;
-    /** @type {Promise<void> | null} */
-    let previous = null;
-    // Freeze and pixel queries share one pause. Neither ends a caller's pause.
+    // A pause someone else holds stays theirs.
     const release = ()=>{
-        if (!frozen && picking === 0 && ownsPause)
+        if (!frozen && ownsPause)
         {
             ownsPause = false;
-            paused = null;
             control?.resume();
         }
     };
@@ -60,8 +53,6 @@ export function liveDumpOf(worker, control){
                 data: shot.data, info: shot.info ?? null });
         },
     };
-    /** @param {Record<string, unknown>} fields */
-    const debug = fields=>worker?.link.tell('graphics', 'debug', [fields]);
     /** @param {Record<string, unknown>} fields @returns {Promise<any>} */
     const request = async fields=>{
         if (!worker)
@@ -71,13 +62,9 @@ export function liveDumpOf(worker, control){
         return worker.link.call('graphics', 'debug', [fields]);
     };
     /** @param {number} [frames] */
-    const dumpFrames = (frames = 1)=>{
-        if (!worker)
-        {
-            throw new Error('dumpFrames: this run draws without a graphics worker');
-        }
+    const dumpFrames = async(frames = 1)=>{
         listen();
-        debug({ dumpFrames: frames });
+        await request({ dumpFrames: frames }); // cold: a person asks
         return frames;
     };
     return {
@@ -89,12 +76,8 @@ export function liveDumpOf(worker, control){
          *
          * @param {number} [frames]
          */
-        captureFrames: (frames = 300)=>{
-            if (!worker)
-            {
-                throw new Error('captureFrames: this run draws without a graphics worker');
-            }
-            debug({ captureFrames: frames });
+        captureFrames: async(frames = 300)=>{
+            await request({ captureFrames: frames }); // cold: a person asks
             return frames;
         },
         /**
@@ -137,14 +120,10 @@ export function liveDumpOf(worker, control){
          *
          * @param {string} id
          */
-        snapshot: id=>{
-            if (!worker)
-            {
-                throw new Error('snapshot: this run draws without a graphics worker');
-            }
+        snapshot: async id=>{
             listen();
             shots.delete(String(id));
-            debug({ snapshot: String(id) });
+            await request({ snapshot: String(id) }); // cold: a person asks
             return String(id);
         },
         /**
@@ -160,12 +139,8 @@ export function liveDumpOf(worker, control){
          *
          * @param {string} [mode]
          */
-        bufferLocks: (mode = '')=>{
-            if (!worker)
-            {
-                throw new Error('bufferLocks: this run draws without a graphics worker');
-            }
-            debug({ bufferLocks: mode });
+        bufferLocks: async(mode = '')=>{
+            await request({ bufferLocks: mode }); // cold: a person asks
             return mode;
         },
         /**
@@ -175,12 +150,8 @@ export function liveDumpOf(worker, control){
          *
          * @param {string} [ids]
          */
-        skipTexture: (ids = '')=>{
-            if (!worker)
-            {
-                throw new Error('skipTexture: this run draws without a graphics worker');
-            }
-            debug({ skipTexture: ids });
+        skipTexture: async(ids = '')=>{
+            await request({ skipTexture: ids }); // cold: a person asks
             return ids;
         },
         /**
@@ -196,12 +167,8 @@ export function liveDumpOf(worker, control){
          *
          * @param {number} [digits]
          */
-        dumpDigits: (digits = 4)=>{
-            if (!worker)
-            {
-                throw new Error('dumpDigits: this run draws without a graphics worker');
-            }
-            debug({ dumpDigits: digits });
+        dumpDigits: async(digits = 4)=>{
+            await request({ dumpDigits: digits }); // cold: a person asks
             return digits;
         },
         /**
@@ -210,20 +177,12 @@ export function liveDumpOf(worker, control){
          *
          * @param {boolean} [on]
          */
-        srgb: (on = true)=>{
-            if (!worker)
-            {
-                throw new Error('srgb: this run draws without a graphics worker');
-            }
-            debug({ srgb: on });
+        srgb: async(on = true)=>{
+            await request({ srgb: on }); // cold: a person asks
             return on;
         },
-        skipShader: (ids = '')=>{
-            if (!worker)
-            {
-                throw new Error('skipShader: this run draws without a graphics worker');
-            }
-            debug({ skipShader: ids });
+        skipShader: async(ids = '')=>{
+            await request({ skipShader: ids }); // cold: a person asks
             return ids;
         },
         /**
@@ -241,20 +200,12 @@ export function liveDumpOf(worker, control){
          *
          * @param {string} [ids]
          */
-        textureStats: (ids = '')=>{
-            if (!worker)
-            {
-                throw new Error('textureStats: this run draws without a graphics worker');
-            }
-            debug({ textureStats: ids });
+        textureStats: async(ids = '')=>{
+            await request({ textureStats: ids }); // cold: a person asks
             return ids;
         },
-        stageLimit: (count = -1)=>{
-            if (!worker)
-            {
-                throw new Error('stageLimit: this run draws without a graphics worker');
-            }
-            debug({ stageLimit: count });
+        stageLimit: async(count = -1)=>{
+            await request({ stageLimit: count }); // cold: a person asks
             return count;
         },
         /**
@@ -264,12 +215,8 @@ export function liveDumpOf(worker, control){
          *
          * @param {number} [count]
          */
-        maxDraws: (count = -1)=>{
-            if (!worker)
-            {
-                throw new Error('maxDraws: this run draws without a graphics worker');
-            }
-            debug({ maxDraws: count });
+        maxDraws: async(count = -1)=>{
+            await request({ maxDraws: count }); // cold: a person asks
             return count;
         },
         /**
@@ -279,12 +226,8 @@ export function liveDumpOf(worker, control){
          *
          * @param {string} [mode]
          */
-        occlusion: (mode = '')=>{
-            if (!worker)
-            {
-                throw new Error('occlusion: this run draws without a graphics worker');
-            }
-            debug({ occlusion: mode });
+        occlusion: async(mode = '')=>{
+            await request({ occlusion: mode }); // cold: a person asks
             return mode;
         },
         /**
@@ -309,21 +252,21 @@ export function liveDumpOf(worker, control){
          *
          * @param {boolean} [on]
          */
-        freeze: (on = true)=>{
-            if (!worker)
-            {
-                throw new Error('freeze: this run draws without a graphics worker');
-            }
+        freeze: async(on = true)=>{
             listen();
             if (on && control && !control.paused())
             {
                 control.pause();
                 ownsPause = true;
             }
+            frozen = on;
             try
             {
-                debug({ freeze: on });
-                frozen = on;
+                await request({ freeze: on }); // cold: a person asks
+            }
+            catch (e){
+                frozen = false;
+                throw e;
             }
             finally
             {
@@ -343,58 +286,20 @@ export function liveDumpOf(worker, control){
         shader: id=>(worker ? request({ shader: id })
             : Promise.reject(new Error('shader: this run draws without a graphics worker'))),
         /**
-         * Which draw painted a pixel of the picture: the program is paused and
-         * the graphics worker plays its last frame again cut after fewer and
-         * fewer draws, reading the pixel back each time, halving to the first
-         * count at which it is as the scene leaves it (before the frame's
-         * post-processing). The centre -- a crosshair -- by default; the run
-         * is left paused as it was found.
+         * Which draws painted a place of the picture, in their order: one frame is taken apart as
+         * the program draws it, so it has to be running. A target of another size is read at the
+         * same share of its width and height. The centre by default.
          *
          * @param {number} [x] @param {number} [y]  the shown frame's pixels
-         * @param {{ tolerance?: number, depth?: number }} [options]  how far a
-         *     channel may differ and still be the same pixel; how many of the
-         *     draws that changed it to list, latest first (4)
+         * @returns {ReturnType<ReturnType<typeof
+         *     import('../layers/graphics/remote/pick-draws.js').pickDraws>['pick']>}
          */
-        pick: async(x, y, options = {})=>{
-            if (!worker)
+        pick: async(x, y)=>{
+            if (control?.paused())
             {
-                throw new Error('pick: this run draws without a graphics worker');
+                throw new Error('pick: the program is paused, and its next frame is what is read');
             }
-            if (picking === 0 && control && !control.paused())
-            {
-                ownsPause = true;
-                if (control.pauseForPick)
-                {
-                    paused = control.pauseForPick();
-                }
-                else
-                {
-                    control.pause();
-                }
-            }
-            // The renderer replays the same frame at several cut points.
-            // Two searches must not change its cut while the other reads it.
-            picking++;
-            const prior = previous;
-            const result = (async()=>{
-                await prior;
-                await paused;
-                return request({ pick: { x, y, tolerance: options.tolerance,
-                    depth: options.depth } });
-            })();
-            previous = result.then(()=>{}, ()=>{});
-            try
-            {
-                return await result;
-            }
-            finally
-            {
-                if (--picking === 0)
-                {
-                    previous = null;
-                    release();
-                }
-            }
+            return request({ pick: { x, y } });
         },
     };
 }
