@@ -184,3 +184,31 @@ test('of the shaders let go of the last 1,024 texts are kept, and no more', ()=>
     assert.deepEqual(gpu.errors, []);
     probe.destroy();
 });
+
+test('a depth bias is a pipeline by the steps it comes to, whichever number says them', ()=>{
+    const { gpu, probe, play } = device();
+    const STEP = 2 ** -24;
+    /** @param {number} bias */
+    const drawn = bias=>{
+        const before = gpu.count('createRenderPipeline');
+        play([record('BeginScene'), record('SetRenderTarget', 0, 1),
+            record('SetStreamSource', 0, BUFFER, 0, 20), record('SetFVF', 0x102),
+            state(D3DRS.DEPTHBIAS, float(bias)), record('DrawPrimitive', 5, 0, 2),
+            record('EndScene')]);
+        probe.flush();
+        const made = gpu.of('createRenderPipeline').slice(before);
+        // A great many of steps, held to so much: what a bias alone is told the GPU as.
+        return made.map((/** @type {any} */ one)=>one.descriptor.depthStencil.depthBiasClamp / STEP);
+    };
+    assert.deepEqual(drawn(0), [0]);
+    // The first is asked for with what finds out whether the GPU holds a bias to a number.
+    drawn(0.5);
+    assert.deepEqual(drawn(0.25 * STEP), [1], 'less than a step is one');
+    for (let k = 1; k <= 100; k++)
+    {
+        assert.deepEqual(drawn(k / 100 * STEP), [], `${k} hundredths of it`);
+    }
+    assert.deepEqual([drawn(-3 * STEP), drawn(-3.2 * STEP), drawn(-4 * STEP)], [[-3], [], [-4]]);
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});

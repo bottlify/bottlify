@@ -707,9 +707,13 @@ export function createProbeSync(device, compiledModule, width, height,
         const slope = key & 2 ? floats[at + 54] : 0;
         // A WebGPU depthBias step varies by backend and backing format.
         // Keep D3D9's normalized value in both the cache and the shader.
-        const bias = targets.z && (key & 2) ? floats[at + 104] : 0;
+        const exact = targets.z && (key & 2) ? floats[at + 104] : 0;
+        // In the pipeline, never by the shader: one that writes depth has the GPU test it late.
+        // In whole steps of the format, less than one being one, or each number is a pipeline.
+        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
+        const bias = exact && Math.sign(exact) * Math.max(1, Math.round(Math.abs(exact) * all));
         const clamp = bias !== 0 && slope === 0
-            && supportsDepthClamp(device, targets.z.gpu.format, bias);
+            && supportsDepthClamp(device, targets.z.gpu.format, exact);
         const separate = key >> 16 & 255 && state[at + 105] & 65536 ? state[at + 105] : 0;
         const ccw = stencil && state[at + 108] & 65536 ? state[at + 108] : stencil;
         const masks = targets.colors.length > 1 ? state[at + 106] : 0;
@@ -770,6 +774,7 @@ export function createProbeSync(device, compiledModule, width, height,
         prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
         bias, clamp, separate, ccw, masks, tested)
     {
+        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
         const screen = (key & 16) !== 0;
         const plain = (key & 0x1000000) !== 0;
         const factors = blendPart(key >> 16, operation);
@@ -839,11 +844,6 @@ export function createProbeSync(device, compiledModule, width, height,
         const level = many ? 2 : Number((key & 0x40000000) !== 0);
         const entry = which || (ps ? 'ps_main' : !vs ? 'shade'
             : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
-        // In the pipeline, never by the shader: one that writes depth has the GPU test it late. A
-        // bias of less than a step of the format is one step, not none.
-        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
-        const steps = clamp ? clampSteps : Math.max(1, Math.round(Math.abs(bias) * all));
-        const counted = bias && Math.sign(bias) * steps;
         const began = performance.now();
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
             state[at + 112]), flat, clip, tested);
@@ -865,8 +865,8 @@ export function createProbeSync(device, compiledModule, width, height,
             depthStencil: targets.z ? { format: targets.z.gpu.format,
                 depthWriteEnabled: Boolean(key & 2048),
                 depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: slope,
-                depthBias: counted,
-                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias)) : 0,
+                depthBias: clamp ? Math.sign(bias) * clampSteps : bias,
+                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias / all)) : 0,
                 stencilFront: stencilFace(ccw),
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
