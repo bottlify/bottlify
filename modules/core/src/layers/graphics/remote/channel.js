@@ -393,7 +393,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     let diagnostics = null;
     /** How far its GPU ran behind, as it said last. @type {FrameLatencyState | null} */
     let latency = null;
-    /** @type {{ runs: number, bytes: number, others: number, first: string } | null} */
+    /** @type {{ runs: number, bytes: number, others: number, first: string,
+     *     placed: number } | null} */
     let ringCheck = null;
     /** What the worker's device held, as it said last (`ledger.js`). @type {any} */
     let gpuMemory = null;
@@ -1060,6 +1061,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
         },
 
         recorded: soon,
+        readsRings: true,
 
         /** @param {string} detail */
         lost: detail=>on.divergence?.('graphics', detail, 'loss'),
@@ -1833,7 +1835,11 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
             ring.word(call.serial, call.batch, call.lentAt);
             return undefined;
         }
-        if (ring.next >= 0 && call.m === 'commands')
+        if (ring.next >= 0 && call.m === 'commands' && call.a[0] === null)
+        {
+            call.a = ring.played(call.a[1]);
+        }
+        else if (ring.next >= 0 && call.m === 'commands')
         {
             const other = ring.run(call.a[0], call.a[2] ?? 0, call.a[3] ?? call.a[0].byteLength);
             other !== null && post({ type: 'divergence', api: 'graphics', severity: 'loss',

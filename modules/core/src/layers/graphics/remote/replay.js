@@ -31,7 +31,7 @@ import {
     SENT, WRITTEN_SPANS, pagesAsked, sentFrom, unsentOf, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
-import { RING } from './ring-reads.js';
+import { RING, ringReads } from './ring-reads.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -562,6 +562,8 @@ function visit(value, bind){
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {boolean} [readsRings]  whether the played side reads a command ring where it lies
+ *     (`ring-reads.js`): a thread of its own, over the run's memory
  * @property {(heard: () => void) => void} [onUnkept]  whom to tell that the played side lacks
  *     a client range it was named (`opengl/kept-ranges.js` doubt)
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
@@ -2826,7 +2828,7 @@ export function createRecording(options){
             placed.clear();
             begins(name);
             /** The ring the run lies in, where the played side reads it there too. */
-            const ring = running ? args[0].hand ?? null : null;
+            const ring = running && transport.readsRings === true ? args[0].hand ?? null : null;
             ring !== null && writer.ring(RING.LIES, ring.lies(), 0, 0, args[0].length);
             const start = writer.size();
             open = name;
@@ -2844,6 +2846,11 @@ export function createRecording(options){
             for (let index = 0; index < count; index++)
             {
                 const arg = args[index];
+                if (ring !== null && index === 0 && ringReads.place)
+                {
+                    writer.value(null, refOf);
+                    continue;
+                }
                 if (running && index === RUN_LIST && Array.isArray(arg))
                 {
                     writer.list(arg, refOf);
