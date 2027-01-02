@@ -76,9 +76,10 @@ async function program(t){
             await gl('glEnableClientState', GL.VERTEX_ARRAY);
             await gl('glDrawArrays', GL.TRIANGLES, 0, 3);
         },
-        /** The pictures of windows made, and how many copies of them. */
+        /** The pictures of windows made, by the names a report has them under. */
         made: ()=>on.gpu.calls.filter((/** @type {any} */ call)=>call.op === 'createTexture'
-            && /^gl-rust$/.test(call.descriptor.label)).length,
+            && /^gl-window/.test(call.descriptor.label))
+            .map((/** @type {any} */ call)=>call.descriptor.label),
     };
 }
 
@@ -125,13 +126,13 @@ test('one that clears the window first has one picture, and one that draws over 
             await draw();
             await swap();
         }
-        assert.equal(made(), 1);
+        assert.deepEqual(made(), ['gl-window']);
         for (let frame = 0; frame < 4; frame++)
         {
             await draw();
             await swap();
         }
-        assert.equal(made(), 2);
+        assert.deepEqual(made(), ['gl-window', 'gl-window-second']);
     });
 
 test('two contexts of one window have the same two pictures, and windows each their own',

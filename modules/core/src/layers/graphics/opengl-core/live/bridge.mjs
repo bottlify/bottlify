@@ -1226,14 +1226,6 @@ export function createRustRoot(given, module, createDevice, local){
             /** @param {any} entry @param {any} param */
             debugMessageCallback(entry, param){ wasm.debug_callback(state, entry, param); },
             debugCallback,
-            /**
-             * @param {any} source @param {any} type @param {any} id @param {any} severity
-             * @param {any} text
-             */
-            glDebugMessageInsert(source, type, id, severity, text){
-                return wasm.debug_message(state, source, type, id, severity,
-                    textBytes(text, 20), at) ? delivery() : null;
-            },
             glPopDebugGroup(){ return wasm.pop_debug_group(state, at) ? delivery() : null; },
             /** @param {any} count @param {any} room */
             glGetDebugMessageLog(count, room){
@@ -1807,6 +1799,9 @@ export function createRustRoot(given, module, createDevice, local){
             glGetSynciv: (id, key)=>wasm.get_sync(state, id, key) ? info : null,
             glWaitSync: (id, flags, timeout)=>
                 wasm.wait_sync(state, id, flags, timeout === Number.MAX_SAFE_INTEGER),
+            glDebugMessageInsert: (source, type, id, severity, text)=>
+                (wasm.debug_message(state, source, type, id, severity, textBytes(text, 20), at)
+                    ? delivery() : null),
             glPushDebugGroup: (source, id, text)=>
                 (wasm.push_debug_group(state, source, id, textBytes(text, 20), at)
                     ? delivery() : null),

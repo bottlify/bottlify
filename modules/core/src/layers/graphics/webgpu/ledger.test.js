@@ -114,6 +114,7 @@ test('what holds an object is told by its label, else by what it is used for', (
             usage: 0x17 }],
         ['render target', { label: 'depth', format: 'depth24plus', usage: 0x10 }],
         ['swap chain', { label: 'swapchain[1]', format: 'bgra8unorm', usage: 0x10 }],
+        ['swap chain', { label: 'gl-window-second', format: 'rgba8unorm', usage: 0x15 }],
         ['swap chain', { label: 'gl-shown[0]', format: 'bgra8unorm', usage: 0x15 }],
         ['swap chain', { label: 'd3d10:back-buffer', format: 'bgra8unorm', usage: 0x15 }],
         ['swap chain', { label: 'layer of process 3', format: 'bgra8unorm', usage: 0x07 }],
