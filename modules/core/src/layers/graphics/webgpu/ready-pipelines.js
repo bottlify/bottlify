@@ -18,15 +18,13 @@ import { keptLater } from '../../../system/kept-later.js';
 import { utf8 } from '../../../system/text.js';
 
 /**
- * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
- * the rest were asked for, recipes kept, those the device refused, how often they could not be
- * kept, whether there is where to keep them, the shader modules built and those given again,
- * how long after the program created its shaders the first pipeline of each was asked for, and why
- * those that were not ready were not, with the last ten of them.
+ * Pipelines: `asked` for, handed over `ready`, in the `making` yet, the ms the rest `took` to ask
+ * for, `kept` for the next run, `refused` by the device. `unkept`: bodies that could not be kept.
+ * `shaders`: how long after its creation each is first drawn with; `missed`: why not ready.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
- *     refused: number, unkept: number, store: string, modules: number,
- *     shared: number, shaders: string, missed: string }} ReadyFigures
+ *     refused: number, unkept: number, store: string, modules: number, shared: number,
+ *     shaders: string, missed: string }} ReadyFigures
  */
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
