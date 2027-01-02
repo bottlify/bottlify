@@ -2048,12 +2048,16 @@ export function createHeapFunctions(host){
             return null;
         }
         const asked = imagesAsked.get(base);
+        const holder = block?.placing ?? null;
+        if (asked?.mapped && asked.holder === holder)
+        {
+            return page < base + asked.layout.size ? asked : null;
+        }
         const layout = imageLayout(guest, base, asked?.layout);
         if (!layout || page >= base + layout.size)
         {
             return null;
         }
-        const holder = block?.placing ?? null;
         const record = imageProtections.get(base);
         const kept = record && record.holder === holder && sameStamp(record.stamp, base)
             ? record : null;
@@ -2062,7 +2066,7 @@ export function createHeapFunctions(host){
             asked.kept = kept;
             return asked;
         }
-        const image = { base, layout, holder, kept };
+        const image = { base, layout, holder, kept, mapped: false };
         imagesAsked.set(base, image);
         return image;
     };
@@ -2071,7 +2075,8 @@ export function createHeapFunctions(host){
      * walks its memory, asks of the same few without end.
      *
      * @typedef {{ base: number, layout: import('./image-protection.js').ImageLayout,
-     *     holder: number | null, kept: ImageRecord | null }} AskedImage
+     *     holder: number | null, kept: ImageRecord | null, mapped: boolean }} AskedImage
+     *     mapped: the loader told of it, so its layout stands whatever its headers say later
      * @type {Map<number, AskedImage>}
      */
     const imagesAsked = new Map();
@@ -2119,21 +2124,28 @@ export function createHeapFunctions(host){
     };
 
     /**
-     * The loader mapped and bound an image at `base`: where it has
-     * copy-on-write pages, their writes are watched from now on - the
-     * loader's own writes before this are its making, as Windows' are.
+     * The loader mapped and bound an image at `base`. Its pages have their
+     * protection from here on, as Windows gives it once: a packer that puts
+     * the original headers back changes none. Where it has copy-on-write
+     * pages, their writes are watched from now on - the loader's own writes
+     * before this are its making, as Windows' are.
      *
      * @param {number} base
      */
     const imageMapped = base=>{
+        // A new mapping at the base: what an earlier one was and was given is gone.
+        imagesAsked.delete(base);
+        imageProtections.delete(base);
         const image = imageAt(base);
-        if (!image || !image.layout.runs.some(run=>copyOnWrite(run.protect)))
+        if (!image)
         {
             return;
         }
-        // A new mapping at the base: what an earlier one was given is gone.
-        imageProtections.delete(image.base);
-        image.kept = null;
+        image.mapped = true;
+        if (!image.layout.runs.some(run=>copyOnWrite(run.protect)))
+        {
+            return;
+        }
         imageRecord(image).watch = host.watchWrites?.(image.base, image.layout.size) ?? null;
     };
 
