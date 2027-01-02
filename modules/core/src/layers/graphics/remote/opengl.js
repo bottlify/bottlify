@@ -113,6 +113,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
         answers: ANSWERED,
         counting: GL_COUNTS,
         readsAs: glReadsAs,
+        readsAlone: true,
         // Everything a call reads is lent and held, client arrays too: a store of the
         // program's into them before the worker read them waits for it, or stashes them.
         holdPages,

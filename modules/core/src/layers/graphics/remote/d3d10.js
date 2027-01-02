@@ -128,6 +128,7 @@ export function recordedDirect3D10(factory, options, transport){
         counting: D3D10_COUNTS,
         answers: ANSWERS,
         placesFrom: PLACED_BYTES,
+        readsAlone: true,
     });
     return recording.root;
 }

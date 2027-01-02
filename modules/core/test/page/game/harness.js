@@ -1327,6 +1327,9 @@ function codeOf(character){
         ',': 'Comma', ':': 'Semicolon' }[character] ?? 'KeyA';
 }
 
+/** The most fields of a flat table a report keeps: the largest a layer counts in has 18. */
+const FLAT_FIELDS = 24;
+
 /**
  * The diagnostics table, reduced to what survives JSON without carrying a ring
  * buffer per layer along with it.
@@ -1377,7 +1380,7 @@ export function scalars(layers){
                     continue;
                 }
                 const entries = Object.entries(value);
-                if (entries.length <= 12
+                if (entries.length <= FLAT_FIELDS
                     && entries.every(([, held])=>typeof held === 'number'
                         || typeof held === 'string'))
                 {

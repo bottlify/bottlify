@@ -22,7 +22,7 @@ import { createReceiver, createSender } from './channel.js';
 import { fencedLine } from './connect.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { createLocker } from './fence.js';
+import { SHORT, createLocker } from './fence.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -1263,3 +1263,85 @@ test('a stack lend made ahead cannot be published without room for its immediate
         assert.equal(lender.diagnostics().stashedAtOnce, 1);
         assert.deepEqual(losses, []);
     });
+
+for (const room of [true, false])
+{
+    test('a range is read as it was lent, whatever its length and whatever is stored beside it'
+        + ` or over it since${room ? '' : ', the stash full'}`, async t=>{
+        const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES + 0x80000);
+        const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+            ramBytes: ram.length, lost: detail=>assert.fail(detail) });
+        const borrower = createBorrower(lending, placed, borrowing);
+        t.after(()=>{
+            lender.close();
+            borrower.close();
+        });
+        /** @type {Set<number>} */
+        const closed = new Set();
+        /** @param {number} address @param {number} length @param {(page: number) => void} each */
+        const pagesOf = (address, length, each)=>{
+            for (let page = address >>> 12; page * 4096 < address + length; page++)
+            {
+                each(page);
+            }
+        };
+        const pages = createPageHolds({ close: (address, length)=>{
+            pagesOf(address, length, page=>closed.add(page));
+            return true;
+        }, open: (address, length)=>pagesOf(address, length, page=>closed.delete(page)),
+        lost: detail=>assert.fail(detail) });
+        const locker = createLocker({ lender, pages, alone: true });
+        let state = room ? 77 : 1077;
+        /** @param {number} n */
+        const pick = n=>{
+            state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+            return (state >>> 8) % n;
+        };
+        const from = STASH_BYTES;
+        if (!room)
+        {
+            assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0);
+        }
+        /** @type {{ slot: number, was: Uint8Array }[]} */
+        let out = [];
+        const readAll = ()=>{
+            for (const { slot, was } of out)
+            {
+                const read = new Uint8Array(was.length);
+                assert.ok(borrower.lends.copyInto(slot, read));
+                assert.equal(Buffer.compare(read, was), 0, `${was.length} bytes as they were lent`);
+            }
+            out = [];
+        };
+        const sent = new NumberList();
+        for (let step = 0; step < 600; step++)
+        {
+            const length = [1 + pick(600), SHORT - 1 + pick(3), SHORT + pick(9000),
+                4096 * (1 + pick(6))][pick(4)];
+            const at = from + pick(0x80000 - length);
+            sent.clear();
+            assert.equal(locker.lendWhole(at, length, 'arrays', sent), length);
+            out.push({ slot: sent.at(2), was: ram.slice(at, at + length) });
+            lender.sent();
+            // The program's stores, over it and on the same pages beside it.
+            for (let stores = room ? pick(4) : 0; stores > 0; stores--)
+            {
+                const to = Math.min(from + 0x80000 - 64,
+                    Math.max(from, at - 64 + pick(length + 128)));
+                pagesOf(to, 64, page=>closed.has(page) && pages.faulted(page * 4096));
+                ram.fill(pick(256), to, to + 64);
+            }
+            if (pick(6) === 0 || out.length > 40)
+            {
+                readAll();
+                lender.played();
+            }
+        }
+        readAll();
+        const { copied, roomless, ranges } = pages.figures();
+        const [done, not] = room ? [copied, roomless] : [roomless, copied];
+        assert.ok(done > 200, `${done} short ones, copied or held for no room`);
+        assert.equal(not, 0);
+        assert.ok(ranges > roomless, 'and long ones held');
+    });
+}

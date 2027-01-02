@@ -1844,8 +1844,13 @@ function describe(result, context, calls, symbols){
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
         + ` ${holds.refused} holds refused (${holds.refusedFor === undefined ? 'why: not measured'
             : holds.refusedFor || 'none'}), ${holds.untested === undefined ? 'not measured'
-            : holds.untested} over pages whose stores test none,`
-        + ` ${(holds.held / 1048576).toFixed(1)} MB held so far,`
+            : holds.untested} over pages whose stores test none, ${holds.copied
+            ?? 'not measured'} short ones copied at once, ${holds.roomless
+            ?? 'not measured'} held for no room to, ${holds.rewritten
+            ?? 'not measured'} copied after a race (pages of ${holds.rewrittenBytes === undefined
+            ? 'not measured' : (holds.rewrittenBytes / 1048576).toFixed(1)} MB),`
+        + ` ${(holds.held / 1048576).toFixed(1)} MB held so far in ${holds.ranges
+            ?? 'not measured'} ranges,`
         + ` ${holds.holds} ranges closed not looked at since; waits by what was lent: ${
             holds.waitedBy === undefined ? 'not measured' : holds.waitedBy || 'none'}`
         : '  page holds: not measured');
