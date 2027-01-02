@@ -42,6 +42,8 @@ const UNBUFFERED = 0x8;
  *     windows a call in the guest may be copying out of yet; `spare`: those none is */
 
 const nothing = ()=>{};
+/** Where bytes go that nobody wants. */
+const NOWHERE = { copy: nothing, address: ()=>null };
 /** @type {readonly Row[]} */
 const NO_ROWS = [];
 
@@ -84,7 +86,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
      * view of the program's writes the file. */
     const counts = { given: 0, filled: 0, taken: 0, emptied: 0, large: 0, far: 0, waits: 0,
         beside: 0, viewed: 0 };
-    const target = guestTarget(guest);
+    let target = guestTarget(guest);
     /** Whether the rows are given at all: for a diagnosis, and the gate's other arm. */
     let on = true;
 
@@ -245,7 +247,10 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         const read = files().readInto(file.node, at, WINDOW_BYTES, target.put);
         if (typeof read !== 'number')
         {
-            // What comes later is the cache's, and nobody's here.
+            // What comes later is the cache's, and nobody's here: a window by then is another
+            // place's of a file, or another file's.
+            target.aim(NOWHERE);
+            target = guestTarget(guest);
             read.catch(nothing);
             return false;
         }
