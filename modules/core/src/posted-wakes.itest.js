@@ -76,7 +76,7 @@ function fight(w, name, holding, away){
 const u32 = (/** @type {number} */ value)=>[value & 0xff, value >> 8 & 0xff, value >> 16 & 0xff,
     value >>> 24];
 const DATA = { 'main-spin': 8, 'worker-spin': 8,
-    self: 8, one: 8, other: 8, count: 8, done: 8, taken: 8,
+    self: 8, polled: 8, one: 8, other: 8, count: 8, done: 8, taken: 8,
     'main-left': u32(ROUNDS), 'worker-left': u32(ROUNDS) };
 
 /** @type {Record<string, { routines: any, main: (w: Writer) => void }>} */
@@ -205,11 +205,16 @@ const PROGRAMS = {
             starts(w, 'worker');
             w.store('main-left', 0, 60);
             rounds(w, 'main', ()=>{
-                // The worker stands in the queue by now.
+                // The worker stands in the queue by now; on a busy machine it may not yet, and
+                // then the event is this thread's own to take, and is set again.
+                w.label('asked');
                 w.call('Sleep', [2]);
                 w.call('SetEvent', [held('one')]);
                 w.call('WaitForSingleObject', [held('one'), 0]);
-                w.fold();
+                w.keep('polled');
+                w.compare('polled', 0, 0);
+                w.jump('jz', 'asked');
+                w.foldWord('polled');
                 w.call('WaitForSingleObject', [held('other'), INFINITE]);
                 w.call('ResetEvent', [held('one')]);
                 w.call('WaitForSingleObject', [held('one'), 0]);

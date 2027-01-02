@@ -455,6 +455,7 @@ impl Info {
             match (s.register >> 8) & 15 {
                 0 | 1 | 11 | 12 => {}
                 2..=8 if p && self.version.major == 1 => {}
+                9 | 10 if self.version.major == 1 && matches!(opcode, 64 | 66) => {}
                 _ => return Err(Error::Operand),
             }
             if relative(s) {
@@ -577,6 +578,22 @@ impl Info {
     }
 }
 fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
+    // _dz and _dw of ps_1_4's texld and texcrd: x and y over the swizzled z or w, 1.0 over none.
+    // The components left are undefined there.
+    if let over @ (9 | 10) = (s.register >> 8) & 15 {
+        let whole = Operand { register: s.register & !0xf00, ..s };
+        let over = if over == 9 { ".z" } else { ".w" };
+        for (before, after) in [
+            ("vec4f(select(", ".xy/"),
+            ("", over),
+            (",vec2f(1.0),", over),
+        ] {
+            text.write_str(before)?;
+            source(text, info, whole, plus)?;
+            text.write_str(after)?;
+        }
+        return Ok(text.write_str("==0.0),0.0,1.0)")?);
+    }
     let n = index(s) + plus;
     // Wrap the entire swizzled read, including any PS 1.x constant clamp.
     let (prefix, suffix) = match (s.register >> 8) & 15 {

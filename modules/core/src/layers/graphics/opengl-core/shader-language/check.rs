@@ -349,7 +349,7 @@ impl Checker {
         if storage == Some(S::Attribute) && stage != Stage::Vertex {
             fail!(at, "'attribute' : supported in vertex shaders only");
         }
-        if matches!(storage, Some(S::Attribute | S::Varying)) && !self.language.compatibility {
+        if matches!(storage, Some(S::Attribute | S::Varying)) && !self.language.deprecated {
             let instead = if word == "attribute" { "in" } else { "in or out" };
             fail!(at, "'{word}' : not supported in the core profile; use '{instead}'");
         }
@@ -573,7 +573,9 @@ impl Checker {
                 "'{name}' : an attribute must be a float, a floating-point vector or a matrix"
             );
         }
-        if storage == Some(S::Varying) && !(float(leaf) || matrix(leaf)) {
+        let whole = self.language.extension("GL_EXT_gpu_shader4")
+            && matches!(leaf.base(), Some(Base::Int | Base::Uint));
+        if storage == Some(S::Varying) && !(float(leaf) || matrix(leaf) || whole) {
             fail!(
                 at,
                 "'{name}' : a varying must be a float, a floating-point vector, a matrix or an \
