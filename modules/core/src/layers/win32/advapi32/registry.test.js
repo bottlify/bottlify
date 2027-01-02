@@ -233,6 +233,21 @@ test('the Windows NT version key describes the Windows the hive was made for', (
         'Service Pack 3', 'a hive made without a version is XP\'s');
 });
 
+test('the keys a control writes its rules for Internet Explorer 7 in are there from Vista on', ()=>{
+    for (const windows of Object.values(WINDOWS_VERSIONS))
+    {
+        const hive = createHive({ windows });
+        const local = /** @type {any} */ (hive.root(HKEY_LOCAL_MACHINE));
+        for (const path of ['Microsoft\\Internet Explorer\\Low Rights\\ElevationPolicy',
+            'Microsoft\\Internet Explorer\\Low Rights\\DragDrop',
+            'Microsoft\\Windows\\CurrentVersion\\Ext\\PreApproved'])
+        {
+            assert.equal(Boolean(hive.open(local, `SOFTWARE\\${path}`)), windows.major >= 6,
+                `${windows.name}: ${path}`);
+        }
+    }
+});
+
 test('Windows 10 names its release and its update revision, and nothing older does', ()=>{
     // 19045 is 22H2, the release whose ReleaseId stayed at 2009 when the
     // name moved to DisplayVersion; UBR is the revision after the build.
