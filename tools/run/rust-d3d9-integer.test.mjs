@@ -12,6 +12,7 @@ import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { commandSlot, runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -21,7 +22,7 @@ function fixture(){
     /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(machine({}).services).CreateDevice({ ...PARAMETERS }, out), 0);
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(1024, 768), 0);
     const input = new Uint8Array(core.memory.buffer, core.input(), core.capacity());
     const pipe = packets({ input, replay: (/** @type {any} */ n)=>core.replay_objects(n, 0) });

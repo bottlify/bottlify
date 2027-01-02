@@ -14,5 +14,6 @@ import { compiledAt } from './rust-module.js';
 /** A build names it with its digest. */
 const FILE = /** @type {{ BOTTLIFY_OPENGL_RUST?: string }} */ (import.meta).BOTTLIFY_OPENGL_RUST
     ?? '../opengl-core/live/renderer.wasm';
-export const openglRust = ofTable(await compiledAt(new URL(FILE, import.meta.url)),
-    stampOf(GL_COMMANDS));
+export const openglRust = ofTable(await compiledAt(new URL(FILE, import.meta.url)).catch(e=>{
+    throw new Error('OpenGL cannot be drawn, its core did not load', { cause: e });
+}), stampOf(GL_COMMANDS));

@@ -1,10 +1,10 @@
 # The worker reads Direct3D's ring: the reading side
 
-Status: proposed 2027-01-02. The reader and the places are in Cellar's crate (`Tape`), nothing here calls
-them. By reading alone; what is not measured is said so. It fills in one step of
-[`one-ring-d3d9.md`](one-ring-d3d9.md), "The last step: the worker reads the ring": how the worker reads,
-and when what a record names may be given back or written over. Direct3D 9 first, 8 and 7 by the same code,
-both widths from the first commit.
+Status: agreed 2027-01-02 with Direct3D's side, not merged into a game yet. The engine's own reader goes by
+Cellar's `openTape`, so `READ` and `ROUND_BASE` are in every block; nothing asks for a place yet. By reading
+alone; what is not measured is said so. It fills in one step of [`one-ring-d3d9.md`](one-ring-d3d9.md),
+"The last step: the worker reads the ring": how the worker reads, and when what a record names may be given
+back or written over. Direct3D 9 first, 8 and 7 by the same code, both widths from the first commit.
 
 ## What stays as it is
 
@@ -43,8 +43,12 @@ It is looked at where something is wanted of it: room in the heap, a storage for
 | --- | --- | --- |
 | an object let go of: its block, its memory, its pointer's entry in the table | `now` as the last holder lets go | the pointer is no other object's |
 | a storage a DISCARD left | the end of the move's record ([below](#a-new-place-for-a-discarded-buffer-one-form-for-three)) | the lock takes another; with none free it waits for the oldest |
-| a plain lock, UpdateTexture, UpdateSurface, or a write with no lock, over what may be unread | `now` if the buffer is bound, else when it was last unbound: a word of its block, written by the routine that binds another | copied aside, or waited for, as today with a lend |
+| a plain lock, UpdateTexture, UpdateSurface, or a write with no lock, over what may be unread | `now` if the buffer is bound, else the later of when it was last unbound and of the last record that names it itself: a word of its block, written by the routine that binds another or writes such a record | copied aside, or waited for, as today with a lend |
 | NOOVERWRITE | none | it promised |
+
+**Records that read what is not bound**, by the tables of commands: Direct3D 7's DrawPrimitiveVB and
+DrawIndexedPrimitiveVB, StretchRect, CopyRects and Buffer.Rename. A state block is none: it holds its
+objects, and is let go of at a place of its own.
 
 The bytes that wait are bounded as the stash is, 16 MiB or less. Past it the program waits for the oldest.
 
@@ -97,8 +101,10 @@ Two rings have one order only if each names the other's place.
 
 - A call of the host's goes into the engine's ring with the place it comes after. The worker plays the
   guest's ring up to there, then the call.
-- Before the engine lets the program go on, it puts a record `HOST` with that call's number into the
-  guest's ring, under the device's lock. A worker that meets it has made that call already, or waits for it.
+- Before the engine lets the program go on, it puts a record `HOST` into the guest's ring, at its head as
+  any other: slot 255, which no table of commands has, 12 bytes, and that call's number. Under the device's
+  lock, after all the engine wrote into its own ring, and only where it wrote something. A worker that
+  meets it has made that call already, or waits for it.
 
 So neither side guesses, and a record written after `CreateTexture` returned is never read before it.
 

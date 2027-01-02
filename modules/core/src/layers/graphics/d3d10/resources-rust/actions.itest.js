@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bufferReaching, createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
-import { testHold } from '../../../cache/testing.fixture.js';
+import { devicesRun, testHold } from '../../../cache/testing.fixture.js';
 import { createBlocks } from '../blocks-rust/blocks.js';
 import { convertTexels } from '../blocks.js';
 import { E_INVALIDARG } from '../constants.js';
@@ -143,6 +143,7 @@ function setup(run, base, pointerSize){
     const held = [];
     /** @type {import('../device.js').DeviceOptions} */
     const options = {
+        run: devicesRun,
         holds(name, length){
             const one = testHold(name, length);
             if (name.startsWith('d3d10/resource/'))

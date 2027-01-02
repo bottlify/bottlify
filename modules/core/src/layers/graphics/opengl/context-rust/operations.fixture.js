@@ -160,7 +160,7 @@ export const OPERATIONS = [
     [148, 'keepRing', -3],
     [149, 'ringByAddress', -3],
     [150, 'glDrawRangeElementsEXT', -3],
-    [151, 'numberedDraw', -3],
+    [151, 'drawNumber', -3],
     [152, 'drawTransformFeedback', -3],
     [153, 'glDrawArraysInstanced', -3],
     [154, 'glDrawArraysInstancedBaseInstance', -3],

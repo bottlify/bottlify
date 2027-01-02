@@ -30,10 +30,9 @@ const stores = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, sto
 const SHADERS = 'JavaScript, its shaders by Rust';
 /** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
-    [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
+    // Whatever is asked of Direct3D.
+    [FIXED, false, 'Rust'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
     [glslProgram, undefined, 'Rust'],
-    // And answered by it.
-    [FIXED, 'opengl-whole', 'Rust'], [glslProgram, 'opengl-whole', 'Rust'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
     [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
     [eleven(64, false), 'direct3d10', 'Rust', 'd3d10'],
@@ -88,7 +87,6 @@ for (const [executable, rust, by, api = 'opengl'] of RUNS)
     test(`a report says ${api} is drawn in ${by}, asked ${rust}, and what the GPU holds for it`,
         { timeout: 120000 }, ()=>reported(executable(), rust, true, told=>{
             assert.equal(told.drawnBy, `${api} in ${by}: 1`);
-            assert.equal(told.openglAnswered, rust === 'opengl-whole' ? 1 : 0);
             assert.match(told.gpuWork,
                 /^\d+ frames shown, \d+ passes, .*frame's end: .*in Rust: none/);
             assert.match(told.gpuHeld, /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
@@ -101,8 +99,7 @@ for (const [executable, rust, by] of RUNS.filter(one=>one.length === 3))
 {
     test(`with no graphics worker opengl is drawn in ${by}, asked ${rust}`, { timeout: 120000 },
         ()=>reported(executable(), rust, false, told=>
-            assert.equal(told.drawnBy, rust === false ? 'this thread, in JavaScript'
-                : `this thread, opengl in ${by}`)));
+            assert.equal(told.drawnBy, `this thread, opengl in ${by}`)));
 }
 
 test('what the core of Direct3D 10 and 11 has not stops the program by name', { timeout: 120000 },

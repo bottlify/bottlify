@@ -183,6 +183,55 @@ pub unsafe extern "C" fn fixed_attributes(id: u32) -> *const u32 {
     }
     addr_of!(ATTRS).cast()
 }
+/// Where a vertex of an FVF has each location, as `fixed_attributes` says it of a declaration. The
+/// draw's key tells what it carries; `sets`: whether its texture coordinates are read.
+#[no_mangle]
+pub unsafe extern "C" fn fvf_attributes(key: u32, fvf: u32, shaded: u32, sets: u32) -> *const u32 {
+    static mut ATTRS: [[u32; 2]; 13] = [[0, 255]; 13];
+    let screen = key & 16 != 0;
+    let fvf_read = if shaded != 0 { 0 } else { fvf };
+    let mut attrs = [[0, 255]; 13];
+    attrs[0][1] = if screen { 3 } else { 2 };
+    // XYZW occupies four floats. XYZB1..5 put one to five DWORDs before NORMAL and the colors,
+    // even with packed indices.
+    let position = fvf_read & 14;
+    let mut offset = if screen || fvf_read & 0x4000 != 0 {
+        16
+    } else if position >= 6 {
+        12 + (position - 4) * 2
+    } else {
+        12
+    };
+    let mut put = |location: u32, kind: u32, bytes: u32| {
+        attrs[location as usize] = [offset << 16, kind];
+        offset += bytes;
+    };
+    if fvf_read & 16 != 0 {
+        put(2, 2, 12);
+    }
+    if fvf_read & 32 != 0 {
+        put(6, 0, 4);
+    }
+    let colored = key & 0x100_0000 == 0;
+    if colored {
+        put(1, 4, 4);
+    }
+    if fvf_read & 128 != 0 {
+        put(3, 4, 4);
+    }
+    if key & 0x200_0000 != 0 {
+        if shaded != 0 {
+            put(1 + colored as u32, 1, 8);
+        } else if sets != 0 {
+            for i in 0..(fvf >> 8 & 15).min(8) {
+                let size = ((fvf >> (16 + 2 * i) & 3) + 1) & 3;
+                put(if i < 2 { 4 + i } else { 5 + i }, size, (size + 1) * 4);
+            }
+        }
+    }
+    ATTRS = attrs;
+    addr_of!(ATTRS).cast()
+}
 #[no_mangle]
 pub unsafe extern "C" fn bound_declaration() -> u32 {
     super::DEVICE.bindings.declaration

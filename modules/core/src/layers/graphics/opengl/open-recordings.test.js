@@ -13,12 +13,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GL_PLACES, floatBits, runOn } from '../gpu-programs.fixture.js';
+import { PLACES, floatBits, runOn } from '../gpu-programs.fixture.js';
 import { GL } from './constants.js';
-
-/** Whether a frame shown, and one cleared, is a draw there: in Rust neither is.
- * @param {typeof GL_PLACES[number]} where */
-const alsoDraws = where=>where !== 'graphics worker' && where !== 'engine thread in Rust';
 
 const HDC = 0x900d;
 
@@ -42,7 +38,7 @@ function compilesFor({ device }, ms){
     };
 }
 
-for (const where of GL_PLACES)
+for (const where of PLACES)
 {
     for (const what of ['texture', 'buffer'])
     {
@@ -109,12 +105,10 @@ for (const where of GL_PLACES)
                     gl('glDrawArrays', GL.TRIANGLES, 0, 3);
                 };
                 /** A frame shown, played where the contexts draw. */
-                let shows = 0;
                 const shown = async(swaps = true)=>{
                     if (swaps)
                     {
                         assert.equal(await gl('wglSwapBuffers', HDC), 1);
-                        shows += Number(alsoDraws(where));
                     }
                     await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
                 };
@@ -123,7 +117,7 @@ for (const where of GL_PLACES)
                 draw();
                 await shown();
                 gpu.reset();
-                draws = shows = 0;
+                draws = 0;
                 draw();
                 const remove = ()=>gl(textured ? 'glDeleteTextures' : 'glDeleteBuffersARB', 1, at);
                 if (own)
@@ -146,7 +140,6 @@ for (const where of GL_PLACES)
                     if (how.startsWith('deleted'))
                     {
                         gl('glClear', GL.COLOR_BUFFER_BIT);
-                        draws += Number(alsoDraws(where));
                     }
                     else
                     {
@@ -159,8 +152,7 @@ for (const where of GL_PLACES)
                 onThread(1);
                 await shown();
                 assert.deepEqual(gpu.errors, []);
-                // And a draw for each frame shown.
-                assert.equal(gpu.count('draw'), draws + shows, 'every draw is sent, once');
+                assert.equal(gpu.count('draw'), draws, 'every draw is sent, once');
                 await end();
                 assert.deepEqual(held.named(), []);
             });
@@ -168,7 +160,7 @@ for (const where of GL_PLACES)
     }
 }
 
-for (const where of GL_PLACES)
+for (const where of PLACES)
 {
     test(`drawn on the ${where}: a flush that ends late submits no frame but its own`,
         { timeout: 30_000 }, async t=>{
@@ -206,14 +198,14 @@ for (const where of GL_PLACES)
             await Promise.all(waits);
             await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
             assert.deepEqual(gpu.errors, []);
-            assert.equal(gpu.count('draw'), 10 + (alsoDraws(where) ? 5 : 0),
+            assert.equal(gpu.count('draw'), 10,
                 'every draw, and one for each frame shown');
             await end();
             assert.deepEqual(held.named(), []);
         });
 }
 
-for (const where of GL_PLACES)
+for (const where of PLACES)
 {
     test(`drawn on the ${where}: a context that never swaps is sent as another shows its frames,`
         + ' and holds nothing of them for good', { timeout: 30_000 }, async t=>{
@@ -252,7 +244,7 @@ for (const where of GL_PLACES)
         await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
         // Each frame draws one, shows it, and has one of the other context's beside it.
         const sent = gpu.count('draw');
-        const all = (alsoDraws(where) ? 3 : 2) * FRAMES;
+        const all = 2 * FRAMES;
         assert.ok(sent > all - 12, `${sent} draws sent of ${all}`);
         const named = gpu.calls.filter(call=>call.createBuffer?.descriptor.label
             ?.startsWith('gl-buffer') && !call.createBuffer.destroyed);
@@ -380,7 +372,7 @@ const NEVER_SHOWN = {
     'a texture written again for each': { rounds: 400, draws: 1, size: 0, texels: 512 },
 };
 
-for (const where of GL_PLACES)
+for (const where of PLACES)
 {
     for (const [what, { rounds, draws, size, texels }] of Object.entries(NEVER_SHOWN))
     {
@@ -485,7 +477,7 @@ test('one turn of the program holds no more than a recording may: the call that 
         assert.equal(gpu.stats.draws, DRAWS, 'every draw is sent, once');
     });
 
-for (const where of GL_PLACES)
+for (const where of PLACES)
 {
     test(`drawn on the ${where}: what waits for a shader to compile holds no more than a recording`
         + ' may', { timeout: 60_000 }, async t=>{
