@@ -259,7 +259,7 @@ pub(super) fn list_directory(s: &State) -> Option<*mut [u32; 3]> {
 #[no_mangle]
 pub unsafe extern "C" fn share_group(s: &mut State, from: &mut State) -> bool {
     if s[GROUP] != 0 && s[GROUP] == from[GROUP] { return true; }
-    if group_used(s) || !ensure_link(s) || !ensure_link(from) { return false; }
+    if group_used(s) || !ensure_link(s) || !ensure_link(from) || !assembly::apart(from) { return false; }
     if from[GROUP] == 0 {
         let p = vao::zeroed::<Shared>(from);
         if p == 0 { return false; }
@@ -288,6 +288,8 @@ pub unsafe extern "C" fn share_group(s: &mut State, from: &mut State) -> bool {
         emit(15, s.as_ptr(), 0, 0);
         s[BOUND_GROUPS] = 0;
     }
+    shared::leave(s);
+    shared::join(s, from);
     leave_group(s);
     let g = &mut *(from[GROUP] as *mut Shared);
     (*link(s)).next = g.head;

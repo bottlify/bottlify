@@ -43,7 +43,7 @@ pub const OUT: u32 = 4;
 pub const OUT_DONE: u32 = 5;
 pub const SET: u32 = 6;
 pub const AUTO: u32 = 7;
-/// A compute shader, and then the formats it writes textures in.
+/// A compute shader, and then what is bound to it.
 pub const COMPUTED: u32 = 8;
 /// Bytes that are no whole words, from one buffer into another.
 pub const BYTES: u32 = 9;

@@ -44,6 +44,11 @@
  * Nor is a routine of the program's called at its low dword (`routineCuts`), wherever the
  * call is made: a helper's, or a handler's own.
  *
+ * And a method of the program's called with an integer of eight bytes or a POINT by value (by
+ * the headers, com-interfaces.fixture.json) has it as the width passes it: spread out of
+ * `quadword` or `pair`, never two dwords in the list (`wideCalls`). A 64-bit stream was sought
+ * by its origin so. A slot given as a bare number names no method and is counted, not measured.
+ *
  *     node tools/checks/check-wide-arguments.mjs [src] [--verbose]
  */
 
@@ -57,6 +62,71 @@ import {
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
+
+/** The interfaces' headers, each method's parameters a letter: `q` an integer of eight bytes by
+ * value, `s2` a structure of them. */
+const INTERFACES = new URL('../../modules/core/src/layers/win32/common/com-interfaces.fixture.json',
+    import.meta.url);
+/** Methods of interfaces with no header here, named as a wide one is, by file and slot. */
+const NARROW = new Set(['modules/core/src/layers/win32/d3dx10/pump.js Process']);
+/** A name in no case and with no underscores: `DRAG_ENTER` and `DragEnter` are one. */
+const plain = (/** @type {string} */ name)=>name.replace(/_/g, '').toLowerCase();
+
+/**
+ * The methods passed eight bytes by value, as a slot's name ends: by the method alone where every
+ * interface with one passes it so, else with its interface's name before it (`DROPTARGET_DROP`).
+ *
+ * @returns {string[]}
+ */
+export function wideMethods(){
+    /** @type {Map<string, boolean>} */
+    const methods = new Map();
+    /** @type {string[]} */
+    const named = [];
+    /** @type {{ name: string, methods: string[] }[]} */
+    const interfaces = Object.values(JSON.parse(readFileSync(INTERFACES, 'utf8')));
+    for (const { name: owner, methods: lists } of interfaces)
+    {
+        for (const [, name, params] of lists.join(' ').matchAll(/(\w+):(\w*)/g))
+        {
+            const wide = /q|s2(?!\d)/.test(params);
+            methods.set(plain(name), wide && (methods.get(plain(name)) ?? true));
+            if (wide)
+            {
+                named.push(plain(owner.replace(/^I/, '') + name));
+            }
+        }
+    }
+    return [...[...methods].filter(([, wide])=>wide).map(([name])=>name), ...named];
+}
+
+/**
+ * Where a source calls one of `methods` by its slot's name with a list that spreads nothing, and
+ * how many methods it calls by a bare number.
+ *
+ * @param {string} text @param {string[]} methods
+ * @returns {{ wrong: { line: number, name: string }[], unnamed: number }}
+ */
+export function wideCalls(text, methods){
+    /** @type {{ line: number, name: string }[]} */
+    const wrong = [];
+    let unnamed = 0;
+    for (const match of text.matchAll(/,\s*([\w.]+),\s*\[([^\]]*)\]/g))
+    {
+        const name = /** @type {string} */ (match[1].split('.').at(-1));
+        if (/^\d+$/.test(name))
+        {
+            unnamed += Number(name) > 2 ? 1 : 0;
+        }
+        else if (!/\.\.\./.test(match[2])
+            && !text.startsWith('.flatMap(quad)', match.index + match[0].length)
+            && methods.some(method=>plain(name).endsWith(method)))
+        {
+            wrong.push({ line: text.slice(0, match.index).split('\n').length, name });
+        }
+    }
+    return { wrong, unnamed };
+}
 
 /**
  * Signatures left as they are, by `file :: name`, with why: the list only
@@ -713,7 +783,8 @@ export function routineCuts(text){
  * @returns {string[]}  each cut as written
  */
 export function cutsIn(source, named){
-    const text = source.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1 ');
+    const text = source.replace(/\/\*[\s\S]*?\*\//g,
+        ' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1 ');
     const head = text.trimStart().replace(/^async\b\s*/, '').replace(/^function\b\s*\w*\s*/, '')
         .replace(/^\w+\s*(?=\()/, '');
     const listed = /^\(\s*\[([^\]]*)\]/.exec(head);
@@ -924,6 +995,17 @@ if (isMain(import.meta.url))
             }
         }
     }
+    const wide = wideMethods();
+    let unnamed = 0;
+    for (const file of sources(src))
+    {
+        const calls = wideCalls(readFileSync(file, 'utf8'), wide);
+        unnamed += calls.unnamed;
+        const where = relative(ROOT, file).replace(/\\/g, '/');
+        failures.push(...calls.wrong.filter(({ name })=>!NARROW.has(`${where} ${name}`))
+            .map(({ line, name })=>`${where}:${line} ${name}:`
+                + ' eight bytes by value go through pointerWidth\'s quadword or pair'));
+    }
     for (const key of KNOWN_CUTS.keys())
     {
         if (!cutNow.has(key) && !args.some(arg=>!arg.startsWith('--')))
@@ -944,5 +1026,7 @@ if (isMain(import.meta.url))
     console.log(`check-wide-arguments: ${checked} signatures with a wide argument, each declared;`
         + ` ${results} results, the ${addresses} addresses among them declared;`
         + ` ${whole} specs take arguments whole, each an address of its signature;`
-        + ` ${KNOWN_CUTS.size} handlers known to cut an address the table hands them whole`);
+        + ` ${KNOWN_CUTS.size} handlers known to cut an address the table hands them whole;`
+        + ` ${wide.length} methods take eight bytes by value, none called with two dwords, not`
+        + ` measured ${unnamed} calls by a slot's number`);
 }

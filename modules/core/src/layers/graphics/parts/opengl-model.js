@@ -25,9 +25,9 @@ const linked = ()=>{
  *     processor draws
  */
 export const openglModel = (run, factory)=>{
-    // cold: once a process.
-    const made = (/** @type {any} */ given)=>createRustRoot({ ...given, run, linked }, openglRust,
-        noDevice);
-    made.onBitmaps = factory;
-    return made;
+    const root = (/** @type {any} */ given)=>
+        // cold: once a process, and so is what follows.
+        createRustRoot({ ...given, run, linked }, openglRust, noDevice);
+    // cold: as above.
+    return Object.assign(root, { onBitmaps: factory });
 };

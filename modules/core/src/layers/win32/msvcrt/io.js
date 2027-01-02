@@ -28,9 +28,11 @@
 import { diskFull, roomAgain, truncateTo, writeAt } from '../kernel32/vfs.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from '../kernel32/console.js';
 import { decodeAnsi } from '../kernel32/locale.js';
-import { EACCES, EBADF, EEXIST, EINVAL, EMFILE, ENOENT, ENOSPC } from './globals.js';
+import {
+    EACCES, EBADF, EEXIST, EINVAL, EMFILE, ENOENT, ENOSPC, EPIPE,
+} from './globals.js';
 import { deviceOpenedBy } from '../kernel32/device-names.js';
-import { NullDevice, OwnNode, Pipe } from './own-nodes.js';
+import { HandlePipe, NullDevice, OwnNode, Pipe } from './own-nodes.js';
 import {
     O_U16TEXT, O_U8TEXT, O_UNICODE, O_WTEXT, TextOutput, decodeUnits, encodingOf,
     foldUnits, markIn, markOf, textOfUnits, unitsOf, unmarkedEncodingOf,
@@ -266,6 +268,23 @@ function lineEnd(raw, width){
     return raw.length;
 }
 
+/** Whether the bytes before `end` are a line's last. @param {Uint8Array} raw @param {number} end
+ * @param {number} width */
+const endsLine = (raw, end, width)=>end >= width && raw[end - width] === LF
+    && (width === 1 || raw[end - 1] === 0);
+
+/** @param {Uint8Array[]} parts @param {number} length */
+function joined(parts, length){
+    const whole = new Uint8Array(length);
+    let at = 0;
+    for (const part of parts)
+    {
+        whole.set(part, at);
+        at += part.length;
+    }
+    return whole;
+}
+
 /**
  * An open file as a kernel32 file handle holds it, and as a descriptor reads
  * and writes through it: a handle and a descriptor on one file share this,
@@ -414,6 +433,7 @@ const isCharacterDevice = descriptor=>descriptor.node === null
  * @property {any} files  The volume: open, read, readInto, write, close, stat, remove.
  * @property {(handle: number, text: string) => void} [write]  The console.
  * @property {(code: number) => void} [errno]
+ * @property {(api: string, detail: string) => void} [divergence]
  * @property {() => number} [fmode]  The runtime's `_fmode`.
  * @property {FileHandles} [handles]
  *           Where a descriptor's file becomes a handle and a handle a
@@ -749,6 +769,93 @@ export function createDescriptors(host){
     };
 
     /**
+     * A stream's read of a pipe whose bytes come as they are written: up to `limit` of them, a
+     * line's when `line` says so, waiting for what is asked and for nothing past it. Answers how
+     * many there were; fewer are the end.
+     *
+     * @param {Descriptor} descriptor @param {number} limit @param {boolean} line
+     * @param {1 | 2} width  a character's bytes, in a binary read by lines
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     * @returns {number | Promise<number>}
+     */
+    const pullArriving = (descriptor, limit, line, width, put)=>{
+        const node = /** @type {HandlePipe} */ (descriptor.node);
+        let done = 0;
+        // Two where a CR has to know whether an LF follows it, or a character is two.
+        let least = width;
+        /** Whether another read follows this one. @param {Uint8Array} raw */
+        const took = raw=>{
+            const left = limit - done;
+            const isEnd = raw.length < least;
+            let at = 0;
+            let filled = 0;
+            let isDone = isEnd;
+            if (!descriptor.text)
+            {
+                const even = isEnd ? raw.length : raw.length - raw.length % width;
+                // cold: a pipe's reads are few.
+                filled = at = Math.min(left, line ? lineEnd(raw.subarray(0, even), width) : even);
+                isDone ||= line && endsLine(raw, filled, width);
+            }
+            while (descriptor.text && filled < left && at < raw.length)
+            {
+                const byte = raw[at];
+                if (byte === CTRL_Z)
+                {
+                    descriptor.ended = isDone = true;
+                    at = raw.length;
+                    break;
+                }
+                if (byte === CR && at + 1 === raw.length && !isEnd)
+                {
+                    break;
+                }
+                const folded = byte === CR && raw[at + 1] === LF;
+                raw[filled++] = folded ? LF : byte;
+                at += folded ? 2 : 1;
+                if (line && raw[filled - 1] === LF)
+                {
+                    isDone = true;
+                    break;
+                }
+            }
+            least = descriptor.text && at === 0 ? 2 : width;
+            descriptor.position += at;
+            filled > 0 && put(raw.subarray(0, filled), done); // cold: the same
+            done += filled;
+            return !isDone && done < limit;
+        };
+        /** @returns {number | Promise<number>} */
+        const next = ()=>{
+            for (;;)
+            {
+                const raw = node.read(descriptor.position, Math.max(least, limit - done), least);
+                if (raw instanceof Promise)
+                {
+                    // cold: a wait for the writer.
+                    return raw.then(bytes=>(took(bytes) ? next() : done));
+                }
+                if (!took(raw))
+                {
+                    return done;
+                }
+            }
+        };
+        return next();
+    };
+
+    /** cold: `pullArriving`, its bytes answered together: a pipe's reads are few.
+     * @param {Descriptor} descriptor @param {number} limit @param {boolean} line
+     * @param {1 | 2} width */
+    const pullParts = (descriptor, limit, line, width)=>{
+        /** @type {Uint8Array[]} */
+        const parts = [];
+        return settle(pullArriving(descriptor, limit, line, width,
+            bytes=>void parts.push(bytes)), // cold: as it says
+        count=>joined(parts, count)); // cold: the same
+    };
+
+    /**
      * A stretch of the file for a stream, from what the last one read when it
      * holds the stretch -- or holds the end of the file, when that read found
      * it and some of what it read is still unconsumed. Past that, the volume
@@ -898,12 +1005,16 @@ export function createDescriptors(host){
         return host.files.readInto(descriptor.node, offset, length, put);
     };
 
+    /** Why not all was written: no room, or nobody at a pipe's other end.
+     * @param {Descriptor} descriptor */
+    const whyShort = ({ node })=>(node instanceof Pipe ? EPIPE : ENOSPC);
+
     /** @param {Descriptor} descriptor @param {Uint8Array} bytes */
     const store = (descriptor, bytes)=>{
         const written = writeAt(host.files, descriptor.node, descriptor.position, bytes);
         descriptor.position += written;
         descriptor.ahead = null;
-        written < bytes.length && host.errno?.(ENOSPC);
+        written < bytes.length && host.errno?.(whyShort(descriptor));
         return written;
     };
 
@@ -1016,7 +1127,7 @@ export function createDescriptors(host){
             done += state.taken;
             if (state.short || state.output?.short)
             {
-                state.short && host.errno?.(ENOSPC);
+                state.short && host.errno?.(whyShort(file));
                 break;
             }
             asked = state.full && state.taken === 0 ? asked + 1 : 0;
@@ -1239,6 +1350,12 @@ export function createDescriptors(host){
                 fail(EBADF);
                 return -1;
             }
+            if (file?.node instanceof HandlePipe && settings.unicode !== 0)
+            {
+                host.divergence?.('_open_osfhandle', 'a pipe\'s bytes are not turned into UTF-16');
+                fail(EINVAL);
+                return -1;
+            }
             const fd = lowestFree();
             if (fd >= 0)
             {
@@ -1455,6 +1572,10 @@ export function createDescriptors(host){
             {
                 return 0;
             }
+            if (descriptor.node instanceof HandlePipe)
+            {
+                return pullArriving(descriptor, limit, line, units ? 2 : 1, put);
+            }
             if (descriptor.text || descriptor.unicode !== 0)
             {
                 return pullPieces(descriptor, limit, line, put,
@@ -1491,6 +1612,10 @@ export function createDescriptors(host){
             if (descriptor.node === null || descriptor.ended || limit <= 0)
             {
                 return new Uint8Array(0);
+            }
+            if (descriptor.node instanceof HandlePipe)
+            {
+                return pullParts(descriptor, limit, line, units ? 2 : 1);
             }
             if (!descriptor.text && descriptor.unicode === 0)
             {

@@ -7,13 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { shlwapiMachine } from './memory.fixture.js';
+import { testAtWidths } from '../common/guest.fixture.js';
 
 /**
  * shlwapi over stand-ins for user32, gdi32, kernel32 and shell32 that record
  * what they are asked: a menu of three items (10, a submenu 0x50 at 1, 30),
  * windows 1 > 2 > 3 with 4 beside 2, a semaphore of a count, Windows 6.1.
  */
-function machine(version = 0x1db10106){
+function machine(version = 0x1db10106, pointerSize = /** @type {4 | 8} */ (4)){
     /** @type {string[]} */
     const asked = [];
     /** @type {any} */
@@ -42,7 +43,11 @@ function machine(version = 0x1db10106){
         CheckMenuItem: fn('CheckMenuItem', ()=>8),
         GetMenuItemInfoW: fn('GetMenuItemInfoW', ([, id, , info])=>{
             const item = items.find(entry=>entry.id === id) ?? items[1];
-            m.view.setUint32(info + 20, id === 0x1234 ? item.sub : 0, true);
+            // MENUITEMINFO: cbSize and fMask, then hSubMenu, a handle on its alignment.
+            assert.deepEqual([m.dwordAt(info), m.dwordAt(info + 4)],
+                [pointerSize === 8 ? 80 : 48, 4]);
+            m.base.guest.setPtr(info + (pointerSize === 8 ? 24 : 20),
+                id === 0x1234 ? item.sub : 0);
             return 1;
         }),
         IsChild: fn('IsChild', ([parent, child])=>(parentOf(child) === parent
@@ -98,7 +103,7 @@ function machine(version = 0x1db10106){
     /** @type {Record<string, any>} */
     const libraries = { 'USER32.dll': user32, 'GDI32.dll': gdi32, 'KERNEL32.dll': kernel32,
         'SHELL32.dll': shell32 };
-    m = shlwapiMachine({ library: (/** @type {string} */ name)=>libraries[name] });
+    m = shlwapiMachine({ pointerSize, library: (/** @type {string} */ name)=>libraries[name] });
     return { m, asked, items, counter: ()=>count };
 }
 
@@ -171,3 +176,20 @@ test('MLBuildResURL makes a res: URL of the library\'s path and the resource', (
     assert.equal(m.fns.MLBuildResURLW.handler([0, 0x400000, 0, m.put('page.htm', true), out,
         5]) >>> 0, 0x80070057, 'no room');
 });
+
+testAtWidths('a menu item and a window class are asked of user32 at the process\'s width',
+    pointerSize=>{
+        const { m, asked } = machine(undefined, pointerSize);
+        assert.equal(m.fns.SHGetMenuFromID.handler([0x40, 0x1234]), 0x50);
+        // WNDCLASSA: hInstance at 16 or 24, lpszClassName the last.
+        const wndclass = m.put('', false, 80);
+        m.memory.fill(0, wndclass, wndclass + 80);
+        m.base.guest.setPtr(wndclass + (pointerSize === 8 ? 24 : 16), 0x400000);
+        const named = wndclass + (pointerSize === 8 ? 64 : 36);
+        m.base.guest.setPtr(named, m.put('Known'));
+        assert.equal(m.fns.SHRegisterClassA.handler([wndclass]), 1, 'there already');
+        assert.ok(!asked.some(entry=>entry.startsWith('RegisterClassA')));
+        assert.ok(asked.at(-1)?.startsWith('GetClassInfoA(4194304,'), 'its own instance asked');
+        m.base.guest.setPtr(named, m.put('New'));
+        assert.equal(m.fns.SHRegisterClassA.handler([wndclass]), 0xc001);
+    });

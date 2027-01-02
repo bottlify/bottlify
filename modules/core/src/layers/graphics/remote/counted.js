@@ -52,8 +52,8 @@ const NONE = [];
 
 /**
  * A poll's count: the recording's (`say`, `refused`) or the object's (`told`, `waits`).
- *
  * @typedef {Object} CountsKept
+ * @property {(target: any) => boolean} [never]  whether an object has measured nothing yet
  * @property {(args: any[], value: number | null) => void} [say]  a count put there
  * @property {(target: any, args: any[]) => number | undefined} [refused]  a poll's error
  * @property {(target: any, ended: number, value: number) => void} [told]
@@ -68,6 +68,7 @@ export const D3D_COUNTS = {
     counts: target=>target?.type === D3DQUERYTYPE_OCCLUSION,
     ends: (_name, args, answer)=>(args[0] & D3DISSUE_END) !== 0 && answer === 0,
     measurement: target=>target.measurement,
+    never: target=>target.measurement === 0,
     held(target, sent){
         const { measurement } = target;
         if (measurement === 0 || measurement === sent)

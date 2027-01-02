@@ -10,12 +10,13 @@ import { writeRecords } from '../../../system/records.js';
  * enumerator hand out about the decoders, encoders, the format converter and
  * the pixel formats - each as the interface its kind has
  * (IWICBitmapDecoderInfo, IWICBitmapEncoderInfo, IWICFormatConverterInfo,
- * IWICPixelFormatInfo2). An encoder's info is given, its CreateInstance
- * refused: no encoder is provided.
+ * IWICPixelFormatInfo2). An encoder's info is given for each Windows has; its
+ * CreateInstance is refused for a container not written here.
  */
 
 import { createComObject } from '../ole32/objects.js';
 import { publishEnumerator } from '../ole32/enumerator.js';
+import { writtenFormats } from './encoders.js';
 import { CONTAINERS, WINCODEC } from './frames.js';
 import { FORMATS, formatOf } from './formats.js';
 import { GUID, INTERFACES } from './layout.js';
@@ -66,7 +67,7 @@ const COMPONENTS = [
         formats: (/** @type {Record<string, string[]>} */ (DECODED)[c.name] ?? []).map(formatGuid) })),
     ...CONTAINERS.filter(c=>c.encoder).map(c=>({ type: TYPE.ENCODER, clsid: c.encoder,
         friendly: c.friendly.replace('Decoder', 'Encoder'), iface: 'IWICBitmapEncoderInfo',
-        container: c, formats: [] })),
+        container: c, formats: writtenFormats(c.name) })),
     { type: TYPE.CONVERTER, clsid: GUID.CLSID_DefaultFormatConverter,
         friendly: 'Default Format Converter', iface: 'IWICFormatConverterInfo',
         formats: FORMATS.filter(f=>f.codec).map(f=>f.guid) },
@@ -110,6 +111,8 @@ function channelMask(f, channel, bytes){
  * @param {import('./kit.js').Kit} kit @param {import('./kit.js').CodecsHost} host
  * @param {{ decoder: (container: import('./frames.js').Container) =>
  *     import('../ole32/objects.js').ComObject,
+ *     encoder: (container: import('./frames.js').Container) =>
+ *         import('../ole32/objects.js').ComObject | null,
  *     converter: () => import('../ole32/objects.js').ComObject }} makers
  */
 export function createInfos(kit, host, makers){
@@ -212,13 +215,15 @@ export function createInfos(kit, host, makers){
                     {
                         return E_INVALIDARG;
                     }
-                    if (!decoder || !container.decode)
+                    const made = !decoder ? makers.encoder(container)
+                        : container.decode ? makers.decoder(container) : null;
+                    if (!made)
                     {
                         guest.setPtr(out, 0);
                         diverge(`${c.friendly}::CreateInstance`, 'not provided');
                         return WINCODEC.COMPONENTNOTFOUND;
                     }
-                    return hand(makers.decoder(container), 'IWICBitmapDecoder', out);
+                    return hand(made, decoder ? 'IWICBitmapDecoder' : 'IWICBitmapEncoder', out);
                 },
             };
             Object.assign(impl, codec);
@@ -272,7 +277,7 @@ export function createInfos(kit, host, makers){
                             return E_INVALIDARG;
                         }
                         const caller = host.currentThread();
-                        await kit.method(caller, stream, 5, [0, 0, 0, 0]);
+                        await kit.seekTo(caller, stream, 0);
                         const at = wholeAddress(host.heap.allocate(16));
                         try
                         {

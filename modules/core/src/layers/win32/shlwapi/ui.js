@@ -13,6 +13,8 @@
 
 import { passedOn, wholeAddress } from '../common/pointers.js';
 import { bothOf } from './text.js';
+import { MENUITEMINFO } from '../user32/structs.js';
+import { WNDCLASSA } from '../../../system/layout.js';
 
 const MF_BYPOSITION = 0x400;
 const MF_ENABLED = 0x0;
@@ -20,7 +22,6 @@ const MF_GRAYED = 0x1;
 const MF_CHECKED = 0x8;
 const MF_UNCHECKED = 0x0;
 const MIIM_SUBMENU = 0x4;
-const MENUITEMINFO_SIZE = 48;
 const GW_HWNDNEXT = 2;
 const GW_CHILD = 5;
 const ETO_OPAQUE = 0x2;
@@ -68,6 +69,8 @@ const OS_YES = new Map([[1, [0x400, Infinity]], [3, [0x400, 0x600]], [7, [0x500,
  */
 export function createUiFunctions(host, { A, W }){
     const { guest } = host;
+    const ITEM = MENUITEMINFO.at(guest.pointerSize);
+    const CLASS = WNDCLASSA.at(guest.pointerSize);
     const both = bothOf('A', 'W');
     /** Another library for a call that may wait for it. */
     const arrived = host.arrived ?? ((/** @type {string} */ name,
@@ -219,12 +222,12 @@ export function createUiFunctions(host, { A, W }){
         SHGetMenuFromID: {
             sig: 'HMENU SHGetMenuFromID(HMENU hMenu, UINT uID)',
             /** @param {number[]} args */
-            handler: ([menu, id])=>scratch(MENUITEMINFO_SIZE, at=>{
-                guest.fill(at, 0, MENUITEMINFO_SIZE);
-                guest.set32(at, MENUITEMINFO_SIZE);
-                guest.set32(at + 4, MIIM_SUBMENU);
+            handler: ([menu, id])=>scratch(ITEM.SIZE, at=>{
+                guest.fill(at, 0, ITEM.SIZE);
+                guest.set32(at + ITEM.cbSize, ITEM.SIZE);
+                guest.set32(at + ITEM.fMask, MIIM_SUBMENU);
                 return user32('GetMenuItemInfoW', [menu, id, 0, at])
-                    ? guest.u32(at + 20) : 0;
+                    ? guest.u32(at + ITEM.hSubMenu) : 0;
             }, 0),
         },
 
@@ -329,13 +332,13 @@ export function createUiFunctions(host, { A, W }){
 
         /** The class registered unless the instance has it already. */
         ...both('ATOM SHRegisterClass(WNDCLASSA *wndclass)', (suffix, [wndclass])=>{
-            if ((wndclass >>> 0) === 0)
+            if (wndclass === 0)
             {
                 return 0;
             }
-            // WNDCLASS: hInstance at 16, lpszClassName at 36.
-            const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
-                [guest.u32(wndclass + 16), guest.u32(wndclass + 36), at]), 0);
+            const known = scratch(CLASS.SIZE, at=>user32(`GetClassInfo${suffix}`,
+                [guest.ptr(wndclass + CLASS.hInstance),
+                    guest.ptr(wndclass + CLASS.lpszClassName), at]), 0);
             return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
         }),
 

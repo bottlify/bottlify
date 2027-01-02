@@ -4,11 +4,11 @@
  * See LICENSE for details
  */
 
-//! Context-owned framebuffer attachments. GPU keys carry a physical image
+//! Framebuffers and renderbuffers, a group's (`shared.rs`). GPU keys carry a physical image
 //! slot, mip and cube layer. They survive reuse of the public object name.
 use super::*;
 
-const PTR: usize = texture::END;
+pub(super) const PTR: usize = texture::END;
 const DRAW: usize = PTR + 1;
 const READ: usize = PTR + 2;
 const RB: usize = PTR + 3;
@@ -38,6 +38,7 @@ const UNSUPPORTED: u32 = 0x8cdd;
 struct Frame {
     name: u32,
     live: bool,
+    deleted: bool,
     points: [u32; 6],
     draw: [u32; 4],
     read: u32,
@@ -48,6 +49,7 @@ impl Frame {
         Self {
             name,
             live,
+            deleted: false,
             points: [0; 6],
             draw: [COLOR, 0, 0, 0],
             read: COLOR,
@@ -128,6 +130,7 @@ unsafe fn ensure(s: &mut State) -> bool {
         }
         (a as *mut Table).write_bytes(0, 1);
         s[PTR] = a;
+        shared::tell(s);
     }
     true
 }
@@ -181,7 +184,7 @@ fn find(tab: &Table, rb: bool, n: u32) -> usize {
             let r = &tab.renders[i];
             r.name == n && !r.deleted
         } else {
-            tab.frames[i].name == n
+            tab.frames[i].name == n && !tab.frames[i].deleted
         }
     };
     if matches(i) {
@@ -234,6 +237,7 @@ pub unsafe extern "C" fn gen_targets(
     if !ensure(s) {
         return false;
     }
+    texture::mark_group_used(s);
     let tab = edit(s);
     if (1..=LIMIT).filter(|&j| free(tab, rb, j)).count() < count as usize {
         fail(s, 0x505);
@@ -263,11 +267,21 @@ pub unsafe extern "C" fn is_target(s: &mut State, rb: bool, n: u32) -> bool {
         t.frames[i].live
     }
 }
+/// An image is another from now on: whoever draws into one asks anew where its target is.
 pub unsafe fn invalidate(s: &mut State) {
     if offscreen(s) {
         drain(s);
         s[DIRTY] = 1;
     }
+    texture::for_each_member(s, |member| member[DIRTY] |= offscreen(member) as u32);
+}
+/// The same, of who draws into this framebuffer.
+unsafe fn changed(s: &mut State, i: usize) {
+    if s[DRAW] == i as u32 {
+        drain(s);
+        s[DIRTY] = 1;
+    }
+    texture::for_each_member(s, |member| member[DIRTY] |= (member[DRAW] == i as u32) as u32);
 }
 #[no_mangle]
 pub unsafe extern "C" fn bind_target(s: &mut State, rb: bool, target: u32, n: u32, ext: bool) {
@@ -291,6 +305,7 @@ pub unsafe extern "C" fn bind_target(s: &mut State, rb: bool, target: u32, n: u3
         if !ensure(s) {
             return;
         }
+        texture::mark_group_used(s);
         let tab = edit(s);
         id = find(tab, rb, n);
         if id == 0 {
@@ -313,10 +328,11 @@ pub unsafe extern "C" fn bind_target(s: &mut State, rb: bool, target: u32, n: u3
         drain(s);
         s[DIRTY] = 1;
     }
-    s[at] = id as u32;
+    let mut old = [core::mem::replace(&mut s[at], id as u32), 0];
     if target == 0x8d40 {
-        s[READ] = id as u32
+        old[1] = core::mem::replace(&mut s[READ], id as u32);
     }
+    for old in old { let_go(s, rb, old as usize); }
     if !rb && s[READ] == 0 {
         s[WINDOW_READ] = 0x404 + s[DOUBLE]
     }
@@ -334,15 +350,31 @@ unsafe fn release_render(s: &mut State, i: usize) {
     }
     edit(s).renders[i] = Render::default();
 }
+/// One deleted goes once no context has it bound, nor a framebuffer as its image.
+unsafe fn let_go(s: &mut State, rb: bool, i: usize) {
+    if i == 0 || s[PTR] == 0 { return; }
+    if rb {
+        if table(s).renders[i].deleted && !attached(s, RENDER | i as u32) && !shared::held(s, &[RB], i) {
+            release_render(s, i);
+        }
+    } else if table(s).frames[i].deleted && !shared::held(s, &[DRAW, READ], i) {
+        for image in core::mem::take(&mut edit(s).frames[i]).points {
+            collect(s, image);
+        }
+    }
+}
+pub(super) unsafe fn let_all_go(s: &mut State) {
+    let [draw, read, render] = [DRAW, READ, RB].map(|at| core::mem::take(&mut s[at]) as usize);
+    for i in [draw, read] { let_go(s, false, i); }
+    let_go(s, true, render);
+}
 unsafe fn collect(s: &mut State, attachment: u32) {
     let id = (attachment & 0xffff) as usize;
     if id == 0 {
         return;
     }
     if attachment & RENDER != 0 {
-        if table(s).renders[id].deleted && !attached(s, RENDER | id as u32) {
-            release_render(s, id)
-        }
+        let_go(s, true, id);
     } else if texture::orphan(s, id) && !attached(s, id as u32) {
         texture::release(s, id);
     }
@@ -361,9 +393,7 @@ pub unsafe fn detach(s: &mut State, image: u32) -> bool {
                 .iter()
                 .any(|a| a & 0x1ffff == image)
         {
-            if s[DRAW] == i as u32 {
-                invalidate(s)
-            }
+            changed(s, i);
             for a in &mut edit(s).frames[i].points {
                 if *a & 0x1ffff == image {
                     *a = 0
@@ -387,11 +417,9 @@ pub unsafe extern "C" fn delete_targets(s: &mut State, rb: bool, ids: *const u32
             if s[RB] == i as u32 {
                 s[RB] = 0
             }
-            if detach(s, RENDER | i as u32) {
-                edit(s).renders[i].deleted = true
-            } else {
-                release_render(s, i)
-            }
+            detach(s, RENDER | i as u32);
+            edit(s).renders[i].deleted = true;
+            let_go(s, true, i);
         } else {
             debug::forget(s, 0x8d40, *ids.add(j));
             if s[DRAW] == i as u32 {
@@ -402,10 +430,8 @@ pub unsafe extern "C" fn delete_targets(s: &mut State, rb: bool, ids: *const u32
                 s[READ] = 0;
                 s[WINDOW_READ] = 0x404 + s[DOUBLE];
             }
-            let f = core::mem::take(&mut edit(s).frames[i]);
-            for a in f.points {
-                collect(s, a)
-            }
+            edit(s).frames[i].deleted = true;
+            let_go(s, false, i);
         }
     }
 }
@@ -514,9 +540,7 @@ pub unsafe extern "C" fn attach_image(
 }
 
 unsafe fn set_attachment(s: &mut State, i: usize, p: usize, point_id: u32, image: u32) {
-    if i == s[DRAW] as usize {
-        invalidate(s)
-    }
+    changed(s, i);
     if image != 0 && image & (RENDER | ARRAY) == 0 { encoder::draw_into(s, (image & 0xffff) as usize); }
     let end = if point_id == 0x821a { 5 } else { p };
     for j in p..=end {
@@ -697,6 +721,8 @@ pub unsafe fn ready(s: &mut State) -> bool {
     if s[DIRTY] == 0 {
         return true;
     }
+    // What waits was for the target before, where another context changed it.
+    drain(s);
     let mut colors = [0; 4];
     let mut slots = 0;
     let mut count = 0;
@@ -876,9 +902,7 @@ pub(super) unsafe fn restore_buffers(s: &mut State, v: &[u32], read: bool) {
         if id == 0 {
             s[WINDOW_READ] = v[0]
         } else {
-            if s[DRAW] == id as u32 {
-                invalidate(s)
-            }
+            changed(s, id);
             edit(s).frames[id].read = v[0];
         }
     } else {
@@ -1146,9 +1170,7 @@ pub unsafe extern "C" fn frame_parameter(
             if k != 4 && value > [8192, 8192, 256, 4, 1][k] {
                 return err(s, 0x501);
             }
-            if s[DRAW] == id as u32 {
-                invalidate(s)
-            }
+            changed(s, id);
             edit(s).frames[id].defaults[k] = if k == 4 { (value != 0) as u32 } else { value };
             return 0;
         }

@@ -69,8 +69,9 @@ export function createDevice(services, s, f, wasm, holder){
     const backend = services.backend();
     const textures = new Map();
     /**
-     * Name-zero objects and renderbuffers are context-local. The encoded
-     * mutable 1D and volume mip keys follow their owning texture's slot.
+     * Name-zero objects are context-local, a renderbuffer (bit 16 and its place, one of
+     * 1024) is the group's. The encoded mutable 1D and volume mip keys follow their owning
+     * texture's slot.
      *
      * @param {number} key
      */
@@ -81,7 +82,8 @@ export function createDevice(services, s, f, wasm, holder){
         }
         const id = key & (1 << 18) ? key & 0x3fff
             : key & (1 << 17) ? (key - (1 << 17)) % 8194 : key;
-        return id > 0 && id < 8192 ? holder.group.images : textures;
+        return (id > 0 && id < 8192) || (id > 65536 && id <= 65536 + 1024)
+            ? holder.group.images : textures;
     }
     /** @param {any} key */
     const imageOf = key=>imagesFor(key).get(key);
@@ -280,11 +282,12 @@ export function createDevice(services, s, f, wasm, holder){
     // JS GL signals fences at replay, before hardware completion. Once a
     // frame has been submitted all earlier names are satisfied. An empty
     // fence has no pending replay and becomes visible on the next microtask.
+    // The core finds the last of them in the state, whichever context waits (`sync.rs`).
     let pendingSync = 0;
-    let replayedSync = 0;
+    const replayedSync = wasm.replayed_word();
     let queuedSync = 0;
     function finishReplay(){
-        replayedSync = queuedSync;
+        s[replayedSync] = queuedSync;
         queuedSync = 0;
     }
     function queueReplay(){
@@ -579,7 +582,7 @@ export function createDevice(services, s, f, wasm, holder){
             }
             resolves.length = 0;
         }
-        pendingSync !== replayedSync && queueReplay();
+        pendingSync !== s[replayedSync] && queueReplay();
         while (recycling.count)
         {
             const b = recycling.pop();
@@ -956,13 +959,12 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     function translate(){
         const room = run.place(SLOT_WORDS*4, ROOM);
         const size = inDeepStack(wasm.link, s.byteOffset, room);
-        if (size <= 0)
-        {
-            run.give(room);
-            throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
-        }
         const words = new Uint32Array(run.memory.buffer, room, SLOT_WORDS).slice();
         run.give(room);
+        if (size <= 0)
+        {
+            throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
+        }
         const [count, lead, text, owner] = words.subarray(COUNT_AT);
         const code = utf8.decode(new Uint8Array(run.memory.buffer, text, size).slice());
         wasm.link_over(owner);
@@ -1042,9 +1044,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             streams[s[a+6]].attributes.push({ shaderLocation: location++,
                 offset: s[a+7], format });
         }
-        const linked = translate();
-        const { slot } = linked;
-        const module = gpu.createShaderModule({ code: linked.code });
+        const { code, ...linked } = translate();
+        const module = gpu.createShaderModule({ code });
         const group = readLayout(linked, 3);
         /** @param {any} at */
         const face = at=>s[at] ? { compare: compare[s[at]-512],
@@ -1082,10 +1083,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 stencilReadMask: s[P+10], stencilWriteMask: s[P+11] } : undefined,
         });
         wasm.layout(plan, id, buffers.length, linked.bytes);
-        pipelines.set(id, { group, handle, slot, points, streams: buffers.length,
-            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written,
-            through: s[P+7] & 139264 });
-        return slot;
+        pipelines.set(id, { ...linked, group, handle, points, streams: buffers.length, written,
+            constant: s[P+2]>>>25, through: s[P+7] & 139264 });
+        return linked.slot;
     }
 
     /** @param {any} p @param {number} id */
@@ -1515,13 +1515,13 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     }
     /** A compute program's pipeline, among those of draws. @param {number} id */
     function createKernel(id){
-        const linked = translate();
+        const { code, ...linked } = translate();
         const group = readLayout(linked, 4);
         const written = linked.written.length ? storeLayout(linked.written, 4) : null;
         pipelines.set(id, { ...linked, group, written, handle: gpu.createComputePipeline({
             layout: gpu.createPipelineLayout({
                 bindGroupLayouts: written ? [group, written] : [group] }),
-            compute: { module: gpu.createShaderModule({ code: linked.code,
+            compute: { module: gpu.createShaderModule({ code,
                 label: 'gl-rust:compute' }), entryPoint: 'computeMain' } }) });
         return linked.slot;
     }
@@ -1760,7 +1760,6 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
     };
     return { stats, forget, flush, fence, computeRead, readDrawable, selectDrawable,
         submitQueries, waitQueries: ()=>Promise.all(mapping),
-        replayed: ()=>replayedSync,
         close(){
             closed = true;
             flush();
@@ -1782,10 +1781,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             {
                 store.destroy?.();
             }
-            if (uploadAt)
-            {
-                run.give(uploadAt);
-            }
+            uploadAt && run.give(uploadAt);
             if (immediateAt)
             {
                 run.give(immediateAt);
@@ -1971,7 +1967,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         w[i+1], heap, w[i+2], w[i+3]);
                     break;
                 case 45:
-                    early(mode ? 'as much waits as may' : 'buffer updated under draws (list)');
+                    // Another context's fence is waited for: whose frame is open goes.
+                    mode === 2 ? active.get(gpu)?.()
+                        : early(mode ? 'as much waits as may'
+                            : 'buffer updated under draws (list)');
                     length && (immediateSent = immediateEnd = 0);
                     break;
                 case 44:

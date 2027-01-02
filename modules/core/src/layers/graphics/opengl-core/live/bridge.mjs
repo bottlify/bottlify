@@ -496,7 +496,8 @@ export function createRustRoot(given, module, createDevice, local){
                 catch (e){
                     top.value = state;
                     abort(e);
-                    made = pagedAt < 0 ? wasm.played() : length;
+                    // None was begun where it says 0: the run is given up, not begun again.
+                    made = pagedAt < 0 && wasm.played() || length;
                 }
                 address += made*4;
                 length -= made;
@@ -1269,8 +1270,7 @@ export function createRustRoot(given, module, createDevice, local){
             glDeleteSync: (/** @type {any} */ id)=>wasm.delete_sync(state, id),
             /** @param {any} id @param {any} flags @param {number} timeout */
             glClientWaitSync(id, flags, timeout){
-                const value = wasm.client_wait_sync(state, id, flags, timeout > 0,
-                    device.replayed());
+                const value = wasm.client_wait_sync(state, id, flags, timeout > 0);
                 return value === 0x911c ? replaySatisfied : value;
             },
             glFlush(){ direct(1043, noArgs); },
@@ -1846,7 +1846,7 @@ export function createRustRoot(given, module, createDevice, local){
             queryIntoBuffer: (id, key, offset, wide, signed, buffer)=>
                 result(id, key, true, offset, wide, signed, buffer),
             glGetObjectLabel: (kind, name)=>textResult(wasm.get_debug_label(state, kind, name, at)),
-            glGetSynciv: (id, key)=>wasm.get_sync(state, id, key, device.replayed()) ? info : null,
+            glGetSynciv: (id, key)=>wasm.get_sync(state, id, key) ? info : null,
             glWaitSync: (id, flags, timeout)=>
                 wasm.wait_sync(state, id, flags, timeout === Number.MAX_SAFE_INTEGER),
             glInvalidateBufferData: (id, offset, length)=>

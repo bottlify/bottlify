@@ -19,7 +19,8 @@ import {
     SIZE,
     TEXTMETRICA,
 } from './structs.js';
-import { guestOver, heapGuest, heapOver, NO_HEAP, piecesVolume } from '../common/guest.fixture.js';
+import { guestOver, heapGuest, heapOver, NO_HEAP, piecesVolume,
+    testAtWidths } from '../common/guest.fixture.js';
 import { withHeldFile } from '../kernel32/vfs.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { testHold } from '../../cache/testing.fixture.js';
@@ -2677,58 +2678,61 @@ test('GetTextFace names the face asked for, or the one its family stands in with
     assert.equal(faceA(), 'MS Shell Dlg', 'DEFAULT_GUI_FONT');
 });
 
-test('a realized font answers its realization, and an empty file for a face that has none', ()=>{
+testAtWidths('a realized font answers its realization, and an empty file for a face that has none',
+    pointerSize=>{
     // Wine's test_RealizationInfo and test_realization_info: the 16- and
     // 24-byte forms, any other size refused; GetFontFileInfo telling the size
     // it needs on a short buffer, refusing an id that is no realization.
-    const memory = fakeMemory();
-    /** @type {number[]} */
-    const errors = [];
-    const fns = createGdiFunctions({ hold: testHold,
-        guest: memory.guest,
-        handles: fakeHandles(),
-        surfaces: fakeSurfaces(),
-        setLastError: code=>errors.push(code),
-    }).table;
-    const hdc = fns.GetDC.handler([HWND]);
-    putLogFont(memory, { faceName: 'Tahoma' });
-    const font = fns.CreateFontIndirectA.handler([STRUCT]);
-    fns.SelectObject.handler([hdc, font]);
+        const memory = fakeMemory(undefined, pointerSize);
+        /** @type {number[]} */
+        const errors = [];
+        const fns = createGdiFunctions({ hold: testHold,
+            guest: memory.guest,
+            handles: fakeHandles(),
+            surfaces: fakeSurfaces(),
+            setLastError: code=>errors.push(code),
+        }).table;
+        const hdc = fns.GetDC.handler([HWND]);
+        putLogFont(memory, { faceName: 'Tahoma' });
+        const font = fns.CreateFontIndirectA.handler([STRUCT]);
+        fns.SelectObject.handler([hdc, font]);
 
-    memory.fill(OUT, 8);
-    assert.equal(fns.GdiRealizationInfo.handler([hdc, OUT]), 1);
-    assert.deepEqual([0, 4, 8, 12].map(at=>memory.u32(OUT + at)), [1, 1, font, UNTOUCHED]);
+        memory.fill(OUT, 8);
+        assert.equal(fns.GdiRealizationInfo.handler([hdc, OUT]), 1);
+        assert.deepEqual([0, 4, 8, 12].map(at=>memory.u32(OUT + at)), [1, 1, font, UNTOUCHED]);
 
-    memory.fill(OUT, 8);
-    memory.putU32s(OUT, [28]);
-    assert.equal(fns.GetFontRealizationInfo.handler([hdc, OUT]), 0, 'no 28-byte form');
-    memory.putU32s(OUT, [16]);
-    assert.equal(fns.GetFontRealizationInfo.handler([hdc, OUT]), 1);
-    assert.deepEqual([0, 4, 8, 12, 16].map(at=>memory.u32(OUT + at)), [16, 1, 1, font, UNTOUCHED]);
-    memory.putU32s(OUT, [24]);
-    assert.equal(fns.GetFontRealizationInfo.handler([hdc, OUT]), 1);
-    assert.deepEqual([0, 12, 16, 20, 24].map(at=>memory.u32(OUT + at)),
-        [24, font, 0, 0, UNTOUCHED]);
-    assert.equal(fns.GetFontRealizationInfo.handler([0x9999, OUT]), 0, 'not a context');
+        memory.fill(OUT, 8);
+        memory.putU32s(OUT, [28]);
+        assert.equal(fns.GetFontRealizationInfo.handler([hdc, OUT]), 0, 'no 28-byte form');
+        memory.putU32s(OUT, [16]);
+        assert.equal(fns.GetFontRealizationInfo.handler([hdc, OUT]), 1);
+        assert.deepEqual([0, 4, 8, 12, 16].map(at=>memory.u32(OUT + at)),
+            [16, 1, 1, font, UNTOUCHED]);
+        memory.putU32s(OUT, [24]);
+        assert.equal(fns.GetFontRealizationInfo.handler([hdc, OUT]), 1);
+        assert.deepEqual([0, 12, 16, 20, 24].map(at=>memory.u32(OUT + at)),
+            [24, font, 0, 0, UNTOUCHED]);
+        assert.equal(fns.GetFontRealizationInfo.handler([0x9999, OUT]), 0, 'not a context');
 
-    const NEEDED = STRUCT + 0x80;
-    assert.equal(fns.GetFontFileInfo.handler([0xabababab, 0, OUT, 64, NEEDED]), 0);
-    assert.equal(errors.pop(), 87, 'ERROR_INVALID_PARAMETER');
-    assert.equal(fns.GetFontFileInfo.handler([font, 0, 0, 0, NEEDED]), 0);
-    assert.equal(errors.pop(), 122, 'ERROR_INSUFFICIENT_BUFFER');
-    assert.equal(memory.u32(NEEDED), 18, 'the size needed told regardless');
-    memory.fill(OUT, 8);
-    assert.equal(fns.GetFontFileInfo.handler([font, 0, OUT, 17, 0]), 0);
-    assert.equal(memory.u32(OUT), UNTOUCHED, 'a short buffer is not written');
-    assert.equal(fns.GetFontFileInfo.handler([font, 0, OUT, 64, 0]), 1);
-    assert.deepEqual([...memory.bytes.subarray(OUT, OUT + 18)], new Array(18).fill(0),
-        'no time, no size, an empty path');
-    assert.equal(memory.u32(OUT + 20), UNTOUCHED);
+        const NEEDED = STRUCT + 0x80;
+        assert.equal(fns.GetFontFileInfo.handler([0xabababab, 0, OUT, 64, NEEDED]), 0);
+        assert.equal(errors.pop(), 87, 'ERROR_INVALID_PARAMETER');
+        memory.fill(NEEDED, 8);
+        assert.equal(fns.GetFontFileInfo.handler([font, 0, 0, 0, NEEDED]), 0);
+        assert.equal(errors.pop(), 122, 'ERROR_INSUFFICIENT_BUFFER');
+        assert.equal(memory.guest.ptr(NEEDED), 18, 'the size needed told regardless');
+        memory.fill(OUT, 8);
+        assert.equal(fns.GetFontFileInfo.handler([font, 0, OUT, 17, 0]), 0);
+        assert.equal(memory.u32(OUT), UNTOUCHED, 'a short buffer is not written');
+        assert.equal(fns.GetFontFileInfo.handler([font, 0, OUT, 64, 0]), 1);
+        assert.deepEqual([...memory.bytes.subarray(OUT, OUT + 18)], new Array(18).fill(0),
+            'no time, no size, an empty path');
+        assert.equal(memory.u32(OUT + 20), UNTOUCHED);
 
-    assert.equal(fns.GetFontFileData.handler([font, 0, 0, 0, OUT, 0]), 1);
-    assert.equal(fns.GetFontFileData.handler([font, 0, 16, 0, OUT, 0xfffffff0]), 0);
-    assert.equal(errors.pop(), 87, 'no byte past the end of an empty file');
-});
+        assert.equal(fns.GetFontFileData.handler([font, 0, 0, 0, OUT, 0]), 1);
+        assert.equal(fns.GetFontFileData.handler([font, 0, 16, 0, OUT, 0xfffffff0]), 0);
+        assert.equal(errors.pop(), 87, 'no byte past the end of an empty file');
+    });
 
 test('GetTextFace cuts the name to the count, and a null buffer asks for the size', ()=>{
     const { memory, fns, hdc } = withDC();
@@ -3223,6 +3227,25 @@ test('the glyph-index width calls read a glyph as the character GetGlyphIndices 
     assert.equal(fns.GetCharABCWidthsFloatW.handler([0, 66, 66, WIDTHS]), 0);
 });
 
+test('GetOutlineTextMetrics answers for an outline face, by its real name, and no bitmap one', ()=>{
+    const { fns, hdc, memory } = withDC();
+    /** @param {string} faceName */
+    const family = faceName=>{
+        fns.SelectObject.handler([hdc, fns.CreateFontIndirectA.handler(
+            [putLogFont(memory, { faceName })])]);
+        const size = fns.GetOutlineTextMetricsA.handler([hdc, 0, 0]);
+        if (size === 0)
+        {
+            return null;
+        }
+        assert.equal(fns.GetOutlineTextMetricsA.handler([hdc, size, OUT]), size);
+        return memory.guest.cstr(OUT + memory.u32(OUT + 196));
+    };
+    assert.equal(family('Arial'), 'Arial');
+    assert.equal(family('MS Shell Dlg 2'), 'Tahoma', 'not the name it is asked for by');
+    assert.equal(family('MS Sans Serif'), null);
+});
+
 test('GetTextExtentExPoint answers the extent of each prefix and how many fit', ()=>{
     const { fns, hdc, memory } = withDC();
     const TEXT = STRUCT + 0xd00;
@@ -3237,7 +3260,6 @@ test('GetTextExtentExPoint answers the extent of each prefix and how many fit', 
     assert.deepEqual([memory.u32(DX), memory.u32(DX + 8)], [one, one * 3]);
     assert.equal(memory.u32(SIZE_AT), one * 3);
     assert.equal(fns.GetTextExtentExPointW.handler([hdc, 0, 3, 0, 0, 0, SIZE_AT]), 0);
-    assert.equal(fns.GetOutlineTextMetricsW.handler([hdc, 0, 0]), 0, 'no outline font here');
     assert.equal(fns.GetKerningPairsW.handler([hdc, 0, 0]), 0);
     assert.equal(fns.GetFontData.handler([hdc, 0, 0, 0, 0]), 0xffffffff, 'no whole file');
     assert.equal(fns.GetFontData.handler([hdc, 0x64616568, 0, 0, 0]), 0xffffffff, "no 'head'");

@@ -363,6 +363,12 @@ export function piecesVolume(held){
     const opened = new Set();
     /** @type {WeakMap<object, Uint8Array>} */
     const of = new WeakMap();
+    /** @type {WeakMap<object, string>} */
+    const names = new WeakMap();
+    const keep = (/** @type {object} */ node, /** @type {Uint8Array} */ bytes)=>{
+        of.set(node, bytes);
+        named.set(/** @type {string} */ (names.get(node)), bytes);
+    };
     return {
         opened,
         /** @param {string} path */
@@ -370,17 +376,29 @@ export function piecesVolume(held){
             const bytes = named.get(path.toLowerCase());
             return bytes ? { isDirectory: false, exists: true, size: bytes.length } : null;
         },
-        /** @param {string} path */
-        open: path=>{
-            const bytes = named.get(path.toLowerCase());
-            if (!bytes)
+        /** @param {string} path
+         * @param {{ read?: boolean, create?: boolean, truncate?: boolean }} [mode] */
+        open: (path, { create = false, truncate = false } = {})=>{
+            const key = path.toLowerCase();
+            const bytes = truncate ? undefined : named.get(key);
+            if (!bytes && !create)
             {
                 return null;
             }
             const node = {};
-            of.set(node, bytes);
+            names.set(node, key);
+            keep(node, bytes ?? new Uint8Array(0));
             opened.add(node);
             return node;
+        },
+        /** @param {object} node @param {number} offset @param {Uint8Array} bytes */
+        write: (node, offset, bytes)=>{
+            const before = /** @type {Uint8Array} */ (of.get(node));
+            const after = new Uint8Array(Math.max(before.length, offset + bytes.length));
+            after.set(before);
+            after.set(bytes, offset);
+            keep(node, after);
+            return bytes.length;
         },
         /** @param {object} node */
         close: node=>void opened.delete(node),
