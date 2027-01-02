@@ -69,9 +69,11 @@ for (const wide of [false, true])
             assert.equal(engine.resource(id, TEXTURE, MANAGED, ...place(16)), 0);
             return word(16);
         };
-        const keep = (/** @type {number} */ id, /** @type {number} */ number,
-            /** @type {number | null} */ offset)=>engine.countAt(id, number,
-            ...offset === null ? /** @type {[number]} */ ([0]) : place(offset));
+        /** @param {number} id @param {number} number @param {number | null} offset */
+        const keep = (id, number, offset)=>{
+            const [lo, hi] = offset === null ? [0, 0] : place(offset);
+            return engine.countAt(id, number, lo, hi);
+        };
         return { ...env, place, word, view, device, texture, keep };
     };
 
@@ -149,7 +151,7 @@ for (const wide of [false, true])
         const worker = new Worker(ROUTINES, { eval: true,
             workerData: { memory: run.memory, at, turn, times: 5_000_000 } });
         const ended = new Promise(resolve=>worker.once('message', resolve));
-        await Atomics.waitAsync(words, turn, 0).value;
+        await /** @type {any} */ (Atomics).waitAsync(words, turn, 0).value;
         let moved = 0;
         while (Atomics.load(words, turn) !== 2)
         {

@@ -151,8 +151,7 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     submit: (...args: [...Sequence, kind: number, slot: number, a: number, b: number,
  *     c: number, x: number, y: number, z: number, stride: number, format: number,
  *     current: number, ...Span, ...Span, resident: number, ...Span]) => number }} Receipts */
-/** @typedef {{ count_at: (...args: [...Owned, lo: number, hi: number]) => number,
- *     bytes: Entry, open: Entry, open_guest: Entry,
+/** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry, count_at: Entry,
  *     create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
