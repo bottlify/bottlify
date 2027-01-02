@@ -1898,7 +1898,9 @@ test('every capability claimed is one the renderer honours', ()=>{
     assert.equal(caps.RasterCaps & 0x00002000, 0x00002000,
         'D3DTSS_MIPMAPLODBIAS, which the shader adds to the level a read takes');
     assert.equal(caps.StencilCaps, 0xff, 'KEEP through DECR, the operations the pipeline maps');
-    assert.equal(caps.MaxVertexBlendMatrices, 0, 'no vertex blending');
+    assert.equal(caps.MaxVertexBlendMatrices, 4, 'D3DRS_VERTEXBLEND, which the fixed stages do');
+    assert.equal(caps.MaxVertexBlendMatrixIndex, 255, 'and by the vertex\'s own indices');
+    assert.equal(caps.VertexProcessingCaps & 0x40, 0x40, 'D3DRS_TWEENFACTOR');
     assert.equal(caps.TextureAddressCaps & (0x00000008 | 0x00000020), 0x00000028,
         'a border colour and mirror-once, which the shader makes over a clamping sampler');
     assert.equal(caps.PrimitiveMiscCaps & 0x00000400, 0x00000400,

@@ -853,6 +853,8 @@ export function createDirect3D7(ddraw, services = {}){
         const hardware = description.id !== DEVICE_IDS.RGB;
         /** @param {any} surface */
         const notTexture = surface=>surface !== null && (surface.caps & DDSCAPS_TEXTURE) === 0;
+        /** Whether a draw reads what is bound: not by what the program is told. @param {any} surface */
+        const sampled = surface=>!notTexture(surface) || legacy && !hardware;
         let inScene = false;
         /** @type {Map<number, number>} */
         let renderStates = createDefaultRenderStates({
@@ -1066,7 +1068,7 @@ export function createDirect3D7(ddraw, services = {}){
             /** @param {number} stage */
             get: stage=>{
                 const surface = boundAt(stage);
-                return surface && !(hardware && notTexture(surface))
+                return surface && sampled(surface)
                     ? refreshedTexture(surface, true) : null;
             },
             /** Those bound now, for what the renderer lets go of: no texture still bound. */
@@ -2322,6 +2324,7 @@ export function createDirect3D7(ddraw, services = {}){
             DepthFilled: depthFilled,
             ReadBack: readBack,
             PixelsWritten: written,
+            sampled,
 
             /** Settled when every presented frame has reached the backend. */
             idle(){
