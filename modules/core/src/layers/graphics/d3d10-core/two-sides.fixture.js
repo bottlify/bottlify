@@ -444,8 +444,14 @@ export function inRust(can){
     const said = [];
     const device = Object.assign(gpu.device, { queue: gpu.queue,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-    const say = (/** @type {string} */ detail, /** @type {number} */ what)=>
-        void said.push(what === SAID.LOST ? `lost: ${detail}` : detail);
+    const say = (/** @type {string} */ detail, /** @type {number} */ what)=>{
+        if (what === SAID.LACKS)
+        {
+            // A program of a gate asks for nothing the core has not.
+            throw new Error(`the core has not: ${detail}`);
+        }
+        said.push(what === SAID.LOST ? `lost: ${detail}` : detail);
+    };
     const { store, held, storage: guest } = guestMemory();
     let shown = '';
     const show = (/** @type {any} */ texture)=>{

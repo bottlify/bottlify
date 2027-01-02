@@ -102,9 +102,6 @@ fn device() -> &'static mut Device {
 #[no_mangle]
 pub extern "C" fn begin(can: u32, textures: u32) {
     let bit = |at: u32| can >> at & 1 != 0;
-    if bit(11) {
-        said::count();
-    }
     core().device = Some(Device::new(Can { dual_source: bit(0), clips: bit(1),
         blends_floats: bit(2), compressed: bit(3), depth32_stencil: bit(4), tier1: bit(5),
         draws_rg11b10: bit(6), filters_floats: bit(7), unclips: bit(8), floors: bit(9), keeps: bit(10),
@@ -237,6 +234,11 @@ pub extern "C" fn stream_to(count: usize) {
 #[no_mangle]
 pub extern "C" fn draw_auto() {
     device().draw_auto();
+}
+/// A texture as the GPU has it, for another device to open. None is zero.
+#[no_mangle]
+pub extern "C" fn texture_of(number: u32) -> u32 {
+    device().texture_of(number)
 }
 /// What a stage no record names is bound, 3 the compute, 4 the hull and 5 the domain one: of 0 its
 /// shader, 1 constants, 2 views, 3 samplers. The room has the first slot, how many, and the objects.

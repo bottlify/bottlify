@@ -5,10 +5,9 @@
  */
 
 /**
- * Every word the core stops with, by a program of Direct3D 11 that leads to it: the core drawing
- * alone stops with that word, and the census beside the JavaScript (`census.mjs`) tells it. The
- * words are read from the sources: one with no program here fails, and a program of a word that
- * is gone.
+ * Every word of what the core has not, by a program of Direct3D 11 that leads to it: it is said,
+ * and the program goes on. The words are read from the sources: one with no program here fails,
+ * and a program of a word that is gone.
  */
 
 import { test } from 'node:test';
@@ -29,13 +28,13 @@ import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
-import { rustCensus, rustLive } from './rust-shaders.fixture.js';
+import { rustLive } from './rust-shaders.fixture.js';
 
 const HERE = new URL('./', import.meta.url);
 const { VERTEX_BUFFER, CONSTANT_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
     DEPTH_STENCIL } = D3D10_BIND;
 const { STAGING } = D3D10_USAGE;
-const UNORDERED = 0x80, READ = 0x20000, SHARED = 2;
+const UNORDERED = 0x80, READ = 0x20000;
 const { R8G8B8A8_UNORM, B8G8R8A8_UNORM, R32_UINT, R32_FLOAT,
     R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
     BC1_UNORM, R32G32B32A32_FLOAT } = DXGI_FORMAT;
@@ -60,7 +59,7 @@ const writing = (kind, instructions)=>assemble({ kind, major: 5,
     instructions: [dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
         ...instructions, storeUavTyped(u(1), lu(0, 0, 0, 0), lu(1, 1, 1, 1)), ret()] });
 
-/** A device of Direct3D 11 drawn by the core, or by the JavaScript under a census.
+/** A device of Direct3D 11 drawn by the core.
  * @param {any} extra */
 function deviceWith(extra){
     const gpu = createFakeDevice({ features: [] });
@@ -134,7 +133,7 @@ function computed({ device, made, texture }, Format, returned, writes){
     device.Dispatch(1, 1, 1);
 }
 
-/** What stops the core, by its word, and a program that meets it.
+/** What the core has not, by its word, and a program that meets it.
  * @type {Record<string, (world: World) => void>} */
 const PROGRAMS = {
     'a vertex shader that writes through views': world=>{
@@ -187,18 +186,10 @@ const PROGRAMS = {
             RENDER_TARGET, { SampleDesc: { Count: 4, Quality: 0 } })),
     'a copy between a depth texture and another': world=>world.device.CopyResource(
         world.texture(R32_TYPELESS, SHADER_RESOURCE), world.texture(R32_TYPELESS, DEPTH_STENCIL)),
-    'a texture shared between devices': world=>{
-        world.texture(R8G8B8A8_UNORM, RENDER_TARGET, { MiscFlags: SHARED });
-    },
     'a device context opened over a texture': world=>world.texture(DXGI_FORMAT.B8G8R8A8_UNORM,
         RENDER_TARGET, { MiscFlags: 0x20 }).OpenDC(false),
     'a texture written through a view': world=>computed(world, B8G8R8A8_UNORM, RETURN_TYPE.FLOAT,
         storeUavTyped(u(0), lu(0, 0, 0, 0), lu(0, 0, 0, 0))),
-};
-/** What the census does not tell yet, and why. One it learns to tell leaves this list. */
-const UNTOLD = {
-    'a buffer bound as constants and made for something else': 'the JavaScript stops at the draw'
-        + ' before the core is given it',
 };
 /** What the words of a copy between textures begin with. */
 const COPY = 'a copy between ';
@@ -216,7 +207,7 @@ const KEPT_FROM = {
 const plain = text=>(/^[^{;:,]*/.exec(text)?.[0].trimEnd() ?? '').replace(/ format \d.*$/, ' format')
     .replace(/ of DXGI format$/, ' of');
 
-/** Every word the sources stop with. */
+/** Every word of the sources. */
 function words(){
     /** @type {Set<string>} */
     const all = new Set();
@@ -236,42 +227,18 @@ function words(){
     return all;
 }
 
-test('every word the core stops with has a program here, and every program a word', ()=>{
+test('every word of what the core has not has a program here, and every program a word', ()=>{
     const known = [...Object.keys(PROGRAMS), ...OF_ITS_OWN, ...Object.keys(KEPT_FROM)];
     assert.deepEqual([...words()].sort(), known.sort());
 });
 
-/** What the core drawing alone stops with. @param {string} word */
-const stopOf = word=>{
-    const world = deviceWith({ live: rustLive });
-    try
-    {
-        PROGRAMS[word](world);
-    }
-    catch (e){
-        return plain(/** @type {Error} */ (e).message.replace(/^.*cannot draw this yet: /, ''));
-    }
-    return 'nothing';
-};
-/** The words a census tells of a device's calls, sorted. @param {World} world */
-const toldBy = ({ device })=>device.diagnostics().coreLacks.map((/** @type {string} */ line)=>
-    plain(line.replace(/^.*? s: /, ''))).sort();
-
 for (const word of Object.keys(PROGRAMS))
 {
-    test(`the census tells what stops the core: ${word}`, ()=>{
-        assert.equal(stopOf(word), word);
-        const world = deviceWith({ live: rustCensus });
-        try
-        {
-            PROGRAMS[word](world);
-        }
-        catch (e){
-            // The JavaScript's own stop, at a buffer of vertices read as constants.
-            assert.match(String(e), /is handed no room in the run cache/);
-        }
-        // A draw left out is lost as well.
-        assert.deepEqual(toldBy(world).filter((/** @type {string} */ one)=>one !== 'lost'),
-            Object.hasOwn(UNTOLD, word) ? [] : [word]);
+    test(`it is said, and the program goes on: ${word}`, ()=>{
+        const world = deviceWith({ live: rustLive });
+        PROGRAMS[word](world);
+        world.device.Flush();
+        assert.deepEqual(world.device.diagnostics().lacks.map((/** @type {string} */ line)=>
+            plain(line.replace(/^.*?: /, ''))), [word]);
     });
 }

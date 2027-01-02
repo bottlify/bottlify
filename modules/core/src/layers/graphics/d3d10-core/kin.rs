@@ -52,6 +52,10 @@ impl Device {
                 return Some(one);
             }
         }
+        // What another device writes is not seen here: it has one texture, in one format.
+        if image.shape.is_shared() {
+            return None;
+        }
         let mut shape = textures::recast(image, format, &self.can)?;
         if !image.kin.settled {
             let (gpu, drawn) = textures::made(&shape, &self.can, &mut self.frame.numbers,

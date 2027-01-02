@@ -40,6 +40,8 @@ export const DRAWING_LIBRARIES = Object.freeze({
 const IMPORTS = {
     direct3d: ()=>import('./parts/direct3d.js'),
     direct3d10: ()=>import('./parts/direct3d10.js'),
+    // Brought where it is drawn on this thread's device.
+    direct3d10Drawn: ()=>import('./parts/direct3d10-drawn.js'),
     opengl: ()=>import('./parts/opengl.js'),
     // Brought where the program's OpenGL is answered in Rust too.
     openglModel: ()=>import('./parts/opengl-model.js'),

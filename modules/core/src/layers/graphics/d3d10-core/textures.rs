@@ -30,6 +30,8 @@ const BIND_TARGET: u32 = 0x20;
 const BIND_DEPTH: u32 = 0x40;
 /// D3D11_BIND_UNORDERED_ACCESS.
 const BIND_WRITTEN: u32 = 0x80;
+/// No flag of Direct3D's: another device may open it.
+const BIND_SHARED: u32 = 1 << 31;
 /// What sets the serial of a program's texture apart from the numbers the core's own have.
 pub const OF_PROGRAM: u32 = 1 << 31;
 /// D3D10_RESOURCE_DIMENSION_BUFFER and TEXTURE3D.
@@ -81,6 +83,10 @@ impl core::fmt::Display for Shape {
     }
 }
 impl Shape {
+    /// Whether another device may have it too.
+    pub fn is_shared(&self) -> bool {
+        self.bind & BIND_SHARED != 0
+    }
     pub fn sides(&self) -> String {
         let [width, height, depth] = self.size;
         format!("{width}x{height}x{depth}{}, levels {}", if self.volume { " a volume" } else { "" },
@@ -357,19 +363,30 @@ pub fn staged(request: &mut Request, can: &Can) -> Staged {
 }
 
 /// A texture of its description, which goes on with its samples and what it is bound as.
-pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Numbers,
-    said: &mut Said) -> Image
+pub fn image(request: &mut Request, serial: u32, given: Option<Number>, can: &Can,
+    numbers: &mut Numbers, said: &mut Said) -> Image
 {
     let shape = shape(request, |request| (request.word(), request.word()), can);
-    let (gpu, drawn) = made(&shape, can, numbers, said);
+    let (gpu, drawn) = match given {
+        Some(gpu) => (gpu, drawn_by(&shape, can)),
+        None => made(&shape, can, numbers, said),
+    };
     Image { gpu, serial, shape, drawn, touched: 0, kin: Kin::of(serial) }
+}
+
+/// Whether a texture of a shape is made to be drawn into.
+fn drawn_by(shape: &Shape, can: &Can) -> bool {
+    let Shape { kept, samples, bind, .. } = *shape;
+    // One written through a view that a GPU stores none of is cleared as it is drawn into, and one
+    // shared another device may draw into.
+    let unstored = bind & BIND_WRITTEN != 0 && !stored(kept.format);
+    (bind & (BIND_TARGET | BIND_DEPTH | BIND_SHARED) != 0 || samples > 1 || unstored)
+        && drawn_into(kept.format, can)
 }
 
 /// A texture of a shape on the GPU, and whether it can be drawn into.
 pub fn made(shape: &Shape, can: &Can, numbers: &mut Numbers, said: &mut Said) -> (Number, bool) {
     let Shape { kept, size, volume, levels, samples, bind, .. } = *shape;
-    // One written through a view that a GPU stores none of is cleared as it is drawn into.
-    let unstored = bind & BIND_WRITTEN != 0 && !stored(kept.format);
     let bound = bind & (BIND_TARGET | BIND_WRITTEN) != 0;
     if let (true, Made::Sixteen { signed }) = (bound, kept.made) {
         said.diverge(&format!("a {}16{}norm target is kept in {}, which this GPU filters: what is drawn \
@@ -377,8 +394,7 @@ pub fn made(shape: &Shape, can: &Can, numbers: &mut Numbers, said: &mut Said) ->
             ["r", "rg", "rgba"][kept.held as usize / 8], if signed { "s" } else { "u" },
             kept.name()));
     }
-    let drawn = bind & (BIND_TARGET | BIND_DEPTH) != 0 || samples > 1 || unstored;
-    let drawn = drawn && drawn_into(kept.format, can);
+    let drawn = drawn_by(shape, can);
     let gpu = numbers.make(Kind::Texture, &Words::texture(&Texture {
         format: kept.format,
         volume,

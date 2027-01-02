@@ -367,12 +367,6 @@ const ringLine = direct3d10=>{
     return `${rings.join('; ') || 'no ring'}${unattached ? `; unattached ${unattached}` : ''}`;
 };
 
-/** @param {any} renderer  Direct3D 10's diagnostics @returns {string} */
-const lacksLine = renderer=>(renderer?.coreLacks ? `${renderer.coreAsked} calls asked of it; ${
-    renderer.coreLacks.join(' | ') || 'it has them all'}`
-    // A worker answers with what it said the time before.
-    : 'not said yet by the device that draws: ask again');
-
 /**
  * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of the heaps, what is
  * not measured yet; and the devices' buffers and textures as their ledgers count them, a zone of
@@ -490,9 +484,10 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
-             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean, answered: number,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads, answered: number,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
-             *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
+             *     gammaOwners: Set<any>, remote: any, glHere: any, rootsHere: any[],
+             *     ringNames: any,
              *     blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
              *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[],
@@ -501,8 +496,6 @@ export function createGraphicsModule(){
             const state = {
                 /** The index ranges looked up for Direct3D 8 and 9 draws. */
                 indexReads: noIndexReads(),
-                /** What the core of Direct3D 10 has not is counted (`d3d10-core/census.mjs`). */
-                census: config?.rust === 'direct3d10-census',
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
@@ -522,6 +515,8 @@ export function createGraphicsModule(){
                 ledger: null,
                 texelOwners: [],
                 glHere: null,
+                /** Direct3D 10's roots drawn on this thread, to close with it. */
+                rootsHere: [],
             };
 
             /**
@@ -723,8 +718,8 @@ export function createGraphicsModule(){
              * @type {Set<string>}
              */
             const here = new Set();
-            /** Whether OpenGL's contexts draw on this thread's device. */
-            const drawsGl = Boolean(device) && !remote;
+            /** Whether OpenGL's contexts, and Direct3D 10's devices, draw on this thread's. */
+            const drawsHere = Boolean(device) && !remote;
             const glInRust = (/** @type {any} */ glsl)=>drawnInRust(config?.rust,
                 'opengl', glsl);
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
@@ -795,7 +790,8 @@ export function createGraphicsModule(){
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
                     here.has(code) ? null : Promise.all([apiCode.load(code),
-                        code === 'opengl' && drawsGl ? drawnHere() : null,
+                        code === 'opengl' && drawsHere ? drawnHere() : null,
+                        code === 'direct3d10' && drawsHere ? apiCode.load('direct3d10Drawn') : null,
                         code === 'opengl' && answersGl ? apiCode.load('openglModel') : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
@@ -865,10 +861,16 @@ export function createGraphicsModule(){
              * @param {import('./d3d10/device.js').DeviceOptions} options
              */
             const direct3d10 = options=>{
-                const { createDirect3D10 } = apiCode.get('direct3d10');
-                return remote ? remote.root('d3d10', createDirect3D10, options, cache)
-                    : createDirect3D10({ ...options,
-                        sharing: shares.of(++sharers, options.backend) });
+                const { createDirect3D10 } = apiCode.get(drawsHere ? 'direct3d10Drawn'
+                    : 'direct3d10');
+                if (remote)
+                {
+                    return remote.root('d3d10', createDirect3D10, options, cache);
+                }
+                const root = createDirect3D10({ ...options, gpuDevice: device?.device,
+                    sharing: shares.of(++sharers, options.backend) });
+                drawsHere && state.rootsHere.push(root);
+                return root;
             };
 
             /**
@@ -1144,7 +1146,7 @@ export function createGraphicsModule(){
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
-                    createRenderer: drawsGl && !playsGl
+                    createRenderer: drawsHere && !playsGl
                         ? apiCode.get('openglDrawn').createGpuRenderer : undefined,
                     // The answer the other APIs get, and ASTC for DXT1 where the
                     // device has no BC.
@@ -2227,8 +2229,6 @@ export function createGraphicsModule(){
                     // Whether Direct3D 8 and 9 draw in the graphics worker, and
                     // how many roots it plays.
                     worker,
-                    ...instance.census ? { d3d10Lacks: lacksLine(
-                        instance.seam.diagnostics()?.direct3d10?.renderer) } : {},
                     // Kept flat, where a report drops the structure above.
                     workerAnswers: worker ? worker.answers : null,
                     // How much of Direct3D 8's and 9's rings the engine's device was spared.
@@ -2272,7 +2272,8 @@ export function createGraphicsModule(){
                         // Which renderer draws each API's roots, and how many it has had.
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
-                            : `this thread, ${instance.glHere?.drawnBy() ?? 'in JavaScript'}`,
+                            : `this thread, ${[instance.glHere?.drawnBy(), instance.rootsHere.length
+                                && 'd3d10 in Rust'].filter(Boolean).join(', ') || 'in JavaScript'}`,
                         // GLSL programs with what Rust leaves undrawn, linked once it drew: an
                         // earlier one would have had JavaScript draw (`graphics.rust`).
                         glslLate: seam?.glslLate ?? null,
@@ -2287,9 +2288,8 @@ export function createGraphicsModule(){
                         // Direct3D 10's and 11's rings, flat, where a report drops the
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),
-                        // What its core in Rust has not, where that is counted
-                        // (`d3d10-core/census.mjs`).
-                        d3d10Lacks: instance.census ? lacksLine(seam?.direct3d10?.renderer) : null,
+                        // What a program asked for that its core in Rust has not, each a loss.
+                        d3d10Lacks: seam?.direct3d10?.renderer?.lacks?.join(' | ') || null,
                         // The bytes its resources hold in the bottle where they are drawn; the
                         // recording side's are the cache's `heldByName`.
                         d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
@@ -2335,6 +2335,7 @@ export function createGraphicsModule(){
             {
                 await instance.remote?.dispose();
                 instance.glHere?.close();
+                instance.rootsHere.forEach((/** @type {any} */ root)=>root.close(true));
                 instance.ringNames?.close();
                 for (const owned of instance.texelOwners.splice(0))
                 {
