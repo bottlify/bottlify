@@ -37,11 +37,12 @@ in order, by one thread: they fit a readback or a query, not a frame.
 
 ## What it has not, and has to have before it is wired
 
-1. **An entry for a run.** There since 2027-01-02 for Direct3D 7, 8 and 9 (`play`): 26 ns a record, 10.7 us for a run
+1. **An entry for a run.** There since 2027-01-02 for Direct3D 7, 8 and 9 (`play`): 28 ns a record, 11.9 us for a run
    of the bench, some 0.4 ms of a frame. It leaves targets, copies and dirty rectangles to the host yet.
-2. **Room for a game.** 4,096 objects for all devices, and 512 KB of shaders and declarations, both fixed.
-   Call of Duty 4 made 841 textures and 675 pixel shaders in 125 s of play, on one thread of two; how many
-   live at once is not measured. A program past either is refused. The rooms have to grow.
+2. **Room for a game.** There since 2027-01-02: rows, pages and ranges are laid out twice as large where a
+   creation finds none free, to 65,536 objects (`larger`, `grow`). Call of Duty 4 made 841 textures and 675
+   pixel shaders in 125 s of play, on one thread of two; how many live at once is not measured. State blocks
+   and DirectDraw's rows do not grow yet.
 3. **One count of references.** The crate keeps its own. The guest's AddRef and Release count in words of
    the guest's (`createCountCells`). Two owners would part: it has to count in those words, and
    [can](#one-count-of-references).

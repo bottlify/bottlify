@@ -456,7 +456,7 @@ fn valid(e: &Encoder, id: usize, start: u32, len: u32, alignment: u32) -> bool {
         && start
             .checked_add(len)
             .is_some_and(|end| end <= e.logical[id])
-        && !e.stores[id].exclusive()
+        && !mapped::barred(&e.stores[id], mapped::PIXELS)
 }
 
 pub(crate) fn texel_layout(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {

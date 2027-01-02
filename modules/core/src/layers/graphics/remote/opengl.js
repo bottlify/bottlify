@@ -87,6 +87,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // whole of it; these would add what only lacking a renderer makes
         // them say.
         divergence: undefined,
+        // But a call refused here, which that side never hears of.
+        refused: services.divergence,
         // What the contexts read and write there the played side is told of.
         guest: guest && createPort(observed(guest, {
             read: (address, length)=>recording?.read(address, length),

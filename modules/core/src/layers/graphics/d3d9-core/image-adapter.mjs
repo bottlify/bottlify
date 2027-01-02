@@ -205,6 +205,25 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         stats.textureWrites++;
     }
+    // What `write` says of each part, filled again: read at the call, or copied by a kept one.
+    /** @type {{ texture: any, mipLevel: number, origin: number[] }} */
+    const to = { texture: null, mipLevel: 0, origin: [0, 0, 0] };
+    const shape = { offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
+    const extents = [0, 0, 1];
+    /** @param {number} offset @param {number} pitch @param {number} rows */
+    const layoutOf = (offset, pitch, rows)=>{
+        shape.offset = offset;
+        shape.bytesPerRow = pitch;
+        shape.rowsPerImage = rows;
+        return shape;
+    };
+    /** @param {number[]} out @param {number} x @param {number} y @param {number} z */
+    const three = (out, x, y, z)=>{
+        out[0] = x;
+        out[1] = y;
+        out[2] = z;
+        return out;
+    };
     /** @param {number} id @param {number} level @param {any} bytes @param {number} pitch */
     function write(id, level, bytes, pitch, face = 0, slicePitch = 0, t = get(id),
         left = 0, top = 0, width = 0, height = 0, slice = -1)
@@ -226,12 +245,13 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             allocate(t, Math.min(t.lod, level));
         }
-        const to = { texture: t.gpu, mipLevel: level - t.base,
-            origin: [left, top, slice < 0 ? face : slice] };
+        to.texture = t.gpu;
+        to.mipLevel = level - t.base;
+        three(to.origin, left, top, slice < 0 ? face : slice);
         if (!t.convert && slicePitch % pitch === 0)
         {
-            put(t, to, bytes, { bytesPerRow: pitch, rowsPerImage: slicePitch / pitch },
-                [cols * t.block, rows * t.block, layers], row, rows);
+            put(t, to, bytes, layoutOf(0, pitch, slicePitch / pitch),
+                three(extents, cols * t.block, rows * t.block, layers), row, rows);
         }
         else
         {
@@ -256,13 +276,13 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                         const at = checked(core.convert_texels(t.convert, cols, count, pitch));
                         const wide = cols * t.block * t.outputUnit;
                         const high = Math.min(h - y * t.block, count * t.block);
-                        put(t, to, new Uint8Array(core.memory.buffer), { offset: at,
-                            bytesPerRow: wide }, [w, high], wide, high);
+                        put(t, to, new Uint8Array(core.memory.buffer), layoutOf(at, wide, high),
+                            three(extents, w, high, 1), wide, high);
                     }
                     else
                     {
-                        put(t, to, src, { bytesPerRow: pitch }, [cols * t.block, count * t.block],
-                            row, count);
+                        put(t, to, src, layoutOf(0, pitch, count),
+                            three(extents, cols * t.block, count * t.block, 1), row, count);
                     }
                 }
             }
@@ -983,14 +1003,14 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 const texels = new Uint8Array(core.memory.buffer);
                 const rows = Math.min(endY - y, Math.floor(core.texel_capacity() / pitch));
                 const offset = checked(core.fill_color(format, value, pitch * rows));
-                const to = { texture: t.gpu, mipLevel: level, origin: [x, y, t.face ?? 0] };
+                const filled = { texture: t.gpu, mipLevel: level, origin: [x, y, t.face ?? 0] };
                 const layout = { offset, bytesPerRow: pitch };
                 const size = [endX - x, rows];
                 for (let top = y; top < endY; top += rows)
                 {
-                    to.origin[1] = top;
+                    filled.origin[1] = top;
                     size[1] = Math.min(rows, endY - top);
-                    put(parent, to, texels, layout, size, pitch, size[1]);
+                    put(parent, filled, texels, layout, size, pitch, size[1]);
                 }
             }
             if (parent.autoGen)

@@ -185,9 +185,13 @@ export class KeptCommands {
     }
 
     /** @param {{ r: number, g: number, b: number, a: number }} colour */
-    setBlendConstant({ r, g, b, a }){
+    setBlendConstant(colour){
         this.begin(BLEND);
-        this.rectangle(r, g, b, a);
+        // Straight from its fields: a fraction given to a call is an object.
+        this.numbers[this.count++] = colour.r;
+        this.numbers[this.count++] = colour.g;
+        this.numbers[this.count++] = colour.b;
+        this.numbers[this.count++] = colour.a;
     }
 
     /** @param {number} x @param {number} y @param {number} width @param {number} height

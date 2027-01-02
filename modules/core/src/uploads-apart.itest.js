@@ -253,7 +253,8 @@ function direct3d11(memory, worker){
     const drawing = { backend, createSampler, divergence };
     const guest = storageOf(memory);
     const root = worker ? recordedDirect3D10(createDirect3D10, { ...memory.rooms, guest,
-        holdPages: memory.lent.holdPages }, playedAtOnce(playedDirect3D10(createDirect3D10, {
+        run: memory.run, holdPages: memory.lent.holdPages },
+    playedAtOnce(playedDirect3D10(createDirect3D10, {
         ...memory.rooms, ...drawing, borrower: memory.lent.borrower,
         writeBack: memory.lent.raw.setBytes }), memory.lent))
         : createDirect3D10({ ...memory.rooms, ...drawing, guest });

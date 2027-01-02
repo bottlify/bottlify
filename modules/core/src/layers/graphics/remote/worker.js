@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    DIRECT3D, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
+    RUST_ALONE, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -268,13 +268,20 @@ export function serveGraphics(scope, deps){
     /** Nothing in the run's cache is the next run's: there is no disk. */
     let noStore = false;
     let featuresOf = '';
+    /** What one body of them is kept under. @param {number} part  0 for the first, of all */
+    const partOf = part=>(part === 0 ? featuresOf : `${featuresOf} and ${part}`);
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
         noStore && ready?.close('no store');
         if (ready && pipelinesKept)
         {
+            let part = 0;
             // cold: once a run. Read before it answers: the body is on loan till then.
-            pipelinesKept.with(featuresOf, body=>void ready?.begin(body), WAITED);
+            while (pipelinesKept.with(partOf(part), body=>ready?.take(body, part), WAITED))
+            {
+                part++;
+            }
+            void ready.begin();
         }
     };
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
@@ -320,7 +327,7 @@ export function serveGraphics(scope, deps){
                 return inRust.get(rustPartOf(rust, api));
             }
             catch (e){
-                if (DIRECT3D.has(api))
+                if (RUST_ALONE.has(api))
                 {
                     // There is no other renderer of theirs to go on with.
                     throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
@@ -915,9 +922,9 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
-        ready = readyPipelines(device, { keep: async bytes=>{
+        ready = readyPipelines(device, { keep: async(bytes, part)=>{
             // cold: once the asking for pipelines is over.
-            const put = await backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT);
+            const put = await backendCache?.putLater(pipelinesIn, partOf(part), bytes, KEPT);
             // A page is closed with no end of its run: the index naming them is written now.
             put && tellDisplay('kept', [], 'cache');
             return put === true;
@@ -1668,7 +1675,7 @@ export function serveGraphics(scope, deps){
                 // texels OpenGL was handed as read here, to set beside the recording's
                 // (`compressedTextures`, `imageDigests`).
                 const { compressedDigest, compressedDigests, pixelDigests, imageDigests }
-                    = { ...NO_TEXELS, ...apis.has('opengl') ? apis.get('opengl') : {} };
+                    = { ...NO_TEXELS, ...inRust.has('opengl') ? inRust.get('opengl') : {} };
                 return { devices: [...liveDump.devices]
                     .map(figures=>figures()),
                 compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`

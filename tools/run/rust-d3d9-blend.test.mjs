@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { record, word } from './d3d9-scenes.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -35,7 +36,7 @@ function run(...calls){
         draws.push(
             { bank: values.slice(), ids: bindings.slice(5, 13), bits: bindings.slice(25, 33) });
     };
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(64, 64), 0);
     for (const [id, format] of [[11, 60], [12, 21], [13, 21]])
     {

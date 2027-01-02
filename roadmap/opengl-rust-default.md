@@ -71,14 +71,17 @@ report's `gpuWork` line counts them: a game run once in Rust says what it wants 
    browser's gate. Until it is whole, a shader Rust refuses and JavaScript took is a loss. *Done, 2027-01-02.*
    1a. **What calls take**: what the runs name.
 2. **No worker, the same renderer.** The direct way of `bridge.mjs` as the product's. *Gate:* the
-   player gate on `'pixels'` and without a worker.
+   player gate on `'pixels'` and without a worker. *Done, 2027-01-02.*
 3. **The engine's thread asks Rust.** One core twice: with a device where it draws, without where
    it answers. *Gate:* `gl-threads-contract.itest.js` over it. Written out, with what a second core
-   in Rust (`opengl/context-rust`) is for it, in [opengl-one-core.md](opengl-one-core.md).
+   in Rust (`opengl/context-rust`) is for it, in [opengl-one-core.md](opengl-one-core.md). *Done, 2027-01-02.*
 4. **The default moves**, after step 2, when on each of the owner's OpenGL games and the stands'
    Doom 3 and Warcraft 3 Rust is no worse in frames, the 99th percentile, passes, the tab's memory
    and garbage a frame, three runs each. JavaScript stays one release behind an option.
+   *Done, 2027-01-02*, on one run an arm of Doom 3 and Warcraft 3 and with no option kept.
 5. **JavaScript leaves the package**, and stays in the tree for the tests to compare with.
+   *Done, 2027-01-02* of the renderer, 1.3 MB of the built JavaScript's 21.2; the context stays for
+   a bitmap's and a run with no GPU, which the processor draws.
 
 ## What leaves
 

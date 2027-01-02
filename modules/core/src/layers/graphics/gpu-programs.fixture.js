@@ -163,9 +163,8 @@ function neverAsleep(){
  *
  * @param {ReturnType<typeof createFakeDevice>} gpu
  * @param {Awaited<ReturnType<typeof guestInRun>>['lent']} lent
- * @param {'direct3d' | undefined} rust  `graphics.rust`
  */
-async function graphicsWorker(gpu, lent, rust){
+async function graphicsWorker(gpu, lent){
     const awake = neverAsleep();
     const linking = linkedGraphics(lent);
     const spaces = ['gpu-worker-0', 'gpu-worker-1'].map(name=>roomy.api.space(name));
@@ -181,23 +180,18 @@ async function graphicsWorker(gpu, lent, rust){
             transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
     });
     await linking.shows.call('graphics', 'open', [{ frames: 'count' }]);
-    if (rust)
-    {
-        await linking.shows.call('graphics', 'rust', [rust]);
-    }
     let clients = 0;
     return {
         /** A process joins; `close` as it ends. */
         async join(){
             const place = await placeGraphicsClient(lent.run, linking.shows, ++clients);
             const client = joinGraphicsClient(lent.run, place.at, message=>assert.fail(message));
-            return { config: { worker: client, clientLink: client, processId: clients,
-                ...rust ? { rust } : {} },
-            async close(){
-                await client.close();
-                await place.forget();
-                place.release();
-            } };
+            return { config: { worker: client, clientLink: client, processId: clients },
+                async close(){
+                    await client.close();
+                    await place.forget();
+                    place.release();
+                } };
         },
         async close(){
             awake();
@@ -210,10 +204,6 @@ async function graphicsWorker(gpu, lent, rust){
 
 /** Where a device draws: the run's own thread, and the launcher's way. */
 export const PLACES = /** @type {const} */ (['engine thread', 'graphics worker']);
-/** And OpenGL's: in the worker in Rust, as where nothing is said, and in JavaScript, as a program
- * with GLSL is; on the run's own thread in JavaScript, as with no Rust to be had, and in Rust. */
-export const GL_PLACES = /** @type {const} */ ([...PLACES, 'graphics worker in JavaScript',
-    'engine thread in Rust']);
 
 /**
  * A run's one GPU device and the processes that draw on it, each the graphics layer of a
@@ -223,7 +213,7 @@ export const GL_PLACES = /** @type {const} */ ([...PLACES, 'graphics worker in J
  * before it would leave the worker's ring and the device's timers open and the
  * run would never end.
  *
- * @param {import('node:test').TestContext} test @param {typeof GL_PLACES[number]} where
+ * @param {import('node:test').TestContext} test @param {typeof PLACES[number]} where
  * @param {Parameters<typeof createFakeDevice>[0]} [options]  the device's
  */
 export async function runOn(test, where, options){
@@ -232,8 +222,7 @@ export async function runOn(test, where, options){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const held = heldOn(gpu);
     const guest = await guestInRun();
-    const worker = where.startsWith('engine thread') ? null : await graphicsWorker(gpu, guest.lent,
-        where === 'graphics worker' ? undefined : 'direct3d');
+    const worker = where === 'engine thread' ? null : await graphicsWorker(gpu, guest.lent);
     /** @type {(() => Promise<void>)[]} */
     const ends = [];
     /** @type {Promise<void> | undefined} */
@@ -269,14 +258,9 @@ export async function runOn(test, where, options){
             run: guest.lent.run, compressedTextures: true,
             allocate: guest.allocate, free: ()=>{} },
             await hostWith(guest.memory, drawable, calling));
-            if (!joined)
-            {
-                await bringDirect3D(api);
-            }
-            if (where === 'engine thread in Rust')
-            {
-                await api.bring('OPENGL32.dll');
-            }
+            // As the load of a library of each does.
+            await bringDirect3D(api);
+            await api.bring('OPENGL32.dll');
             return { api, guest, drawable, module, leave,
                 /**
                  * Once the worker has read every call made on `library` so far: a question

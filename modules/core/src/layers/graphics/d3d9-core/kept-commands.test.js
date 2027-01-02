@@ -34,8 +34,12 @@ function every(encoder){
         depthClearValue: 0.25, depthReadOnly: false, stencilLoadOp: 'load',
         stencilStoreOp: 'store', stencilClearValue: 7, stencilReadOnly: false } };
     const offsets = Uint32Array.of(256, 512);
-    encoder.copyTextureToTexture({ texture: 'a' }, { texture: 'b' }, [4, 4]);
-    encoder.copyBufferToTexture({ buffer: 'c', offset: 256 }, { texture: 'b' }, [4, 4, 1]);
+    const from = { texture: 'a', mipLevel: 0, origin: [0, 0, 0] };
+    const to = { texture: 'b', mipLevel: 2, origin: [8, 4, 1] };
+    const texels = { buffer: 'c', offset: 256, bytesPerRow: 512, rowsPerImage: 4 };
+    const size = [4, 4, 1];
+    encoder.copyTextureToTexture(from, to, size);
+    encoder.copyBufferToTexture(texels, to, size);
     const pass = encoder.beginRenderPass(descriptor);
     pass.beginOcclusionQuery(0);
     pass.setPipeline('p');

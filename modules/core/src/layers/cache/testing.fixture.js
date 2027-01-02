@@ -11,7 +11,7 @@
  * let go when idle or short of room.
  */
 
-import { createReader, openKeeper } from '@bottlify/cellar';
+import { createMemory, createReader, openKeeper } from '@bottlify/cellar';
 import { cacheSpace, createCacheModule } from './module.js';
 
 /**
@@ -119,6 +119,9 @@ export const testScratch = name=>{
     out.push(one);
     return one;
 };
+
+/** The memory what test devices have bound is kept in. */
+export const devicesRun = await createMemory({ memory: { hot: 128 << 20 } });
 
 /** Memory an object keeps for its life, held in `roomy` (the cache's `hold`). */
 export const testHold = (/** @type {string} */ name, /** @type {number} */ length)=>
