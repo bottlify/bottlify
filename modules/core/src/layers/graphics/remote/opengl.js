@@ -91,6 +91,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // whole of it; these would add what only lacking a renderer makes
         // them say.
         divergence: undefined,
+        // But a call refused here, which that side never hears of.
+        refused: services.divergence,
         linked: leftUndrawn && ((program, spirv)=>{
             const left = leftByRust(program, spirv);
             if (left !== null && !leftUndrawn(left))

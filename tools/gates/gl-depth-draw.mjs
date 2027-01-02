@@ -5,8 +5,10 @@
  */
 
 /**
- * OPENGL32's own calls, by name, played by the Rust renderer on the page's GPU, and the window
- * read back. A page loads this file (`gl-depth-gate.mjs`).
+ * OPENGL32's own calls, by name, drawn by the Rust renderer on the page's GPU, and the window read
+ * back: answered by the context that draws, or as a program with `graphics.rust: 'opengl-whole'`
+ * has it, by one that draws nothing, each call recorded and played (`remote/here.js`). A page loads
+ * this file (`gl-depth-gate.mjs`).
  */
 
 import { createOpengl } from '/src/layers/graphics/opengl/exports.js';
@@ -15,6 +17,9 @@ import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
 import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
 import { portOver } from '/src/layers/memory/pointers.fixture.js';
+import { createMemory } from '@bottlify/cellar';
+import { openglModel } from '/src/layers/graphics/parts/opengl-model.js';
+import { bringPlayer, openglHere } from '/src/layers/graphics/remote/here.js';
 
 const HDC = 0x900d;
 /** A pixel format of two buffers, 24 bits of depth and 8 of stencil (`pixelformat.js`). */
@@ -26,39 +31,55 @@ const ANSWER = 0x8000;
 /** @param {number} value  as a call's word */
 const floatWord = value=>new Int32Array(new Float32Array([value]).buffer)[0];
 
-/** @param {any} device @param {number} size  the window's side */
-export function openGl(device, size){
+const PROGRAM_BYTES = 0x40000;
+
+/** @param {any} device @param {number} size  the window's side
+ * @param {boolean} [whole]  by two contexts, as a program is answered */
+export async function openGl(device, size, whole = false){
+    await bringPlayer();
     const { scratches, holds } = deviceRooms();
-    const bytes = new Uint8Array(0x40000);
+    const own = await createMemory({ memory: { hot: 64 << 20 } });
+    // The program's addresses are the memory's own, as in a space.
+    const at = own.place(PROGRAM_BYTES);
+    const bytes = new Uint8Array(own.memory.buffer, at, PROGRAM_BYTES);
     /** @type {string[]} */
     const said = [];
     /** @type {any} */
     let surface = null;
-    let scratch = 0x10000;
+    let scratch = at + 0x10000;
     let answered = 0;
     /** @type {any} */
-    const given = { present(){}, run: glRun, guest: portOver(bytes), holds,
+    const given = { present(){}, run: glRun, guest: portOver(bytes, {}, 4, at), holds,
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`),
         screen: ()=>({ width: size, height: size }),
         scratch: { allocate(/** @type {number} */ length){
-            const at = scratch;
+            const room = scratch;
             scratch += length + 16 & ~15;
-            return at;
+            return room;
         } },
-        remote(/** @type {any} */ _factory, /** @type {any} */ services){
-            const memory = new WebAssembly.Memory({ initial: 1024, maximum: 32768, shared: true });
-            let cursor = 131072;
-            const run = { memory, give(){}, place(/** @type {number} */ length){
-                const at = cursor;
-                cursor += length + 15 & ~15;
-                return at;
-            } };
+        remote(/** @type {any} */ factory, /** @type {any} */ services){
             const backend = createBackend(/** @type {any} */ ({ scratches, device,
                 queue: device.queue, presentTo: ()=>{} }));
             const { createSurface } = backend;
             backend.createSurface = (/** @type {any} */ asked)=>(surface = createSurface(asked));
-            return directRoot({ ...services, run, backend: ()=>backend }, device);
+            const all = { ...services, backend: ()=>backend };
+            if (whole)
+            {
+                return openglHere(openglModel(own, factory, { answered: 0 }), all, {
+                    run: own,
+                    device, ram: new Uint8Array(own.memory.buffer), pointerSize: 4, rust: 'opengl-whole',
+                    table: { frames: -1, frameCount: 0, base: 0, entryBytes: 4 },
+                    holdPages: ()=>({ lend: -1 }) });
+            }
+            const memory = new WebAssembly.Memory({ initial: 1024, maximum: 32768, shared: true });
+            let cursor = 131072;
+            const run = { memory, give(){}, place(/** @type {number} */ length){
+                const room = cursor;
+                cursor += length + 15 & ~15;
+                return room;
+            } };
+            return directRoot({ ...all, run }, device);
         } };
     /** @type {any} */
     const gl = createOpengl(given);
@@ -68,12 +89,12 @@ export function openGl(device, size){
         if (arg?.bytes)
         {
             bytes.set(arg.bytes, BYTES);
-            return BYTES;
+            return at + BYTES;
         }
         if (arg?.answer)
         {
             answered = arg.answer;
-            return ANSWER;
+            return at + ANSWER;
         }
         return arg?.f === undefined ? arg : floatWord(arg.f);
     }));

@@ -185,12 +185,12 @@ export function differing(one, pixels){
 
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
-    /** @param {any[][][]} lists @param {number} size */
-    page.depthRun = async(lists, size)=>{
+    /** @param {any[][][]} lists @param {number} size @param {boolean} whole */
+    page.depthRun = async(lists, size, whole)=>{
         const { openGl } = await import('/sandbox/gl-depth-draw.mjs');
         const adapter = await /** @type {any} */ (navigator).gpu.requestAdapter();
         const device = await adapter.requestDevice();
-        const draw = openGl(device, size);
+        const draw = await openGl(device, size, whole);
         const results = [];
         for (const calls of lists)
         {
@@ -206,20 +206,26 @@ function pageRunner(){
 async function main(){
     const all = cases();
     let failed = 0;
-    await onGatePage([pageRunner], async call=>{
-        const { results } = sound(await call('depthRun', all.map(one=>one.calls), SIZE));
-        all.forEach((one, k)=>{
-            const { pixels, error, said, refused } = results[k];
-            const { count, first } = differing(one, pixels);
-            if (count || error || refused || said.length)
-            {
-                failed++;
-                console.log(`${one.name}: ${
-                    JSON.stringify({ count, first, error, refused, said })}`);
-            }
+    // Answered by the context that draws, and by one of its own (`graphics.rust`'s whole).
+    for (const whole of [false, true])
+    {
+        await onGatePage([pageRunner], async call=>{
+            const { results } = sound(await call('depthRun', all.map(one=>one.calls), SIZE,
+                whole));
+            all.forEach((one, k)=>{
+                const { pixels, error, said, refused } = results[k];
+                const { count, first } = differing(one, pixels);
+                if (count || error || refused || said.length)
+                {
+                    failed++;
+                    console.log(`${one.name}${whole ? ', answered apart' : ''}: ${
+                        JSON.stringify({ count, first, error, refused, said })}`);
+                }
+            });
         });
-    });
-    console.log(`depths as textures in Rust: ${all.length - failed} of ${all.length} as OpenGL`
+    }
+    const asked = all.length * 2;
+    console.log(`depths as textures in Rust: ${asked - failed} of ${asked} as OpenGL`
         + ' has them');
     process.exitCode = failed === 0 ? 0 : 1;
 }

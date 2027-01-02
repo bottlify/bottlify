@@ -127,10 +127,11 @@ given as they are: the garbage of the engine's thread is of that way, not of the
    (`away.rs`). *Gate:* `model-gates.itest.js`: `stores-away`, `left-behind`, `thread-ended` and
    `far-memory` with the core there. Found by it: texels of the program's memory were lent by no one.
    Rust refuses a draw from a mapped buffer and an image from one, as OpenGL says; JavaScript makes
-   them, so until piece 6 such a draw of a program is lost and the program is not told.
+   them: each one refused is a loss in the journal, in words of its own.
 4. Done, 2027-01-02. The word, `graphics.rust: 'opengl-whole'` (`parts/opengl-model.js`). *Gates:*
    `graphics-told.itest.js`; `player-gate.mjs --rust-as opengl-whole`, 23 programs, seven of them of
-   OpenGL; `check-garbage` of `gl`, `gl-lists` and `gl-patches`. Games: none yet.
+   OpenGL; `check-garbage` of `gl`, `gl-lists`, `gl-patches` and `gl-high`; `cdp:depths`, `cdp:formats` and
+   `cdp:glsl`, each with the core on both sides too. Games: none yet.
 5. context-rust's seeded programs (state, matrices, objects, pixels, programs) through the DLL's calls
    at the core. Each difference is the core's fault or a decision. Then its parts worth having come
    over: addresses of 64 bits, the debug log, WGL's windows - only where a gate shows the core wanting.

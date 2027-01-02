@@ -338,8 +338,8 @@ export function createRustRoot(given, module, createDevice, local){
                 // Of a program that is not drawn, and why.
                 if (op === 96)
                 {
-                    given.divergence?.(utf8.decode(new Uint8Array(memory.buffer, address,
-                        length).slice()), 'loss');
+                    (mode ? given.refused ?? given.divergence : given.divergence)?.(utf8.decode(
+                        new Uint8Array(memory.buffer, address, length).slice()), 'loss');
                     return 0;
                 }
                 // What walks a shader in a call that was not known to.

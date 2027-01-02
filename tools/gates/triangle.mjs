@@ -23,7 +23,8 @@
  * GLSL drawn into a framebuffer object's texture and the texture drawn into
  * the window, its four pixels saying the texture arrived neither flipped nor
  * mirrored, and its dumped answers that every call succeeded. `--rust` with
- * `--graphics-worker` has it drawn by the renderer in Rust (`graphics.rust`).
+ * `--graphics-worker` has it drawn by the renderer in Rust (`graphics.rust`), and `--whole`
+ * in its place the program answered by it too.
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -39,6 +40,7 @@ import { GLSL_SAMPLES, OUT, glslProgram } from '../fixtures/gl-glsl-program.mjs'
 import { bytesOfHex } from '../fixtures/gl-program.mjs';
 import { isMain } from '../lib/common.mjs';
 
+const WHOLE = process.argv.includes('--whole');
 const GLSL = process.argv.includes('--glsl');
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
@@ -192,7 +194,8 @@ async function runOne({ cdp, sessionId, executable }){
         graphicsWorker: process.argv.includes('--graphics-worker')
             && (/^[^-]/.exec(process.argv[process.argv.indexOf('--graphics-worker') + 1] ?? '')
                 ?.input ?? true),
-        rust: process.argv.includes('--rust'),
+        rust: WHOLE ? 'opengl-whole'
+            : process.argv.includes('--rust'),
     });
     await cdp.send('Runtime.evaluate',
         { expression: `window.__bottlify__.start(${request}); null`, returnByValue: true },
@@ -223,7 +226,9 @@ async function runOne({ cdp, sessionId, executable }){
         // Nothing said to be lost either.
         lost: result.lost ?? [],
         drew: pixels.every(check=>check.ok) && (answers === null || answers.ok)
-            && (result.lost ?? []).length === 0,
+            && (result.lost ?? []).length === 0
+            // Asked for and not had, it would be the run without it that passes.
+            && (!WHOLE || result.graphics?.openglAnswered > 0),
         calls: result.bridge,
         sharedMemory: result.sharedMemory ?? null,
         translation: result.translation ?? null,

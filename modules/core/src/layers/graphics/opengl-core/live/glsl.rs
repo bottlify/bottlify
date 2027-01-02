@@ -38,7 +38,7 @@ pub use capture::{capture, write as write_capture, NUMBERS, SCRATCH};
 pub use geometry::{accepts, made, made_by_tessellator, order, spread, through, write_fixed};
 pub use kept::{bind_kept, kept, ready_kept, words, Kept, MOST};
 pub use reflection::glsl_choose_subroutines;
-pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};
+pub use uniforms::{command, fill, glsl_write, lead, lose, refuse, Layout, WRITTEN};
 
 const TABLE: usize = 5845;
 pub const CURRENT: usize = 5846;

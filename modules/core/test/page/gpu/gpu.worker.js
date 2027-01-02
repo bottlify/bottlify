@@ -170,7 +170,7 @@ function census(image){
  *
  * @param {{ exe: string, samples: { name: string, x: number, y: number }[],
  *           words: number, maxTurns?: number, graphicsWorker?: boolean | string,
- *           child?: string, rust?: boolean }} request
+ *           child?: string, rust?: boolean | 'opengl-whole' }} request
  *     `child`: the program as a child, C:\\a.exe, that `exe` starts in a worker
  *     of its own and waits on
  * @returns {Promise<any>}
@@ -193,7 +193,7 @@ async function run(request){
     let presented = null;
     const app = await createApp({
         executable: fromBase64(request.exe),
-        ...request.rust ? { graphics: { rust: true } } : {},
+        ...request.rust ? { graphics: { rust: request.rust } } : {},
         ...request.child ? {
             concurrency: 2,
             storage: { load: async()=>({
