@@ -329,8 +329,7 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
                     sixteenBitStandIn: has(FILTERS) });
                 const make = ()=>side.drawing.make(OBJECT.TEXTURE, 1, 3, 4, 4, 1, 1, 1, format, 1,
                     bind);
-                // Blocks a GPU has none of are to be made into texels.
-                if (!kept || kept.conversion?.startsWith('bc'))
+                if (!kept)
                 {
                     assert.throws(make, new RegExp(`a texture of format ${format},`));
                     continue;
@@ -1128,6 +1127,48 @@ test('a texture the program maps is read as it was last unmapped', async()=>{
         }
         assert.deepEqual(seen[1], seen[0]);
         assert.notDeepEqual(seen[1][0].groups, seen[1][1].groups);
+    }
+});
+
+test('blocks a GPU has none of are kept as the texels they make, in every format', async()=>{
+    const { BC1_UNORM, BC1_UNORM_SRGB, BC2_UNORM, BC3_UNORM, BC4_UNORM, BC4_SNORM, BC5_UNORM,
+        BC5_SNORM, BC6H_UF16, BC6H_SF16, BC7_UNORM, BC7_UNORM_SRGB } = DXGI_FORMAT;
+    /** @type {number[]} */
+    const SHORT = [BC1_UNORM, BC1_UNORM_SRGB, BC4_UNORM, BC4_SNORM];
+    for (const [format, Depth, features] of [BC1_UNORM, BC1_UNORM_SRGB, BC2_UNORM, BC3_UNORM,
+        BC4_UNORM, BC4_SNORM, BC5_UNORM, BC5_SNORM, BC6H_UF16, BC6H_SF16, BC7_UNORM,
+        BC7_UNORM_SRGB].map(one=>/** @type {const} */ ([one, undefined, []])).concat(
+        // A volume of them is a feature of its own.
+        /** @type {any} */ ([[BC3_UNORM, 3, ['texture-compression-bc']]])))
+    {
+        const { sides } = pair({ features, unclips: false, blocks: false, eleven: true });
+        sides.forEach(scene);
+        // Its second level ends inside a block.
+        const desc = { ...described(format, 8, 12), Height: 8, MipLevels: 2, ...Depth
+            ? { Depth } : {} };
+        const block = SHORT.includes(format) ? 8 : 16;
+        const images = [6, 2].map((count, level)=>({ bytes: counted(count * block * 3, level * 50),
+            pitch: [3, 2][level] * block, slice: count * block }));
+        const seen = [];
+        for (const side of sides)
+        {
+            side.texture(OTHER, 'blocks', desc, images);
+            side.view(VIEW, { of: OTHER, desc: null, whole: desc });
+            side.shader(SLICES, Depth ? solidPixelShader([1, 0, 0, 1]) : texelPixelShader(), true);
+            play(side, record('PSSetShader', SLICES), record('PSSetShaderResources', 0, 1, VIEW),
+                TRIANGLE);
+            // And a part of it, on a block's edge.
+            side.updateTexture(OTHER, 0, { left: 4, top: 4, front: 0, right: 12, bottom: 8,
+                back: 1 }, { bytes: counted(2 * block, 9), pitch: 2 * block, slice: 0 });
+            play(side, TRIANGLE);
+            seen.push([await side.frame(), side.gpu.of('createTexture').map(
+                (/** @type {any} */ one)=>one.texture).filter((/** @type {any} */ one)=>
+                one.width === 12).map(shownOf)]);
+            assert.deepEqual(side.gpu.errors, [], `DXGI format ${format}`);
+        }
+        assert.deepEqual(seen[1], seen[0], `DXGI format ${format}`);
+        assert.equal(seen[0][1].length, 1);
+        assert.match(seen[0][1][0], /0:0=.*1:0=/);
     }
 });
 

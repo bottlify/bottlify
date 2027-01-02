@@ -987,7 +987,8 @@ const measure = async(/** @type {Session | null} */ session = null)=>{
     }
     return measured;
 };
-console.log(`${rust ? 'Rust' : 'JavaScript'}, ${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
+console.log(`${rust ? 'Rust' : 'JavaScript'}, ${remote ? 'remote' : 'direct'}, `
+    + `state ${doom ? 'doom' : 'none'}, `
     + `${draws} draws a frame of ${indexCount} indices, ${batch} a ring run, `
     + `${resident} other ranges kept, ${frames} frames (median of the last ${frames - warm}); `
     + `node ${process.versions.node}`);

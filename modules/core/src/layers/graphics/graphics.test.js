@@ -357,11 +357,13 @@ test('Direct3D 10 is handed block compression as 8 and 9 are, the guest clock an
     {
         const gpu = createFakeDevice();
         /** @type {any} */ (gpu.device).features = new Set(features);
+        const { memory, lent: { run } } = await guestInRun();
         const api = await graphicsModule.create({
-            device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
+            device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }, run,
             compressedTextures: true,
             guestNow: ()=>1234,
-        }, await hostWith(fakeMemory()));
+        }, await hostWith(memory));
+        await bringDirect3D(api);
         const { options } = api.create('d3d10');
         const granted = features.length > 0;
         assert.equal(options.compressedTextures, granted, 'block compression');

@@ -112,37 +112,34 @@ function evictor(){
 for (const [name, program] of Object.entries(PROGRAMS))
 {
     const eleven = name.startsWith('Direct3D 11');
-    for (const rust of eleven ? [undefined, /** @type {const} */ ('direct3d10')] : [undefined])
-    {
-        test(`${name}${rust ? ', drawn in Rust' : ''}: every frame that may go gone at each wait`
-            + ' for the graphics worker, the program and the GPU see its memory as it was',
-        { timeout: 300_000 }, async t=>{
-            const { seen, whileOutside, giveBack } = evictor();
-            const quota = 4 * RAM;
-            const disk = fakeOpfs({ quota });
-            // The quota says how large the page file is; node has no storage manager of its own.
-            Object.defineProperty(navigator, 'storage', { configurable: true,
-                value: { estimate: async()=>({ quota, usage: disk.used() }) } });
-            t.after(()=>Reflect.deleteProperty(navigator, 'storage'));
-            const mark = new Uint8Array(32).fill(GONE);
-            const ran = await runInGraphicsThread(program(), eleven ? MAPPED : [], DRAWN,
-                { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
-                    pageFile: { root: disk.root }, graphics: { ringBytes: 512, rust } }, [mark]);
-            const { by, code, divergences, draws, given, text } = ran;
-            assert.equal(code, 0, text);
-            // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
-            assert.deepEqual(divergences.filter(detail=>
-                !OF_NO_BYTES.test(detail)), []);
-            assert.ok(draws >= DRAWN, `${draws} draws`);
-            assert.deepEqual(ran.seen.flatMap((there, draw)=>(there ? [] : [draw])), [],
-                'draws whose constants the GPU was not given');
-            rust && assert.match(by, /in Rust/);
-            assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
-            giveBack();
-            assert.equal(seen.written, 0, 'pages written after their frames went');
-            // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
-            // busy one lets the worker read meanwhile.
-            assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
-        });
-    }
+    test(`${name}: every frame that may go gone at each wait`
+        + ' for the graphics worker, the program and the GPU see its memory as it was',
+    { timeout: 300_000 }, async t=>{
+        const { seen, whileOutside, giveBack } = evictor();
+        const quota = 4 * RAM;
+        const disk = fakeOpfs({ quota });
+        // The quota says how large the page file is; node has no storage manager of its own.
+        Object.defineProperty(navigator, 'storage', { configurable: true,
+            value: { estimate: async()=>({ quota, usage: disk.used() }) } });
+        t.after(()=>Reflect.deleteProperty(navigator, 'storage'));
+        const mark = new Uint8Array(32).fill(GONE);
+        const ran = await runInGraphicsThread(program(), eleven ? MAPPED : [], DRAWN,
+            { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
+                pageFile: { root: disk.root }, graphics: { ringBytes: 512 } }, [mark]);
+        const { by, code, divergences, draws, given, text } = ran;
+        assert.equal(code, 0, text);
+        // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
+        assert.deepEqual(divergences.filter(detail=>
+            !OF_NO_BYTES.test(detail)), []);
+        assert.ok(draws >= DRAWN, `${draws} draws`);
+        assert.deepEqual(ran.seen.flatMap((there, draw)=>(there ? [] : [draw])), [],
+            'draws whose constants the GPU was not given');
+        eleven && assert.match(by, /in Rust/);
+        assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
+        giveBack();
+        assert.equal(seen.written, 0, 'pages written after their frames went');
+        // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
+        // busy one lets the worker read meanwhile.
+        assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
+    });
 }
