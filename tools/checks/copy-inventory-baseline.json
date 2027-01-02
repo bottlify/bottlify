@@ -934,6 +934,10 @@
   "src/layers/win32/crypto/x509.js": {
    "block into block (.set)": 1
   },
+  "src/layers/win32/d3dx10/effects.js": {
+   "guest -> host, string": 7,
+   "host -> guest (writeMemory)": 1
+  },
   "src/layers/win32/d3dx10/functions.js": {
    "guest -> host, string": 7,
    "host -> guest (writeMemory)": 2

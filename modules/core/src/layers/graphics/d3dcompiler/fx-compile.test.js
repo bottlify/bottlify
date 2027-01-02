@@ -110,6 +110,20 @@ test('$Globals comes first, empty or not, then the buffers as declared', async()
         [['$Globals', 32], ['z', 16]]);
 });
 
+test('an empty $Globals is left out where the compiler leaves it out, one with a variable is not',
+    async()=>{
+        for (const [source, names] of /** @type {const} */ ([
+            ['cbuffer first { float a; };', ['first']], ['float g;', ['$Globals']], ['', []]]))
+        {
+            const { bytes, messages } = await compileEffect(source, { profile: 'fx_4_0',
+                dropEmptyGlobals: true });
+            assert.ok(bytes, messages);
+            const parsed = parseEffect(bytes);
+            assert.ok('effect' in parsed, source);
+            assert.deepEqual(parsed.effect.buffers.map(one=>one.name), names);
+        }
+    });
+
 test('constant buffers pack as fxc packs them', async()=>{
     // Wine's packing test: the size of each buffer as D3D10CompileEffectFromMemory laid it.
     const effect = await effectOf([

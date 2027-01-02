@@ -337,7 +337,7 @@ export function rewriteResources(file, resources, allocate = length=>new Uint8Ar
 {
     /** @param {number} length */
     const zeroed = length=>allocate(length)?.fill(0) ?? null;
-    const image = parsePe(file);
+    const image = parsePe(file, { wide: true });
     const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
     const optional = view.getUint32(0x3c, true) + 24;
     const fileAlign = Math.max(view.getUint32(optional + 36, true), 1);
@@ -345,7 +345,9 @@ export function rewriteResources(file, resources, allocate = length=>new Uint8Ar
     // SizeOfOptionalHeader is the COFF header's last word but one, just before it.
     const sectionTable = optional + view.getUint16(optional - 4, true);
     const sectionCount = image.sections.length;
-    const directoryCount = view.getUint32(optional + 92, true);
+    // A 64-bit image's wider fields before them move the directories on.
+    const directories = optional + (image.bits === 64 ? 112 : 96);
+    const directoryCount = view.getUint32(directories - 4, true);
     if (directoryCount <= DIR_RESOURCE)
     {
         return ERROR_BAD_EXE_FORMAT;
@@ -371,8 +373,8 @@ export function rewriteResources(file, resources, allocate = length=>new Uint8Ar
         }
         out.set(file);
         const outView = new DataView(out.buffer, out.byteOffset, out.length);
-        outView.setUint32(optional + 96 + DIR_RESOURCE * 8, 0, true);
-        outView.setUint32(optional + 96 + DIR_RESOURCE * 8 + 4, 0, true);
+        outView.setUint32(directories + DIR_RESOURCE * 8, 0, true);
+        outView.setUint32(directories + DIR_RESOURCE * 8 + 4, 0, true);
         return finish(out, optional);
     }
 
@@ -445,7 +447,7 @@ export function rewriteResources(file, resources, allocate = length=>new Uint8Ar
     // the bytes after the last section they are in.
     for (let at = 0; at < directoryCount; at++)
     {
-        const slot = optional + 96 + at * 8;
+        const slot = directories + at * 8;
         const address = outView.getUint32(slot, true);
         if (at === DIR_SECURITY)
         {
@@ -481,8 +483,8 @@ export function rewriteResources(file, resources, allocate = length=>new Uint8Ar
     }
     outView.setUint32(resource.header + 8, virtualSize, true);
     outView.setUint32(resource.header + 16, rawSize, true);
-    outView.setUint32(optional + 96 + DIR_RESOURCE * 8, resource.va, true);
-    outView.setUint32(optional + 96 + DIR_RESOURCE * 8 + 4, body.length, true);
+    outView.setUint32(directories + DIR_RESOURCE * 8, resource.va, true);
+    outView.setUint32(directories + DIR_RESOURCE * 8 + 4, body.length, true);
     outView.setUint32(optional + 56, align(Math.max(image.sizeOfHeaders, ...sections.map(
         section=>section.va + Math.max(outView.getUint32(section.header + 8, true),
             outView.getUint32(section.header + 16, true)))), sectionAlign), true);
@@ -593,7 +595,7 @@ export function createResourceUpdates(host){
                 let resources;
                 try
                 {
-                    const image = parsePe(file);
+                    const image = parsePe(file, { wide: true });
                     resources = (dropExisting >>> 0) !== 0 ? [] : readResources(file, image);
                 }
                 catch (e){
