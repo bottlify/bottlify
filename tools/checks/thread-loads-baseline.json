@@ -1573,6 +1573,7 @@
   "core/src/layers/graphics/remote/by-place.js",
   "core/src/layers/graphics/remote/counted.js",
   "core/src/layers/graphics/remote/draw-check.js",
+  "core/src/layers/graphics/remote/draw-places.js",
   "core/src/layers/graphics/remote/draw-reads.js",
   "core/src/layers/graphics/remote/fence.js",
   "core/src/layers/graphics/remote/given-locks.js",

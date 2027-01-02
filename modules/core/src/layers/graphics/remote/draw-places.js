@@ -14,11 +14,13 @@
 /** @typedef {{ base: number, length: number, readInPlace?: (read: boolean) => void }} Storage
  *     a buffer, and who is told whether the storage it is on is read still */
 /**
- * @typedef {Object} Use
+ * @typedef {Object} Use  of a storage, kept for the next draws of it once nothing reads it
+ * @property {number} base
  * @property {number} length
- * @property {number | null} place  null while its run is being made
+ * @property {number} place  where the last run that reads it ends
+ * @property {boolean} now  the run being made reads it, whose end is not known yet
  * @property {Ring | null} ring  whose place it is
- * @property {Storage} buffer
+ * @property {Storage | null} buffer  null while nothing reads it
  * @property {(() => void) | null} letGo  of its frames
  * @property {(() => void)[]} then  once nothing reads it
  */
@@ -29,36 +31,54 @@
  * @param {(ms: number) => void} [waited]  how long each wait was
  */
 export function createDrawPlaces(keep, waited = ()=>{}){
-    /** By the storage's address. @type {Map<number, Use>} */
-    const uses = new Map();
+    /** By the storage's address, those read no more with them. @type {Map<number, Use>} */
+    const known = new Map();
+    /** Those read still. @type {Use[]} */
+    const uses = [];
     /** Those of the run being made. @type {Use[]} */
     const now = [];
-    /** @param {number} base @param {Use} use */
-    const over = (base, use)=>{
-        uses.delete(base);
+    /** @param {number} at  in `uses` */
+    const over = at=>{
+        const use = uses[at];
+        const last = /** @type {Use} */ (uses.pop());
+        if (last !== use)
+        {
+            uses[at] = last;
+        }
+        const buffer = /** @type {Storage} */ (use.buffer);
+        use.buffer = null;
         use.letGo?.();
+        use.letGo = null;
         // It may be on another by now, which is read too.
-        use.buffer.readInPlace?.(uses.has(use.buffer.base));
+        buffer.readInPlace?.(known.get(buffer.base)?.buffer === buffer);
         for (let k = 0; k < use.then.length; k++)
         {
             use.then[k]();
         }
+        use.then.length = 0;
+    };
+    /** @param {number} base @param {number} length @returns {Use} */
+    const made = (base, length)=>{
+        const use = { base, length, place: 0, now: false, ring: null, buffer: null, letGo: null,
+            then: [] }; // cold: once a storage.
+        known.set(base, use);
+        return use;
     };
     const places = {
         /**
          * A draw of the run being made reads the storage a buffer is on. False where its frames
-         * cannot be kept, or no ring is read there: its bytes are to be lent.
+         * cannot be kept: its bytes are to be lent.
          *
          * @param {Storage} buffer
          */
         reads(buffer){
             const { base, length } = buffer;
-            let use = uses.get(base);
-            if (use !== undefined && use.place === null)
+            const use = known.get(base) ?? made(base, length);
+            if (use.now)
             {
                 return true;
             }
-            if (use === undefined)
+            if (use.buffer === null)
             {
                 const kept = keep(base, length);
                 if (kept === null || kept.missing > 0)
@@ -66,11 +86,13 @@ export function createDrawPlaces(keep, waited = ()=>{}){
                     kept?.letGo();
                     return false;
                 }
-                use = { length, place: null, ring: null, buffer, letGo: kept.letGo, then: [] };
-                uses.set(base, use);
+                use.length = length;
+                use.letGo = kept.letGo;
+                use.buffer = buffer;
+                uses.push(use);
                 buffer.readInPlace?.(true);
             }
-            use.place = null;
+            use.now = true;
             now.push(use);
             return true;
         },
@@ -81,15 +103,19 @@ export function createDrawPlaces(keep, waited = ()=>{}){
             {
                 now[k].place = place;
                 now[k].ring = by;
+                now[k].now = false;
             }
             now.length = 0;
         },
         /** What the worker is past by now is anybody's. */
         look(){
-            // cold: once a take, over the storages a frame or two drew from.
-            for (const [base, use] of uses)
+            for (let at = uses.length - 1; at >= 0; at--)
             {
-                use.place !== null && use.ring?.passed(use.place) && over(base, use);
+                const use = uses[at];
+                if (!use.now && /** @type {Ring} */ (use.ring).passed(use.place))
+                {
+                    over(at);
+                }
             }
         },
         /**
@@ -99,8 +125,8 @@ export function createDrawPlaces(keep, waited = ()=>{}){
          */
         whenRead(base, then){
             places.look();
-            const use = uses.get(base);
-            use === undefined ? then() : use.then.push(then);
+            const use = known.get(base);
+            use === undefined || use.buffer === null ? then() : use.then.push(then);
         },
         /**
          * Before a range is written: waits for the worker where a run told of reads it. One being
@@ -109,31 +135,35 @@ export function createDrawPlaces(keep, waited = ()=>{}){
          * @param {number} address @param {number} length
          */
         beforeWrite(address, length){
-            for (const [base, use] of uses)
+            for (let at = 0; at < uses.length; at++)
             {
-                if (base < address + length && base + use.length > address && use.place !== null
-                    && use.ring?.passed(use.place) === false)
+                const { base, length: its, now: making, ring, place } = uses[at];
+                if (!making && base < address + length && base + its > address
+                    && ring?.passed(place) === false)
                 {
                     const began = performance.now();
-                    use.ring.waitFor(use.place);
+                    ring.waitFor(place);
                     waited(performance.now() - began);
                 }
             }
             places.look();
         },
-        /** How many storages are read still. */
-        size: ()=>uses.size,
         /** Before the device writes where it will: after every run told of. */
         beforeAny(){
-            uses.size > 0 && places.beforeWrite(0, Infinity);
+            uses.length > 0 && places.beforeWrite(0, Infinity);
         },
         /** A ring is over, the worker past it all, and its words go. @param {Ring} by */
         close(by){
-            for (const [base, use] of uses)
+            for (let at = uses.length - 1; at >= 0; at--)
             {
-                use.ring === by && over(base, use);
+                if (uses[at].ring === by && !uses[at].now)
+                {
+                    over(at);
+                }
             }
         },
+        /** How many storages are read still. */
+        size: ()=>uses.length,
     };
     return places;
 }
