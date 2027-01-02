@@ -93,8 +93,8 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
   (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which
   the JavaScript has not either; a copy between two textures whose texels are kept in other ways;
 - a typeless texture of many samples, or kept as wider texels, seen in a second format;
-- a copy between textures of other samples, or between a depth texture and another; of a buffer's
-  constants out of what only the GPU has;
+- a copy between textures of other samples, or between a depth texture and one whose texels are kept
+  in another way, or of eight bytes; of a buffer's constants out of what only the GPU has;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
 
 **It answers otherwise than the JavaScript, and right**, so the gates do not hold it to that:
@@ -111,7 +111,11 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 - a resource a draw wrote through a view and the next reads: each has a pass of its own, where the
   JavaScript has both in one and the GPU refuses it (`writes.itest.js`);
 - a clear that waits, of a texture the vertex shader reads ahead of a geometry shader: it is made
-  first (`drawing-edges.itest.js`).
+  first (`drawing-edges.itest.js`);
+- a constant that is infinity or no number, read as a float: it is held by a name, where the
+  JavaScript writes it in place and WGSL refuses the module (`shaders.itest.js`);
+- a copy between a depth texture and one of colours: the JavaScript makes it in neither direction
+  on the GPU (`drawing-edges.itest.js`).
 
 **A swap chain's back buffers** are textures of the core's like any other. `present` ends the frame and
 hands the host the texture a canvas takes: the back buffer, or one it is copied or drawn into.
