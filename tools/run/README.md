@@ -412,7 +412,9 @@ Reading it:
   and how long that took (`syncs`, `syncMs`: the time a trapped call spends before its own
   work), and why a dynamic buffer's maps reached the host (`maps`: not a write map, mapped
   already, a DISCARD with no storage free that was `added` one or found the buffer at the count's
-  cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`); `unattachedMaps` counts maps of buffers with no guest block, by usage.
+  cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`),
+  and how a routine's finding the device's lock taken ended (`its lock`: past another's hold, the
+  host's, or had by waiting); `unattachedMaps` counts maps of buffers with no guest block, by usage.
 - What Direct3D 8 and 9 resources take of the program's memory, by pool: `d3d9Held` on the
   graphics line. A managed texture's copy is owed by contract, a default one's is not. A default
   buffer is counted by whether it is DYNAMIC. `texture-systemmem-idle` is what of

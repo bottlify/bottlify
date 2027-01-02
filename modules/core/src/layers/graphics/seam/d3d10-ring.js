@@ -68,7 +68,11 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * or a NO_OVERWRITE otherwise (the ring full, the device held, the host's
  * flag).
  *
- * @typedef {{ syncs: number, syncMs: number, maps: { type: number, mapped: number,
+ * `left`: how a routine's finding the device's lock taken ended: it had it by waiting, or went to
+ * the host, past a routine's hold or the host's.
+ *
+ * @typedef {{ syncs: number, syncMs: number, left: { held: number, host: number,
+ *     waited: number }, maps: { type: number, mapped: number,
  *     added: number, capped: number, cappedBytes: number, largest: number,
  *     otherwise: number } }} RingCounters
  */
@@ -212,7 +216,7 @@ export function createDeviceRing(deps){
         }
     };
     /** @type {RingCounters} */
-    const counted = { syncs: 0, syncMs: 0,
+    const counted = { syncs: 0, syncMs: 0, left: { held: 0, host: 0, waited: 0 },
         maps: { type: 0, mapped: 0, added: 0, capped: 0, cappedBytes: 0, largest: 0,
             otherwise: 0 } };
     // The device's lock, taken for the host while it reads the ring: a
@@ -439,6 +443,8 @@ export function createDeviceRing(deps){
             }
         },
         counters: ()=>({ ...counted, syncMs: Math.round(counted.syncMs),
+            left: closed ? counted.left : { held: read(block + SHADOW.LEFT_HELD),
+                host: read(block + SHADOW.LEFT_HOST), waited: read(block + SHADOW.HELD_WAITED) },
             maps: { ...counted.maps } }),
         taken: ()=>reader.taken(),
     };

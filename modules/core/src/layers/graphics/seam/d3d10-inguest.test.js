@@ -22,7 +22,7 @@ import { COMPILED as compiled } from './d3d10-inguest.calls.js';
 const COMPILED = compiled;
 import * as sources from './d3d10-inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
-import { FLAG_SLOW_PATH, SHADOW } from './block.js';
+import { FLAG_SLOW_PATH, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW } from './block.js';
 import { ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS } from './d3d10.js';
 import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
 import { parametersOf, partsOf } from '../../../system/signature.js';
@@ -39,11 +39,13 @@ const { sameAt64 } = equivalence(COMPILED, sources);
  * @type {[4 | 8, (name: string, input: any, double: any) => any][]}
  */
 const WIDTHS = [[4, same], [8, (name, input, double)=>sameAt64(name, input, double)]];
-const HANDED = { host: ()=>0x0badf00d };
 
 const SELF = DATA;
 const BLOCK = DATA + 0x100;
 const RING = BLOCK + 0x1800;
+/** What the host is left with: the call as it was made, and why it got there counted. */
+const HANDED = { host: ()=>0x0badf00d,
+    counters: [BLOCK + SHADOW.LEFT_HELD, BLOCK + SHADOW.LEFT_HOST, BLOCK + SHADOW.HELD_WAITED] };
 const RING_BYTES = 0x400;
 const ARRAYS = RING + RING_BYTES;
 
@@ -71,7 +73,7 @@ test('a routine takes each address of its method\'s signature whole, past 4 GiB 
         assert.equal(params[0], 'ptr', `${name}: the interface`);
     }
     assert.deepEqual(shared.sort(), ['counted', 'letGo', 'mapStorage', 'one', 'publish',
-        'reserve', 'slots', 'touch', 'unmapStorage', 'updateBuffer']);
+        'reserve', 'slots', 'take', 'tally', 'touch', 'unmapStorage', 'updateBuffer']);
 });
 
 test('the offsets and slots the guest code reads are the block\'s and the device\'s', async()=>{
@@ -82,6 +84,12 @@ test('the offsets and slots the guest code reads are the block\'s and the device
     assert.equal(literal('COMMAND_BYTES'), SHADOW.COMMAND_BYTES);
     assert.equal(literal('COMMAND_HEAD'), SHADOW.COMMAND_HEAD);
     assert.equal(literal('HELD'), SHADOW.HELD);
+    assert.equal(literal('LEFT_HELD'), SHADOW.LEFT_HELD);
+    assert.equal(literal('LEFT_HOST'), SHADOW.LEFT_HOST);
+    assert.equal(literal('HELD_WAITED'), SHADOW.HELD_WAITED);
+    assert.equal(literal('HELD_GUEST'), HELD_GUEST);
+    assert.equal(literal('HELD_HOST'), HELD_HOST);
+    assert.equal(literal('HELD_TRIES'), HELD_TRIES);
     assert.equal(literal('FLAG_SLOW_PATH'), FLAG_SLOW_PATH);
     assert.ok(BLOCK + SHADOW.SIZE <= RING);
     // Each method's slot, by its name in capitals.
@@ -142,6 +150,12 @@ const SHAPES = /** @type {Record<string, (next: () => number) => number[]>} */ (
     ClearDepthStencilView: next=>[next(), next() % 4, next(), next()],
 });
 
+/** Who holds the device's lock: nobody most often, the host, now and then a routine for good.
+ * @param {() => number} next */
+function holder(next){
+    return [HELD_HOST, HELD_GUEST][next() % 20] ?? 0;
+}
+
 /** @param {() => number} next */
 function count(next){
     return [0, 1, 2, 3, 8, 16, 17, 40][next() % 8];
@@ -172,7 +186,7 @@ for (const [pointer, judged] of WIDTHS)
                 view.setUint32(at + SHADOW.COMMAND_BYTES, RING_BYTES, true);
                 view.setUint32(at + SHADOW.COMMAND_HEAD,
                     [0, 4, 64, RING_BYTES - 64, RING_BYTES - 12, RING_BYTES][next() % 6], true);
-                view.setUint32(at + SHADOW.HELD, next() % 10 === 0 ? 2 : 0, true);
+                view.setUint32(at + SHADOW.HELD, holder(next), true);
                 for (let word = 0; word < 0x200 / 4; word++)
                 {
                     view.setUint32(ARRAYS - DATA + word * 4, next(), true);
@@ -202,7 +216,7 @@ for (const [pointer, judged, seed] of WIDTHS.flatMap(([bytes, judge])=>
             view.setUint32(device + SHADOW.COMMAND_BYTES, RING_BYTES, true);
             view.setUint32(device + SHADOW.COMMAND_HEAD, [0, 64, RING_BYTES - 12][next() % 3],
                 true);
-            view.setUint32(device + SHADOW.HELD, next() % 10 === 0 ? 2 : 0, true);
+            view.setUint32(device + SHADOW.HELD, holder(next), true);
             const at = BUFFER - DATA;
             view.setUint32(at + BUFFER10.FLAGS, next() % 10 === 0 ? FLAG_SLOW_PATH : 0, true);
             view.setUint32(at + BUFFER10.DEVICE, next() % 12 === 0 ? 0 : BLOCK, true);

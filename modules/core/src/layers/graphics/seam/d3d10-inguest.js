@@ -52,9 +52,15 @@ const COMMANDS = 4;
 const COMMAND_BYTES = 8;
 const COMMAND_HEAD = 12;
 const HELD = 5488;
-/** `FLAG_SLOW_PATH` and `HELD_GUEST`. */
+/** `SHADOW.LEFT_HELD`, `LEFT_HOST` and `HELD_WAITED`: how a lock found taken ended. */
+const LEFT_HELD = 5524;
+const LEFT_HOST = 5944;
+const HELD_WAITED = 5948;
+/** `FLAG_SLOW_PATH`, `HELD_GUEST`, `HELD_HOST` and `HELD_TRIES`. */
 const FLAG_SLOW_PATH = 1;
 const HELD_GUEST = 1;
+const HELD_HOST = 2;
+const HELD_TRIES = 1000;
 /** Where a record's arguments begin. */
 const ARGS = 8;
 
@@ -146,9 +152,60 @@ export function touch({ u32 }, array, bytes){
 }
 
 /**
+ * Takes the device's lock: 1, or 0 where the host holds it, at once, or a routine on another
+ * executor still does after `HELD_TRIES` looks, as `takeHeld` of Direct3D 8 and 9 does
+ * (`routines/assemble.js`). Read before it is exchanged again, so that who waits does not write
+ * over the word of who holds it.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} device
+ * @returns {u32}
+ */
+export function take({ u32, compareExchange }, device){
+    let held = compareExchange(device + HELD, 0, HELD_GUEST);
+    if (held === 0)
+    {
+        return 1;
+    }
+    for (let tries = HELD_TRIES; tries > 0 && held !== HELD_HOST; tries--)
+    {
+        held = u32(device + HELD);
+        if (held === 0)
+        {
+            held = compareExchange(device + HELD, 0, HELD_GUEST);
+            if (held === 0)
+            {
+                return tally({ u32, compareExchange }, (device + HELD_WAITED) >>> 0);
+            }
+        }
+    }
+    const word = (device + (held === HELD_HOST ? LEFT_HOST : LEFT_HELD)) >>> 0;
+    const seen = tally({ u32, compareExchange }, word);
+    return (seen - 1) >>> 0;
+}
+
+/**
+ * One more in a word that routines on other executors count in too: 1.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} word
+ * @returns {u32}
+ */
+export function tally({ u32, compareExchange }, word){
+    let was = u32(word);
+    let seen = compareExchange(word, was, (was + 1) >>> 0);
+    while (seen !== was)
+    {
+        was = seen;
+        seen = compareExchange(word, was, (was + 1) >>> 0);
+    }
+    return 1;
+}
+
+/**
  * Room for a record of `length` bytes in the ring of the device whose block
  * is `block`, with the device's lock taken: its address, or 0 -- no block,
- * no ring, the host's flag, the lock held elsewhere, no room -- and then
+ * no ring, the host's flag, the lock held for long, no room -- and then
  * nothing was taken.
  *
  * @guestCode stdcall
@@ -161,7 +218,7 @@ export function reserve({ u32, compareExchange }, block, length){
     {
         return 0;
     }
-    if (compareExchange(block + HELD, 0, HELD_GUEST) !== 0)
+    if (take({ u32, compareExchange }, block) === 0)
     {
         return 0;
     }
@@ -1092,7 +1149,7 @@ export function mapStorage({ u32, setU32, compareExchange, pointerBytes }, buffe
     }
     const device = u32(block + B_DEVICE);
     if (device === 0 || (u32(device) & FLAG_SLOW_PATH) !== 0
-        || compareExchange(device + HELD, 0, HELD_GUEST) !== 0)
+        || take({ u32, compareExchange }, device) === 0)
     {
         return 0;
     }
