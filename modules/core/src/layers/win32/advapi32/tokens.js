@@ -28,6 +28,7 @@
 import { everyRight } from '../kernel32/access.js';
 import { guestFields } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
+import { OBJECT_ATTRIBUTES } from '../kernel32/object-attributes.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import {
     ABSOLUTE, EXPLICIT_ACCESS, TRUSTEE, SD, createDescriptorCodec,
@@ -2437,12 +2438,12 @@ export function createTokenFunctions(host){
                     {
                         return STATUS_ACCESS_VIOLATION;
                     }
-                    // OBJECT_ATTRIBUTES.SecurityQualityOfService is its last
-                    // field (+20); the level is that structure's second (+4).
+                    // The level is the second dword of the structure it names.
                     let level = 0;
                     if (wholeAddress(attributes) !== 0)
                     {
-                        const qos = guest.u32(attributes + 20);
+                        const qos = guest.ptr(attributes + OBJECT_ATTRIBUTES.offsetOf(
+                            'SecurityQualityOfService', guest.pointerSize));
                         if (qos !== 0)
                         {
                             level = guest.u32(qos + 4);
