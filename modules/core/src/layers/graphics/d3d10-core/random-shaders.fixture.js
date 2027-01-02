@@ -34,6 +34,12 @@ export function diceOf(seed){
         /** @template T @param {readonly T[]} all @returns {T} */
         pick: all=>all[roll(all.length)],
         word: ()=>(roll(0x10000) << 16 | roll(0x10000)) >>> 0,
+        /** A word that is a number as a float too: what the core writes of another is its own
+         * (`shaders.itest.js`). */
+        number: ()=>{
+            const word = (roll(0x10000) << 16 | roll(0x10000)) >>> 0;
+            return (word & 0x7f800000) === 0x7f800000 ? (word ^ 0x800000) >>> 0 : word;
+        },
     };
 }
 /** @typedef {ReturnType<typeof diceOf>} Dice */
@@ -229,8 +235,9 @@ class Program {
             ()=>this.operand(OPERAND.IMMEDIATE_CONSTANT_BUFFER, [this.place(3, 2)], how),
             ()=>this.operand(OPERAND.INDEXABLE_TEMP, [dice.roll(2), this.place(4, 2)], how),
             ()=>this.operand(OPERAND.IMMEDIATE32, [], { ...how, values:
-                Array.from({ length: 4 }, ()=>dice.word()) }),
-            ()=>this.operand(OPERAND.IMMEDIATE32, [], { ...how, lanes: 1, values: [dice.word()] }),
+                Array.from({ length: 4 }, ()=>dice.number()) }),
+            ()=>this.operand(OPERAND.IMMEDIATE32, [], { ...how, lanes: 1,
+                values: [dice.number()] }),
             ()=>this.operand(OPERAND.IMMEDIATE64, [], dice.once(2)
                 ? { ...how, lanes: 1, values: [dice.word(), dice.word()] }
                 : { ...how, values: Array.from({ length: 4 }, ()=>dice.word()) }),
@@ -433,7 +440,7 @@ class Program {
         {
             this.op('DCL_GLOBAL_FLAGS', [], { control: dice.roll(8) });
         }
-        const rows = [dice.word(), 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        const rows = [dice.number(), 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
         this.used.add(OPCODE.CUSTOMDATA);
         this.words.push((OPCODE.CUSTOMDATA | 3 << 11) >>> 0, rows.length + 2, ...rows);
         for (let slot = 0; slot < 3; slot++)

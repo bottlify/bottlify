@@ -173,6 +173,8 @@ pub(super) struct Writer<'a> {
     plan: Plan,
     pub uniforms: Vec<(Rc<str>, String)>,
     pub temps: u32,
+    /// The element of an array of blocks that a variable index stands for now (`from_block`).
+    pub(super) picked: Option<u32>,
     functions: Vec<(Rc<str>, String)>,
     pub used: Used,
     /// The storage blocks an atomic function changes a member of, and such shared variables.
@@ -380,6 +382,7 @@ pub fn write(program: &Program, stage: Stage, options: &Options) -> Written<Stag
         plan: Plan::default(),
         uniforms: Vec::new(),
         temps: 0,
+        picked: None,
         functions: Vec::new(),
         used: Used::default(),
         atomic_blocks: Vec::new(),
@@ -485,10 +488,20 @@ impl<'a> Writer<'a> {
         }
         self.structs.push(ty.clone());
         let fields: Vec<String> = made.fields.iter()
-            .map(|field| format!("    m_{}: {},", field.name, self.type_of(&field.ty)))
+            .map(|field| format!("    m_{}: {},", field.name, self.held_as(&field.ty)))
             .collect();
         self.declarations
             .push(format!("struct {} {{\n{}\n}};", self.type_of(ty), fields.join("\n")));
+    }
+
+    /// The type of a structure's member: a sampler there is a number nothing reads, as what names
+    /// it is the uniform.
+    fn held_as(&self, ty: &Type) -> String {
+        match ty {
+            Type::Sampler(_) | Type::Image(_) | Type::Atomic => "i32".into(),
+            Type::Array(made) => format!("array<{}, {}>", self.held_as(&made.0), made.1),
+            _ => self.type_of(ty),
+        }
     }
 
     /// The type a value has in a uniform structure.
@@ -539,7 +552,9 @@ impl<'a> Writer<'a> {
     pub fn read_padded(&self, code: String, ty: &Type) -> String {
         match ty {
             Type::Scalar(Base::Bool) => format!("({code}.x != 0i)"),
-            Type::Scalar(_) => format!("{code}.x"),
+            Type::Scalar(_) | Type::Sampler(_) | Type::Image(_) | Type::Atomic => {
+                format!("{code}.x")
+            }
             Type::Vector(base, size) => {
                 let part = match size {
                     4 => String::new(),
@@ -560,7 +575,7 @@ impl<'a> Writer<'a> {
                 let all: Vec<String> = (0..made.1)
                     .map(|k| self.read_padded(format!("{code}[{k}]"), &made.0))
                     .collect();
-                format!("{}({})", self.type_of(ty), joined(&all))
+                format!("{}({})", self.held_as(ty), joined(&all))
             }
             _ => code,
         }
@@ -576,7 +591,8 @@ impl<'a> Writer<'a> {
     fn place_uniforms(&mut self) {
         let (linked, program) = (self.linked, self.program);
         for (_, symbol) in linked.globals() {
-            let opaque = symbol.ty.holds_opaque() && !matches!(symbol.ty, Type::Struct(_));
+            let opaque =
+                symbol.ty.holds_opaque() && !matches!(symbol.ty.innermost(), Type::Struct(_));
             if symbol.storage != Storage::Uniform
                 || !linked.uses(&symbol.name)
                 || symbol.block.is_some()
@@ -912,6 +928,12 @@ pub fn passed(program: &Program, flat: bool, two_side: bool) -> Vec<Passed> {
     if let Some(fragment) = fragment {
         passed_to(program, last, fragment, [flat, two_side], &mut all);
     }
+    if last.stage == Stage::TessEvaluation && fragment.is_some_and(|one| one.uses("gl_PrimitiveID")) {
+        // The patch's (`evaluation_run`).
+        let from = "i32(tePatch % max(1u, teParams[0].y))".into();
+        let to = "fgl_PrimitiveID".into();
+        all.push(Passed { ty: "i32".into(), from, to, interpolate: "@interpolate(flat) " });
+    }
     if last.stage == Stage::Geometry {
         let p = prefix(last.stage);
         let number = fragment.is_some_and(|one| one.uses("gl_PrimitiveID"));
@@ -971,6 +993,16 @@ fn passed_to(
             };
             let to = format!("fgl_TexCoord[{k}]");
             all.push(Passed { ty: "vec4f".into(), from, to, interpolate: "" });
+        }
+    }
+    for name in ["gl_ClipDistance", "gl_CullDistance"] {
+        let sized = |stage: &LinkedStage| match stage.builtin(name).map(|one| &one.ty) {
+            Some(Type::Array(made)) if stage.uses(name) => made.1,
+            _ => 0,
+        };
+        for k in 0..sized(last).min(sized(fragment)) {
+            let (from, to) = (format!("{p}{name}[{k}]"), format!("f{name}[{k}]"));
+            all.push(Passed { ty: "f32".into(), from, to, interpolate: "" });
         }
     }
     if fragment.uses("gl_FogFragCoord") {

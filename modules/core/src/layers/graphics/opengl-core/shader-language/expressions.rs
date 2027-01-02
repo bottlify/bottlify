@@ -46,6 +46,18 @@ impl Expr {
                 if args.iter().all(Expr::is_constant))
     }
 
+    /// The constants of its leaves, one after another: of a structure too, and of an array before
+    /// 1.30, neither of which is a constant expression's value.
+    pub fn leaves(&self) -> Option<Vec<f64>> {
+        match (&self.constant, &self.kind) {
+            (Some(all), _) => Some(all.to_vec()),
+            (None, ExprKind::Construct(args)) => {
+                args.iter().map(Expr::leaves).collect::<Option<Vec<_>>>().map(|all| all.concat())
+            }
+            _ => None,
+        }
+    }
+
     /// The variable it reads, or a part of.
     pub fn root(&self) -> Option<SymbolId> {
         match &self.kind {
@@ -269,6 +281,8 @@ impl Checker {
             && known.is_none()
             && object.ty.is_array()
             && element.holds_opaque()
+            // What is no sampler of a structure with one in it may be.
+            && !matches!(element.innermost(), Type::Struct(_))
             && !self.language.has(Feature::GpuShader5)
         {
             fail!(
@@ -767,7 +781,20 @@ impl Checker {
                 Some(ty) => self.subroutine_call(at, name, id, &ty, args),
                 None => fail!(at, "'{name}' : is not a function"),
             },
-            Some(Entry::Functions(list)) => self.user_call(at, name, &list, args),
+            Some(Entry::Functions(list)) => {
+                // A shader's own hides the built-in ones of its name; drivers still find those
+                // where no own one fits.
+                let fits = |id: &FunctionId| {
+                    let params = &signature(&self.shader.functions[*id]);
+                    params.len() == args.len() && params.iter().zip(&args).all(|((ty, _), arg)| {
+                        type_rank(&arg.ty, ty, &self.language).is_some()
+                    })
+                };
+                if !list.iter().any(fits) && !builtins::overloads(name, &self.language).is_empty() {
+                    return self.builtin_call(at, name, args);
+                }
+                self.user_call(at, name, &list, args)
+            }
             None => self.builtin_call(at, name, args),
         }
     }

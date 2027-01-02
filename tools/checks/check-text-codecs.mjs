@@ -29,8 +29,6 @@ const MADE = /new Text(?:De|En)coder\(/g;
 
 /** Left where another stream of work owned the file when the codecs moved. */
 const LEFT = Object.freeze({
-    'process/bundle-mount.js': 1,
-    'process/image-resources.js': 1,
     'layers/graphics/remote/wire.js': 1,
     'layers/graphics/remote/capture.js': 1,
     'layers/win32/msvcrt/mbcs.js': 1,

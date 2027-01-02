@@ -1973,6 +1973,15 @@ export function emitStage(program, which, options, given, partner){
     }
 
     /**
+     * A value written component by component, under a name of its own where a component written
+     * first may be read after: `v.xy = v.yx`.
+     *
+     * @param {Emit} out @param {string} code @param {GlslType} type @param {number} parts
+     */
+    const apart = (out, code, type, parts)=>(parts < 2 || /^t\d+$/.test(code) ? code
+        : temp(out, code, typeOf(type)));
+
+    /**
      * Writes `value` to `target`, a swizzle of several components one
      * component at a time.
      *
@@ -1987,7 +1996,8 @@ export function emitStage(program, which, options, given, partner){
                 writeBlock(place, value, out);
                 return;
             }
-            const from = once(out, value, target.type);
+            const from = apart(out, once(out, value, target.type), target.type,
+                target.indices.length);
             const scalar = vectorOf(/** @type {any} */ (baseOf(target.type)), 1);
             target.indices.forEach((/** @type {number} */ index, /** @type {number} */ k)=>{
                 writeBlock({ ...place, at: place.at + index * place.step, type: scalar },
@@ -2002,7 +2012,8 @@ export function emitStage(program, which, options, given, partner){
         }
         if (target.node === 'swizzle' && target.indices.length > 1)
         {
-            const from = once(out, value, target.type);
+            const from = apart(out, once(out, value, target.type), target.type,
+                target.indices.length);
             const base = lvalue(target.object, out);
             target.indices.forEach((/** @type {number} */ index, /** @type {number} */ k)=>{
                 out.pre.push(`${base}.${XYZW[index]} = ${from}.${XYZW[k]};`);
@@ -2190,7 +2201,9 @@ export function emitStage(program, which, options, given, partner){
     function shift(op, a, at, b, bt){
         const size = at.kind === 'vector' ? at.size : 1;
         const count = baseOf(bt) === 'uint' && (bt.kind === 'vector' || size === 1) ? b
-            : size === 1 ? `u32(${b})` : `vec${size}u(${b})`;
+            : size === 1 ? `u32(${b})`
+                : baseOf(bt) !== 'uint' && bt.kind === 'scalar' ? `vec${size}u(u32(${b}))`
+                    : `vec${size}u(${b})`;
         return `(${a} ${op} ${count})`;
     }
 
@@ -2737,10 +2750,10 @@ export function emitStage(program, which, options, given, partner){
             case 'equal':
             case 'notEqual': {
                 const op = /** @type {Record<string, string>} */ ({ lessThan: '<',
-                    lessThanEqual: '<=', greaterThan: '>', greaterThanEqual: '>=', equal: '==',
-                    notEqual: '!=' })[name];
+                    lessThanEqual: '<=', greaterThan: '>', greaterThanEqual: '>=',
+                    equal: '==', notEqual: '==' })[name];
                 const [a, b] = node.args.map((/** @type {any} */ x)=>expr(x, out));
-                return `(${a} ${op} ${b})`;
+                return name === 'notEqual' ? `(!(${a} == ${b}))` : `(${a} ${op} ${b})`;
             }
             case 'not':
                 return `(!${expr(node.args[0], out)})`;

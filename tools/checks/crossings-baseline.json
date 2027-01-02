@@ -468,11 +468,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "registry parsed once when the bundle mounts"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "registry file decoded once at the bundle's mount"
    }
   },
   "core/src/process/figures.js": {
@@ -485,13 +480,6 @@
     "count": 2,
     "repeating": 0,
     "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
-   }
-  },
-  "core/src/process/image-resources.js": {
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "manifest resource decoded once per image load"
    }
   },
   "core/src/process/libraries.js": {

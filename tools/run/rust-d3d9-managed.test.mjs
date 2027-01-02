@@ -143,11 +143,11 @@ test('a run as long as a device\'s ring where a worker plays it in place is play
     assert.deepEqual(send(draw), []);
 });
 
-test('a rejected packet does not mark a managed mip or submit an earlier draw', t=>{
-    const { send, texture, events } = setup(t);
+test('a region refused marks nothing of a managed mip, and the one before it is marked', t=>{
+    const { send, texture, copied } = setup(t);
     const invalid = record('Texture.AddDirtyRect', 1, 1, 16, 16, 17, 17);
-    assert.throws(()=>send([...draw, mark, invalid], [texture, texture]), /D3D9 error -1/);
-    assert.deepEqual(events, []);
+    assert.deepEqual(send([...draw, mark, invalid, ...draw], [texture, texture]), []);
+    assert.deepEqual(copied(), part(10));
     assert.deepEqual(send(draw), []);
 });
 

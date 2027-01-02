@@ -95,7 +95,8 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
   (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which
   the JavaScript has not either; a copy between two textures whose texels are kept in other ways;
 - a typeless texture of many samples, or kept as wider texels, seen in a second format;
-- a copy between textures of other samples, or into a depth texture out of one that is none;
+- a copy between textures of other samples, or into a depth texture out of one whose texels are kept
+  in another way, or of eight bytes;
 - levels of a volume in a format a GPU does not filter;
 - a comparison with a copy of a D16 or a D32 depth buffer, which is kept as the floats it is read as:
   it reads an empty texture. A copy of a D24S8 or D32S8 one is a depth's, and is compared with;
@@ -115,7 +116,11 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 - a resource a draw wrote through a view and the next reads: each has a pass of its own, where the
   JavaScript has both in one and the GPU refuses it (`writes.itest.js`);
 - a clear that waits, of a texture the vertex shader reads ahead of a geometry shader: it is made
-  first (`drawing-edges.itest.js`).
+  first (`drawing-edges.itest.js`);
+- a constant that is infinity or no number, read as a float: it is held by a name, where the
+  JavaScript writes it in place and WGSL refuses the module (`shaders.itest.js`);
+- a copy between a depth texture and one of colours: the JavaScript makes it in neither direction
+  on the GPU (`drawing-edges.itest.js`).
 
 **What a device promises it draws**: `../remote/promised.itest.js` asks of every format what
 `CheckFormatSupport` says and uses it for all of that, on a desktop's GPU and on a phone's, with no

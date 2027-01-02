@@ -61,6 +61,24 @@ impl Language<'_> {
         self.vertex_writes("gl_ClipDistance") || self.vertex_writes("gl_ClipVertex")
     }
 
+    /// Whether the fragment stage reads its primitive's number and no stage before gives it.
+    fn counts(&self) -> bool {
+        self.fragment_reads("gl_PrimitiveID")
+            && !self.fields.iter().any(|one| one.to == "fgl_PrimitiveID")
+    }
+
+    /// The number of a primitive from the device's, which counts what it is given: triangles and
+    /// lines. None where it counts none, or others than the program's.
+    pub(super) fn counted(&self, s: &State) -> Option<&'static str> {
+        let apart = s[PIPE + 7] & (8 | polygon::BOUNDARY) != 0;
+        if !self.counts() || apart || !texels::can(texels::COUNTS_PRIMITIVES) { return None; }
+        Some(match s[PIPE + 7] & (raster::QUADS | raster::POLYGON) {
+            0 => "i32(counted)",
+            raster::QUADS => "i32(counted/2u)",
+            _ => "0i",
+        })
+    }
+
     /// Whether the fragment stage has to know which way it faces.
     fn faces(&self) -> bool {
         self.fragment_reads("gl_FrontFacing")
@@ -480,16 +498,36 @@ impl<'a> Shader<'a> {
             }
         }
         if language.fragment_reads("gl_FragCoord") {
+            // A target of the program's lies with its first row at the bottom, the window does not.
+            let (upper, whole) = program.stage(Stage::Fragment)
+                .map_or((false, false), |one| one.pixel_places());
+            let offscreen = framebuffer::offscreen(self.state);
             add!(self, "fgl_FragCoord=");
-            if framebuffer::offscreen(self.state) {
+            if offscreen != upper {
                 add!(self, "v.position;");
             } else {
-                add!(self, "vec4f(v.position.x,", self.state[HEIGHT] as usize,
-                    ".-v.position.y,v.position.zw);");
+                add!(self, "vec4f(v.position.x,");
+                if offscreen {
+                    add!(self, "f32(bitcast<u32>(");
+                    self.uniform(framebuffer::H, 0)?;
+                    add!(self, ".x))");
+                } else {
+                    add!(self, self.state[HEIGHT] as usize, ".");
+                }
+                add!(self, "-v.position.y,v.position.zw);");
+            }
+            if whole {
+                add!(self, "fgl_FragCoord-=vec4f(.5,.5,0.,0.);");
             }
         }
         if language.fragment_reads("gl_FrontFacing") {
             add!(self, "fgl_FrontFacing=", facing, ";");
+        }
+        if let Some(number) = language.counted(self.state) {
+            add!(self, "fgl_PrimitiveID=", number, ";");
+        } else if language.counts() {
+            glsl::lose("gl_PrimitiveID is 0 in a fragment shader: the device has no primitive-index, \
+                or the draw is of wide points or of outlines");
         }
         // A pixel has one sample, at its middle, as a point has.
         for name in ["gl_PointCoord", "gl_SamplePosition"] {

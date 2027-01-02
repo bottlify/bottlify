@@ -5,6 +5,7 @@
  */
 
 import { commandSlot } from '../../d3d9/commands.js';
+import { CallRefused } from '../../internal/lost-rooms.js';
 
 /**
  * Save the COM methods before installing the public wrappers. They have no
@@ -138,7 +139,7 @@ export function bindings(device, api = 9, resolve = null){
                     words[at+2], words[at+3], words[at+4], words, objects);
                 if (result !== 0)
                 {
-                    throw new Error('D3D9 COM slot ' + slot + ' failed with ' + result);
+                    throw new CallRefused(`D3D9 COM slot ${slot} failed with ${result}`, result);
                 }
             }
         }

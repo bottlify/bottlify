@@ -3977,7 +3977,23 @@ the most, and a program past them is refused as for want of memory, said as a lo
 either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
 *2027-01-02.*
 
-**A392. On a GPU that filters no 32-bit floats, normalised textures of sixteen bits are kept in half
+**A392. A thread proved to do nothing but wait for another's write waits, as by a call.** A loop of
+three instructions round a word, in a thread above the one that is to write it, ran its turns out
+while the writer stood ready, and that one ran only as one passed over for four seconds; with both on
+the second executor alone it did not end in twenty. On Windows' second processor both run at once. So
+at the end of a turn run out beside a ready thread up to 24 instructions more are run one by one
+(`still-loop.js`): back at the same one with the same registers and flags, nothing written, no clock
+read, no call, no x87 or vector work, the loop can end by another's write alone. The thread is then
+blocked until any other had a turn, and looked at before its next. It is a proof and no share of time:
+one that computes is never taken for it, at any priority, and is looked at once in 32 turns. A `cmpxchg`
+that found another value, an `xchg` or a `lock bts` that wrote back what was there changed nothing; a
+plain store counts as a write though it be of the same value. On another executor than the process's
+own the look is that executor's, made only while a thread waits for one. Left as they were: a loop that
+calls, as a call writes the stack, and a thread inside a routine of ours that runs unbroken. **A known
+limit:** one that reads the time as it looks (`rdtsc`) comes round changed, so nothing is proved, and it
+holds the thread below it for the four seconds still. *2027-01-02.*
+
+**A393. On a GPU that filters no 32-bit floats, normalised textures of sixteen bits are kept in half
 floats.** Direct3D 10 has every card sample R16_UNORM and its like through a filter. Such a GPU samples
 its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what was kept in either read
 as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back

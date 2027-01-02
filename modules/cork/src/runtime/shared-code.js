@@ -41,8 +41,10 @@ const STACK_WORDS = PAGES / 32;
 /** The head, by word: which executors opened the record (READERS), the
  * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages the
  * record is of, plus one, when the window of the entered bytes began, and the page being let
- * go, plus one, with the executor that does past `LEAVER`'s bits. */
-const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5, LEAVING = 6;
+ * go, plus one, with the executor that does past `LEAVER`'s bits; how often the program came to
+ * code of its last run there was no room for (`known-code.js`). */
+const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5, LEAVING = 6,
+    NO_ROOM = 7;
 const STACKS_AT = 64;
 /** Looks at the page being let go before one that would let go too, or that holds the page,
  * goes on: it takes a few instructions, of a thread the host may have put off or ended. */
@@ -71,7 +73,9 @@ const OWN_BYTES = MARKS_BYTES + WORDS * 4;
  */
 const MODULE_PLACES = 2048, MODULE_WAYS = 8;
 const MODULES_AT = FORMING_AT + FORMING_SLOTS * 16;
-const MARKS_AT = MODULES_AT + 64 + MODULE_PLACES * 16;
+/** By executor, the KB of code it has waiting for the program (`known-code.js`). */
+const AHEAD_AT = MODULES_AT + 64 + MODULE_PLACES * 16;
+const MARKS_AT = AHEAD_AT + 32 * 4;
 /** Tries at that word before a change is given up: it is held for a few loads and stores, by a
  * thread the host may have put off, or one that ended there. */
 const MODULE_TRIES = 1 << 16;
@@ -208,9 +212,12 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         }
         return free ? empty : -1;
     };
+    const ahead = new Int32Array(memory.buffer, at + AHEAD_AT, 32);
     /** An executor's worker ended: it lets no page go and writes no module's place, holds no
-     * page, runs none of its modules any more, and pays for none. @param {number} gone */
+     * page, runs none of its modules any more, pays for none and has none waiting.
+     * @param {number} gone */
     const executorGone = gone=>{
+        Atomics.store(ahead, gone, 0);
         const leaving = Atomics.load(head, LEAVING);
         if (leaving !== 0 && leaving >>> LEAVER === gone)
         {
@@ -513,6 +520,20 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             counts.pages += read;
             return read;
         },
+        /** This executor has so much code waiting for the program.
+         * @param {number} kilobytes @returns {number} what the others have */
+        hasAhead(kilobytes){
+            Atomics.store(ahead, index, kilobytes);
+            let others = 0;
+            for (let bits = Atomics.load(head, READERS) & ~bit; bits !== 0; bits &= bits - 1)
+            {
+                others += Atomics.load(ahead, lowest(bits));
+            }
+            return others;
+        },
+        /** The program came to code there was no room for, `times` more: how often in all.
+         * @param {number} times */
+        noRoom: times=>Atomics.add(head, NO_ROOM, times) + times,
     };
 }
 

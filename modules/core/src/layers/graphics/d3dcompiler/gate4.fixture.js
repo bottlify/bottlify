@@ -238,6 +238,8 @@ export async function runGate4(source, profileName, options = {}){
         const uniforms = new Map();
         /** @type {Map<number, Uint32Array>} */
         const buffers = new Map();
+        /** Those a program reads as textures, by their t#. @type {Map<number, Uint32Array>} */
+        const textureBuffers = new Map();
         const globals = checked.module.globals.filter(g=>g.isUniform && !g.isStatic
             && (g.type.kind !== 'texture' && g.type.kind !== 'sampler'));
         for (const g of globals)
@@ -257,7 +259,7 @@ export async function runGate4(source, profileName, options = {}){
                         variable.startOffset);
                 }
             }
-            buffers.set(binding?.bindPoint ?? 0, data);
+            (binding?.type === 1 ? textureBuffers : buffers).set(binding?.bindPoint ?? 0, data);
         }
         // Textures by name, keyed by their slot.
         const textureSlots = new Map(reflection.bindings.filter(b=>b.type === 2)
@@ -378,6 +380,12 @@ export async function runGate4(source, profileName, options = {}){
                 {
                     const size = sizeOf(slot);
                     return op === 'resinfo_uint' ? size : size.map(x=>asBits(x));
+                }
+                const held = textureBuffers.get(slot);
+                if (held)
+                {
+                    const at = (operands[0][0] | 0) * 4;
+                    return [0, 1, 2, 3].map(c=>held[at + c] ?? 0);
                 }
                 const integer = op === 'ld' || op === 'ld_ms';
                 // The lanes the resource's dimension reads (and a level for ld), as the

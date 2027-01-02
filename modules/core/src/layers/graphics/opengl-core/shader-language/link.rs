@@ -60,6 +60,16 @@ impl LinkedStage {
         self.globals.iter().map(|&at| (&*self.shaders[at.shader], self.symbol(at)))
     }
 
+    /// How gl_FragCoord is counted: from the upper left, and by whole numbers.
+    pub fn pixel_places(&self) -> (bool, bool) {
+        let asked = |word: &str| self.shaders.iter().any(|shader| {
+            shader.builtins.iter().map(|&id| &shader.symbols[id])
+                .filter(|one| &*one.name == "gl_FragCoord")
+                .any(|one| one.qualifiers.as_ref().is_some_and(|q| q.layout.has(word)))
+        });
+        (asked("origin_upper_left"), asked("pixel_center_integer"))
+    }
+
     pub fn uses(&self, name: &str) -> bool {
         self.uses.iter().any(|one| &**one == name)
     }
@@ -846,7 +856,7 @@ fn leaves(
             }
         }
         Type::Array(made) => match &made.0 {
-            Type::Struct(_) => {
+            Type::Struct(_) | Type::Array(_) => {
                 for k in 0..made.1 {
                     path.push(Step::Element(k));
                     leaves(format!("{name}[{k}]"), &made.0, path, each);
@@ -981,6 +991,9 @@ impl Program {
         let mut words = 0;
         for symbol in roots {
             let name = format!("{}", symbol.name);
+            // How much of its first value the leaves before have.
+            let mut given = 0;
+            let first = symbol.initializer.as_ref().and_then(|made| made.leaves());
             leaves(name, &symbol.ty, &mut Vec::new(), &mut |base, path, ty, size, array| {
                 let uniform = uniforms.len();
                 let sampler = samplers.len() as u32;
@@ -1010,12 +1023,11 @@ impl Program {
                     }
                     _ => (),
                 }
-                if let (Some(all), true) = (
-                    symbol.initializer.as_ref().and_then(|made| made.constant.as_ref()),
-                    path.is_empty(),
-                ) {
+                if let Some(all) = &first {
                     let float = matches!(ty.base(), Some(Base::Float | Base::Double));
-                    for (k, &value) in all.iter().take((element * size) as usize).enumerate() {
+                    let own = all.iter().skip(given).take((element * size) as usize);
+                    given += (element * size) as usize;
+                    for (k, &value) in own.enumerate() {
                         let bits =
                             if float { (value as f32).to_bits() } else { fold::to_bits(value) };
                         defaults.push((words + k as u32, bits));

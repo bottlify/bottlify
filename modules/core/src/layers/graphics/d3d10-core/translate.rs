@@ -14,7 +14,7 @@ use crate::dxbc::{Container, Stage};
 use crate::ir::*;
 use crate::library::helper;
 use crate::shader::*;
-use crate::sm4::{self, file, op, Instruction, Operand, Program, ABSOLUTE, NEGATED};
+use crate::sm4::{self, file, op, Instruction, Operand, Place, Program, ABSOLUTE, NEGATED};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -554,11 +554,25 @@ impl<'a> Translator<'_, 'a> {
         if ordered { self.ir.swizzle(register, operand.order) } else { register }
     }
 
+    /// Whether a constant has a lane that is infinity or no number, read as floats.
+    fn past_numbers(&self, operand: &Operand) -> bool {
+        let past = |words: &[u32]| words.iter().any(|word| word & 0x7f80_0000 == 0x7f80_0000);
+        match (operand.file, operand.places()) {
+            (file::IMMEDIATE32, _) => past(operand.immediate()),
+            (file::IMMEDIATE_CONSTANT_BUFFER, [Place { value, relative: None }]) =>
+                self.shader.borrow().immediates.get(*value as usize).is_some_and(|row| past(row)),
+            _ => false,
+        }
+    }
     /// An operand read as a type, its modifier applied.
     fn read(&self, operand: &Operand, ty: Ty) -> Id {
         let ir = &self.ir;
         let mut value = self.bits(operand);
         if ty.base != Base::Uint {
+            // A constant that is infinity or no number is an error to WGSL as a float of its own.
+            if ty.base == Base::Float && self.past_numbers(operand) {
+                value = self.hold(value);
+            }
             value = ir.cast(ty, value);
         }
         if operand.modifier & ABSOLUTE != 0 {

@@ -31,8 +31,9 @@
  *  - bgra8unorm-storage: a compute shader may write a BGRA texture;
  *  - dual-source-blending: a blend by the pixel shader's second output
  *    (D3D11_BLEND_SRC1_*); without it such a state's draws are refused;
- *  - primitive-index: a pixel shader reads the number of its primitive (SV_PrimitiveID) with no
- *    geometry shader before it; without it such a draw is refused;
+ *  - primitive-index: a pixel shader reads the number of its primitive (SV_PrimitiveID,
+ *    gl_PrimitiveID) with no geometry shader before it; without it such a draw of Direct3D is
+ *    refused, and OpenGL's number is 0, which is said;
  *  - timestamp-query, in a diagnostics build only: the GPU's time for each
  *    pass (`internal/gputime.js`).
  */

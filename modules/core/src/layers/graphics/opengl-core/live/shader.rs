@@ -488,6 +488,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         add!(self, "diagnostic(off,derivative_uniformity);\n");
         let program = self.language()?;
         let program = program.as_ref();
+        if program.is_some_and(|one| one.counted(self.state).is_some()) {
+            self.code.insert_str(0, "enable primitive_index;\n");
+        }
         if self.state[PIPE + 7] & raster::CAPTURES != 0 {
             self.language_capture(program?)?;
             return self.declare(program);
@@ -856,9 +859,12 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         }
         add!(self, "return o;}\n");
         let facing = program.is_some_and(|one| one.faces());
+        let counted = program.is_some_and(|one| one.counted(self.state).is_some());
         let sinks = fp.is_some_and(|one| one.writes(|to| *to == To::Depth));
-        let depth = sinks || program.is_some_and(|one| one.fragment_reads("gl_FragDepth"));
-        let outputs = self.fragment_header(back, facing, depth)?;
+        // WebGPU has no pipeline that writes a depth where there is none.
+        let depth = framebuffer::has(self.state, 2)
+            && (sinks || program.is_some_and(|one| one.fragment_reads("gl_FragDepth")));
+        let outputs = self.fragment_header(back, [facing, counted], depth)?;
         if back {
             add!(
                 self,
@@ -973,7 +979,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         self.finish_fragment(outputs, program.filter(|_| glsl_f), depth)
     }
 
-    fn fragment_header(&mut self, back: bool, facing: bool, depth: bool) -> Option<usize> {
+    fn fragment_header(&mut self, back: bool, [facing, counted]: [bool; 2], depth: bool) -> Option<usize> {
         let outputs = self.state[framebuffer::OUTPUTS] as usize;
         let second = second_source(self.state);
         let several = outputs > 1 || depth || second;
@@ -996,6 +1002,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             } else {
                 "v:Link"
             },
+            if counted { ",@builtin(primitive_index) counted:u32" } else { "" },
             ")->",
             if several { "Colors" } else { "@location(0) " },
             if several { "" } else { self.colour_type(0) },
@@ -1027,7 +1034,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         );
         self.uniform(raster::POINT, 1)?;
         add!(self, if copy { ".x,1.));}" } else { ".x,1.),color);}" });
-        let outputs = self.fragment_header(false, false, false)?;
+        let outputs = self.fragment_header(false, [false; 2], false)?;
         if copy {
             add!(self,
                 "let p=vec2u(v.position.xy)-vec2u(lookup[0],lookup[1]);",

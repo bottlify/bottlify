@@ -47,7 +47,7 @@ test('the preprocessor refuses what the language makes an error', ()=>{
         .map(d=>`${d.line}: ${d.message}`);
     assert.match(errors('#version 130\n')[0], /version 130 is not supported/);
     assert.match(errors('float x;\n#version 120\n')[0], /must occur before anything else/);
-    assert.match(errors('#if UNDEFINED\n#endif\n')[0], /undefined identifier/);
+    assert.deepEqual(errors('#if UNDEFINED\n#error\n#endif\n'), [], 'zero to the drivers');
     assert.match(errors('#define GL_FOO 1\n')[0], /reserved name/);
     assert.match(errors('#extension GL_ARB_texture_rectangle : require\n')[0],
         /extension is not supported/);
@@ -132,8 +132,8 @@ void main() { gl_FragColor = vec4(%CALL%); }
         /no matching overloaded function/);
     assert.equal(compile('float sin(float x) { return x; }\nvoid main() {}').ok, true,
         'version 1.10 lets a function of a built-in\'s name hide it');
-    assert.match(compile('#version 120\nfloat sin(float x) { return x; }\nvoid main() {}').log,
-        /built-in function cannot be redefined/);
+    assert.equal(compile('#version 120\nfloat sin(float x) { return x; }\nvoid main() {}').ok, true,
+        'and so do the later ones');
 });
 
 test('what cannot be written is refused as an l-value', ()=>{

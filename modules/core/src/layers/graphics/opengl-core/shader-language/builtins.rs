@@ -441,6 +441,7 @@ fn constant_here(name: &str, language: &Language) -> bool {
         _ if has(&["Tess", "PatchVertices"]) => language.has(Feature::Tessellation),
         _ if has(&["Geometry"]) => language.has(Feature::Geometry),
         _ if has(&["Compute"]) => language.has(Feature::Compute),
+        _ if has(&["TextureImage"]) => true,
         _ if has(&["Image", "ShaderOutputResources"]) => language.has(Feature::Images),
         _ if has(&["AtomicCounter"]) => language.has(Feature::AtomicCounters),
         _ => true,
@@ -643,8 +644,9 @@ pub fn builtin(stage: Stage, language: &Language, name: &str) -> Option<Variable
     let v = language.version;
     if v < 130 {
         early_variable(stage, language, name)
-    } else if name == "gl_NumSamples" && v >= 450 {
-        Some(variable(INT, Role::Uniform))
+    } else if name == "gl_NumSamples" && language.has(Feature::SampleShading) {
+        // Every target here has one sample a pixel.
+        Some(Variable { value: Some(vec![1.]), ..variable(INT, Role::Const) })
     } else {
         stage_variable(stage, language, name)
     }

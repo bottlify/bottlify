@@ -92,7 +92,7 @@ pub(crate) unsafe fn device_write(s: &State, id: usize) {
 
 #[no_mangle]
 pub extern "C" fn compute_revision(e: &Encoder, id: usize) -> u32 {
-    if id < OWN && e.stores[id].flags & DEVICE_NEWER != 0 {
+    if !named::own(id) && e.stores[id].flags & DEVICE_NEWER != 0 {
         e.device_revision
     } else {
         0
@@ -257,7 +257,7 @@ pub(crate) unsafe fn bind(s: &mut State, target: u32, name: u32) -> bool {
     let Some(slot) = binding(target) else {
         return fail(s, 0x500);
     };
-    if name as usize >= OWN {
+    if named::own(name as usize) {
         glsl::refuse("a buffer of a name the core keeps for its own");
         return fail(s, 0x505);
     }
@@ -265,6 +265,8 @@ pub(crate) unsafe fn bind(s: &mut State, target: u32, name: u32) -> bool {
         let e = &mut *(s[PLAN] as *mut Encoder);
         if !e.has_room(name as usize) { return fail(s, 0x505); }
         let o = &mut e.stores[name as usize];
+        // The core profile makes no object of a name glGenBuffers did not answer (3.1, appendix E).
+        if o.usage == 0 && s[read_state::CORE] != 0 { return fail(s, 0x502); }
         if o.usage <= RESERVED {
             o.usage = STATIC_DRAW;
             texture::mark_group_used(s);
@@ -305,7 +307,7 @@ pub unsafe extern "C" fn bind_indexed_buffer(
         fail(s, 0x502);
         return;
     }
-    if index >= row.count || name as usize >= OWN {
+    if index >= row.count || named::own(name as usize) {
         fail(s, 0x501);
         return;
     }
@@ -359,7 +361,7 @@ pub unsafe extern "C" fn bind_indexed_buffers(
         let name = *input.add(k);
         if name == 0 {
             e.indexed_points[start + k] = [0; 3];
-        } else if name as usize >= OWN || e.stores[name as usize].usage <= RESERVED {
+        } else if named::own(name as usize) || e.stores[name as usize].usage <= RESERVED {
             fail(s, 0x502);
         } else if !range {
             e.indexed_points[start + k] = [name, 0, 0];
@@ -505,7 +507,7 @@ pub unsafe extern "C" fn invalidate_buffer(
     s: &mut State, id: usize, region: bool, offset: u32, length: u32,
 ) {
     let Some(e) = access(s) else { return; };
-    if id == 0 || id >= OWN || e.stores[id].usage <= RESERVED
+    if id == 0 || named::own(id) || e.stores[id].usage <= RESERVED
         || (region && (offset > e.logical[id] || length > e.logical[id] - offset))
     {
         fail(s, 0x501);
@@ -516,14 +518,14 @@ pub unsafe extern "C" fn invalidate_buffer(
 
 // Metadata queries need neither a materialized copy nor an unmapped store.
 pub(crate) unsafe fn store_length(s: &State, id: usize) -> Option<u32> {
-    if id == 0 || id >= OWN || s[PLAN] == 0 { return None; }
+    if id == 0 || named::own(id) || s[PLAN] == 0 { return None; }
     let e = &*(s[PLAN] as *const Encoder);
     (e.stores[id].usage > RESERVED).then(|| e.logical[id])
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn is_buffer(s: &mut State, name: usize) -> u32 {
-    access(s).is_some_and(|e| name < OWN && e.stores[name].usage > RESERVED) as u32
+    access(s).is_some_and(|e| !named::own(name) && e.stores[name].usage > RESERVED) as u32
 }
 
 impl Encoder {
@@ -533,7 +535,7 @@ impl Encoder {
         }
         for stream in &mut self.vertices {
             if stream.name == id {
-                stream.name = INVALID;
+                stream.name = NO_NAME;
             }
         }
     }
@@ -545,7 +547,7 @@ pub unsafe extern "C" fn delete_buffer(s: &mut State, id: usize) {
         fail(s, 0x502);
         return;
     }
-    if id == 0 || id >= OWN || s[PLAN] == 0 {
+    if id == 0 || named::own(id) || s[PLAN] == 0 {
         return;
     }
     if read_by_queued(s, id) {
@@ -609,7 +611,7 @@ pub(crate) unsafe fn vertex_buffer(s: &mut State, id: usize) -> bool {
     let Some(e) = access(s) else {
         return false;
     };
-    if id >= OWN || e.stores[id].usage == 0 {
+    if named::own(id) || e.stores[id].usage == 0 {
         return false;
     }
     if e.stores[id].usage == RESERVED {
@@ -625,7 +627,7 @@ unsafe fn bound(s: &mut State, target: u32) -> Option<usize> {
         return None;
     };
     let id = s[slot] as usize;
-    if id == 0 || id >= OWN
+    if id == 0 || named::own(id)
         || (s[PLAN] != 0 && (&*(s[PLAN] as *const Encoder)).stores[id].usage <= RESERVED)
     {
         fail(s, 0x502);
@@ -693,7 +695,7 @@ unsafe fn materialize(e: &mut BufferObjects, id: usize, end: u32, skip: u32) -> 
 // Neither the active binding nor the scratch binding may change here.
 #[no_mangle]
 pub unsafe extern "C" fn buffer_store(s: &mut State, id: usize) -> u32 {
-    if id == 0 || id >= OWN || s[PLAN] == 0 {
+    if id == 0 || named::own(id) || s[PLAN] == 0 {
         return 0;
     }
     let e = &*(s[PLAN] as *const Encoder);
@@ -725,11 +727,11 @@ pub unsafe extern "C" fn read_buffer(s: &mut State, target: u32, offset: u32, le
 
 /// Whether what a buffer holds was written by the device and is not here.
 pub(crate) unsafe fn only_on_device(s: &State, id: usize) -> bool {
-    id < OWN && (s[PLAN] as *const Encoder).as_ref().is_some_and(|e| e.stores[id].flags & DEVICE_NEWER != 0)
+    !named::own(id) && (s[PLAN] as *const Encoder).as_ref().is_some_and(|e| e.stores[id].flags & DEVICE_NEWER != 0)
 }
 
 pub(crate) unsafe fn read_store(s: &mut State, id: usize, offset: u32, len: u32) -> u32 {
-    if id >= OWN {
+    if named::own(id) {
         return 0;
     }
     if access(s).is_none() {
@@ -739,7 +741,7 @@ pub(crate) unsafe fn read_store(s: &mut State, id: usize, offset: u32, len: u32)
 }
 
 unsafe fn readable(s: &mut State, id: usize, offset: u32, len: u32) -> bool {
-    if id >= OWN || s[PLAN] == 0 {
+    if named::own(id) || s[PLAN] == 0 {
         fail(s, 0x502);
         return false;
     }
@@ -773,7 +775,7 @@ pub(crate) unsafe fn command_range(s: &mut State, id: usize, offset: u32, length
         return false;
     };
     if id == 0
-        || id >= OWN
+        || named::own(id)
         || e.stores[id].exclusive()
         || (length != 0 && offset.checked_add(length).is_none_or(|v| v > e.logical[id]))
     {
@@ -787,7 +789,7 @@ pub(crate) unsafe fn read_current(s: &mut State, id: usize, offset: u32, len: u3
     let Some(e) = access(s) else {
         return 0;
     };
-    if id >= OWN || offset.checked_add(len).is_none_or(|v| v > e.logical[id]) {
+    if named::own(id) || offset.checked_add(len).is_none_or(|v| v > e.logical[id]) {
         fail(s, 0x501);
         return 0;
     }
@@ -821,7 +823,7 @@ pub unsafe extern "C" fn store(
     sub: bool,
     origin: u32,
 ) -> bool {
-    if n < 4 || id == 0 || id >= OWN {
+    if n < 4 || id == 0 || named::own(id) {
         return false;
     }
     let words = core::slice::from_raw_parts(data, n);
@@ -1466,7 +1468,7 @@ pub unsafe extern "C" fn feedback_buffer(
         return;
     }
     let row = FEEDBACK_TARGET;
-    if index >= row.count || name >= OWN || (name != 0 && e.stores[name].usage <= RESERVED) {
+    if index >= row.count || named::own(name) || (name != 0 && e.stores[name].usage <= RESERVED) {
         fail(s, 0x501);
         return;
     }

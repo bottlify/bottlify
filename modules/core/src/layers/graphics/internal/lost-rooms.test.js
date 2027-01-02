@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NoRoom } from '../../cache/scratch.js';
 import { commandSlot, runCommands } from '../d3d9/commands.js';
-import { loseToRoom, lostCalls, playedCall } from './lost-rooms.js';
+import { CallRefused, loseToRoom, lostCalls, playedCall } from './lost-rooms.js';
 
 /** @param {[string, ...number[]][]} calls */
 const recordsOf = calls=>new Uint8Array(Uint32Array.from(calls.flatMap(([name, ...args])=>
@@ -49,6 +49,14 @@ test('a record with no room is not made, and those after it are, with their own 
     assert.deepEqual(made, ['SetTexture 0,texture', 'SetIndices indices', 'DrawPrimitive 4,0,1']);
     playedCall();
     assert.equal(lostCalls(), null, 'told once');
+});
+
+test('a record its renderer refuses is lost alone too', ()=>{
+    const { made, target } = device(['SetIndices'], ()=>new CallRefused('no such indices', -1));
+    playedCall();
+    assert.equal(runCommands(target, RECORDS, OBJECTS, never), 5);
+    assert.equal(lostCalls(), 'a call not made: no such indices');
+    assert.equal(made.length, 4);
 });
 
 test('any other error ends the run, as does a refusal where nobody plays what was recorded', ()=>{

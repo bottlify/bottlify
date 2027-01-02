@@ -7489,6 +7489,59 @@ test('a shader nested as deep as one compiles is drawn, in a pipeline too, and c
     assert.deepEqual(lost, []);
 });
 
+test('gl_PrimitiveID is the device\'s count, two triangles a quad, and is a loss elsewhere',
+    async t=>{
+        const counts = `#version 150 compatibility
+            out vec4 c; void main(){ c = vec4(gl_PrimitiveID); }`;
+        for (const has of [true, false])
+        {
+            const { gl, lost, fake } = await glslPair(t,
+                has ? { features: ['primitive-index'] } : {});
+            /** @param {number} mode @param {string} text */
+            const codeOf = (mode, text)=>{
+                gl.glUseProgram(glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}', text));
+                gl.glBegin(mode);
+                for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 1]]) gl.glVertex2f(x, y);
+                gl.glEnd();
+                gl.glFinish();
+                assert.equal(gl.glGetError(), 0);
+                return fake.of('createRenderPipeline').at(-1).descriptor.fragment.module
+                    .descriptor.code;
+            };
+            for (const [mode, number] of has ? /** @type {[number, string][]} */ ([
+                [GL.TRIANGLE_STRIP, 'i32(counted)'], [GL.LINES, 'i32(counted)'],
+                [GL.QUADS, 'i32(counted/2u)'], [GL.POLYGON, '0i']]) : [])
+            {
+                const code = codeOf(mode, counts);
+                assert.ok(code.startsWith('enable primitive_index;'));
+                assert.match(code, /@builtin\(primitive_index\) counted:u32/);
+                assert.ok(code.includes(`fgl_PrimitiveID=${number};`), `${mode}: ${number}`);
+            }
+            if (!has)
+            {
+                assert.doesNotMatch(codeOf(GL.TRIANGLE_STRIP, counts), /primitive_index|counted/);
+            }
+            assert.deepEqual(lost.map(one=>/gl_PrimitiveID is 0/.test(one)), has ? [] : [true]);
+            // No other shader is another for it.
+            assert.doesNotMatch(codeOf(GL.QUADS, 'void main(){ gl_FragColor = vec4(1.0); }'),
+                /primitive_index/);
+        }
+    });
+
+test('what is no number is unequal to itself, by the operator and by notEqual', async t=>{
+    // A browser on Vulkan compares as ordered: its `!=` of such a one is false.
+    const { gl, fake } = await glslPair(t);
+    gl.glUseProgram(glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}', `#version 130
+        uniform vec4 v; out vec4 c;
+        void main(){ c = vec4(v.x != v.x, notEqual(v.xy, v.yx), v != v.wzyx); }`));
+    gl.glRectf(-1, -1, 1, 1);
+    gl.glFinish();
+    const { code } = fake.of('createShaderModule').at(-1).descriptor;
+    const main = code.slice(code.indexOf('fn fmain'), code.indexOf('@fragment'));
+    assert.equal(main.split('==').length - 1, 3, main);
+    assert.doesNotMatch(main, /!=/);
+});
+
 test('a blend takes the shader\'s second output on a device that has it, and is a loss elsewhere',
     async t=>{
         const factors = [[GL.SRC1_COLOR, 'src1'], [GL.ONE_MINUS_SRC1_COLOR, 'one-minus-src1'],
@@ -8141,7 +8194,8 @@ test('VAO switching, deletion, reservation and named calls preserve the bound st
     for (let k = 0; k<1000; k++) gl.glBindVertexArray(k%2 ? 1 : 3);
     assert.equal(allocated(), cursor);
     assert.deepEqual([...owned], before);
-    assert.throws(()=>gl.namedVertexArray('notACall', 3, []), TypeError);
+    // What is no call is that one's loss, and the context goes on.
+    assert.equal(gl.namedVertexArray('notACall', 3, []), 0);
     assert.deepEqual(call('glGetIntegerv', 0x85b5), [[1], 0]);
     call('glDeleteVertexArrays', [1, 0, 7, 1]);
     call('glIsVertexArray', 1);

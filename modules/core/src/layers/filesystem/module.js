@@ -597,6 +597,11 @@ export function createFilesystemModule(){
                 {
                     changes.push(entry);
                 }
+                else if (kind === 'named')
+                {
+                    // No bytes changed by it: what did change them is still to be announced.
+                    return;
+                }
                 entry.kind = kind;
                 notify();
             };

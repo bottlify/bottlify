@@ -3549,7 +3549,7 @@
  "modules/core/src/layers/graphics/seam/d3d10-ring.js": {
   "counters: object answered": 1,
   "counters: spread": 2,
-  "syncNow: arrow handed over": 1
+  "sync: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/seam/d3d11.js": {
   "(anonymous): arrow handed over": 2,
@@ -3792,29 +3792,6 @@
   "writeContainer: arrow handed over": 2,
   "writeSignature: arrow handed over": 1,
   "writeType: arrow handed over": 2
- },
- "modules/core/src/layers/graphics/d3dcompiler/sm4-backend.js": {
-  "(anonymous): arrow handed over": 5,
-  "(anonymous): object answered": 7,
-  "allocate: arrow handed over": 3,
-  "allocate: entries walked": 1,
-  "allocate: object answered": 1,
-  "allocate: spread": 1,
-  "bind: arrow handed over": 2,
-  "lanes: object answered": 2,
-  "lifetimes: arrow handed over": 1,
-  "lifetimes: entries walked": 1,
-  "liveInstructions: arrow handed over": 1,
-  "operand: arrow handed over": 2,
-  "operand: empty default": 1,
-  "put: empty default": 1,
-  "srcTokens: arrow handed over": 2,
-  "srcTokens: empty default": 1,
-  "srcTokens: list answered": 2,
-  "srcTokens: spread": 4,
-  "swizzleField: arrow handed over": 1,
-  "writeProgram: arrow handed over": 18,
-  "writeProgram: spread": 5
  },
  "modules/core/src/layers/graphics/d3dcompiler/compile.js": {
   "(anonymous): arrow handed over": 1,
@@ -9351,6 +9328,12 @@
   "flatOf: arrow handed over": 2,
   "flatOf: spread": 1
  },
+ "modules/core/src/system/recode.js": {
+  "done: view made": 1,
+  "recode: arrow handed over": 2,
+  "recode: awaited": 4,
+  "recode: view made": 1
+ },
  "modules/core/src/layers/graphics/remote/screen-watch.js": {
   "read: arrow handed over": 2
  },
@@ -9473,12 +9456,6 @@
   "openGraphicsWorker: awaited": 6,
   "openGraphicsWorker: empty default": 1,
   "openGraphicsWorker: object answered": 3
- },
- "modules/core/src/system/recode.js": {
-  "done: view made": 1,
-  "recode: arrow handed over": 2,
-  "recode: awaited": 4,
-  "recode: view made": 1
  },
  "modules/core/src/process/module-table.js": {
   "atPath: set or map walked": 1,

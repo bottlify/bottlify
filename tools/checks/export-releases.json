@@ -676,20 +676,22 @@
  },
  "WS2_32.dll": {
   "old": [
-    "WSAAccept", "WSAAsyncGetHostByName", "WSAAsyncSelect", "WSACancelAsyncRequest", "WSACleanup",
-    "WSACloseEvent", "WSAConnect", "WSACreateEvent", "WSADuplicateSocketA",
-    "WSADuplicateSocketW", "WSAEnumNameSpaceProvidersW", "WSAEnumNetworkEvents", "WSAEnumProtocolsA",
-    "WSAEnumProtocolsW", "WSAEventSelect", "WSAGetLastError", "WSAGetOverlappedResult",
-    "WSAHtonl", "WSAHtons", "WSAIoctl", "WSALookupServiceBeginW", "WSALookupServiceEnd",
-    "WSALookupServiceNextW", "WSANtohl", "WSANtohs", "WSARecv", "WSARecvFrom", "WSAResetEvent",
-    "WSASend", "WSASendDisconnect", "WSASendTo", "WSASetEvent", "WSASetLastError",
-    "WSASetServiceW", "WSASocketA", "WSASocketW", "WSAStartup", "WSAWaitForMultipleEvents",
-    "WSCEnumProtocols", "WSCGetProviderPath", "__WSAFDIsSet", "accept", "bind", "closesocket",
-    "connect", "freeaddrinfo", "getaddrinfo", "gethostbyaddr", "gethostbyname", "gethostname",
-    "getnameinfo", "getpeername", "getprotobyname", "getprotobynumber", "getservbyname",
-    "getservbyport", "getsockname", "getsockopt", "htonl", "htons", "inet_addr", "inet_ntoa",
-    "ioctlsocket", "listen", "ntohl", "ntohs", "recv", "recvfrom", "select", "send", "sendto",
-    "setsockopt", "shutdown", "socket"
+    "FreeAddrInfoW", "GetAddrInfoW", "GetNameInfoW", "WSAAccept", "WSAAddressToStringA",
+    "WSAAddressToStringW", "WSAAsyncGetHostByName", "WSAAsyncSelect", "WSACancelAsyncRequest",
+    "WSACleanup", "WSACloseEvent", "WSAConnect", "WSACreateEvent", "WSADuplicateSocketA",
+    "WSADuplicateSocketW", "WSAEnumNameSpaceProvidersW", "WSAEnumNetworkEvents",
+    "WSAEnumProtocolsA", "WSAEnumProtocolsW", "WSAEventSelect", "WSAGetLastError",
+    "WSAGetOverlappedResult", "WSAHtonl", "WSAHtons", "WSAIoctl", "WSALookupServiceBeginW",
+    "WSALookupServiceEnd", "WSALookupServiceNextW", "WSANtohl", "WSANtohs", "WSARecv",
+    "WSARecvFrom", "WSAResetEvent", "WSASend", "WSASendDisconnect", "WSASendTo", "WSASetEvent",
+    "WSASetLastError", "WSASetServiceW", "WSASocketA", "WSASocketW", "WSAStartup",
+    "WSAStringToAddressA", "WSAStringToAddressW", "WSAWaitForMultipleEvents", "WSCEnumProtocols",
+    "WSCGetProviderPath", "__WSAFDIsSet", "accept", "bind", "closesocket", "connect",
+    "freeaddrinfo", "getaddrinfo", "gethostbyaddr", "gethostbyname", "gethostname", "getnameinfo",
+    "getpeername", "getprotobyname", "getprotobynumber", "getservbyname", "getservbyport",
+    "getsockname", "getsockopt", "htonl", "htons", "inet_addr", "inet_ntoa", "ioctlsocket",
+    "listen", "ntohl", "ntohs", "recv", "recvfrom", "select", "send", "sendto", "setsockopt",
+    "shutdown", "socket"
   ],
   "undated": [
     "WSACancelBlockingCall", "WSAIsBlocking", "WSASetBlockingHook", "WSAUnhookBlockingHook"

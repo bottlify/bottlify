@@ -33,6 +33,8 @@ const BLENDS_WHOLE: u32 = 4;
 const BLENDS_SECOND: u32 = 8;
 /// Blocks as they are, which are texels where a device has none.
 pub const BLOCKS: u32 = 16;
+/// A fragment's primitive is counted.
+pub const COUNTS_PRIMITIVES: u32 = 32;
 /// Of the one device this memory's pictures are on.
 static CAN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// The widest texture it has.
