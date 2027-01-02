@@ -7,6 +7,7 @@
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
 import { createIndexCopies } from '../../opengl/index-copies.js';
+import { partOf } from '../../../../system/buffer-now.js';
 import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { storeReads } from '../../opengl/context-arrays.js';
@@ -452,13 +453,7 @@ export function createRustRoot(given, module, createDevice, local){
         let playMs = 0;
         /** The whole address of a map just made, 0 for none. @param {number} offset */
         const mappedAt = offset=>offset && farther(words[FAR], offset);
-        /**
-         * Whether it lies in our memory. Growing that replaces its buffer, and the ring opened by
-         * the worker still names the same.
-         * @param {any} bytes
-         */
-        const ours = bytes=>bytes.buffer === memory.buffer
-            || (bytes.buffer !== undefined && bytes.buffer === given.glRing);
+        const ours = partOf(memory);
         /** @param {number} length @param {number} mode */
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)

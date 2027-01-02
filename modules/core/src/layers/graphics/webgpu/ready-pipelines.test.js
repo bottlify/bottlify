@@ -12,9 +12,9 @@ import { createFakeDevice } from './internal/checked-device.fixture.js';
 import { readyPipelines } from './ready-pipelines.js';
 
 /** One run: a device, and what asks it for pipelines as a renderer does. @param {any} [options] */
-function run(options){
+function run({ device: own = null, ...options } = {}){
     const gpu = createFakeDevice();
-    const { device } = gpu;
+    const device = own ?? gpu.device;
     const ready = readyPipelines(device, { now: ()=>0, turn: async()=>{}, ...options });
     const groups = device.createBindGroupLayout({ label: 'group', entries: [
         { binding: 0, visibility: 3, buffer: { hasDynamicOffset: true } }] });
@@ -30,6 +30,17 @@ function run(options){
             primitive: { topology: 'triangle-list' }, ...over };
     };
     return { gpu, device, ready, asked, made: ()=>gpu.count('createRenderPipeline') };
+}
+
+/** What nobody holds any more is gone. */
+async function collected(){
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    for (let turn = 0; turn < 4; turn++)
+    {
+        await new Promise(done=>setImmediate(done));
+        gc();
+    }
 }
 
 test('a pipeline the last run asked for is made while this one loads, and handed over', async()=>{
@@ -213,8 +224,6 @@ test('what comes after the first body is kept as parts of it, and the last of al
     });
 
 test('a shader\'s module is one for its text while it lives, and nobody holds it', async()=>{
-    setFlagsFromString('--expose-gc');
-    const gc = runInNewContext('gc');
     const codes = [1, 2, 3].map(k=>`@vertex fn v() -> @builtin(position) vec4f {
         return vec4f(${k}.0); }`);
     /** @type {string[]} */
@@ -241,12 +250,87 @@ test('a shader\'s module is one for its text while it lives, and nobody holds it
     const { modules, shared } = ready.figures();
     assert.deepEqual([modules, shared], [3, 27]);
     const weak = new WeakRef(device.createShaderModule({ code: codes[0] }));
-    for (let turn = 0; turn < 4; turn++)
-    {
-        await new Promise(done=>setImmediate(done));
-        gc();
-    }
+    await collected();
     assert.equal(weak.deref() === undefined, true, 'collected once nobody builds from it');
     round();
     assert.deepEqual(made, [...codes, ...codes], 'and made again');
+});
+
+test('a shader the last run kept is not built again for a pipeline that is ready', async()=>{
+    const first = run();
+    [1, 2, 3].forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+    let built = 0;
+    /** Of what a pipeline is made of it holds nothing, as a browser's. @param {any} asked */
+    const pipeline = asked=>{
+        assert.ok(asked.vertex.module.built && asked.fragment.module.built, 'of its own modules');
+        return {};
+    };
+    const device = /** @type {any} */ ({
+        createShaderModule: ()=>({ built: ++built }),
+        createRenderPipeline: pipeline,
+        createRenderPipelineAsync: async(/** @type {any} */ asked)=>pipeline(asked),
+        createBindGroupLayout: ()=>({}), createPipelineLayout: ()=>({}) });
+    const second = run({ device });
+    await second.ready.begin(first.ready.kept());
+    assert.equal(built, 3, 'for the pipelines made ahead');
+    await collected();
+    const asked = [1, 2, 3].map(colour=>second.asked(colour));
+    asked.forEach(one=>device.createRenderPipeline(one));
+    await device.createRenderPipelineAsync(second.asked(2));
+    assert.equal(second.ready.figures().ready, 4);
+    assert.equal(built, 3, 'none in the asking');
+    // A pipeline of another state is of a module after all, one for both ways of asking.
+    device.createRenderPipeline({ ...asked[1], primitive: { topology: 'line-list' } });
+    await device.createRenderPipelineAsync({ ...asked[1], primitive: { topology: 'line-strip' } });
+    assert.equal(built, 4);
+    // And a text the last run did not have is built as it is asked for.
+    second.asked(8);
+    assert.equal(built, 5);
+});
+
+test('a shader not built yet is, for who asks for its messages or computes with it', async()=>{
+    const first = run();
+    [1, 2, 3].forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+    const second = run();
+    second.ready.take(first.ready.kept());
+    const { device, gpu } = second;
+    const [one, two, three] = [1, 2, 3].map(colour=>second.asked(colour).vertex.module);
+    assert.equal(gpu.count('createShaderModule'), 0);
+    assert.deepEqual(await one.getCompilationInfo(), { messages: [] });
+    assert.equal(gpu.count('createShaderModule'), 1);
+    device.createComputePipeline({ layout: 'auto', compute: { module: two, entryPoint: 'v' } });
+    await device.createComputePipelineAsync({ layout: 'auto',
+        compute: { module: three, entryPoint: 'v' } });
+    assert.equal(gpu.count('createShaderModule'), 3);
+    for (const { descriptor } of gpu.calls.filter((/** @type {any} */ call)=>
+        call.op === 'createComputePipeline'))
+    {
+        assert.equal(typeof descriptor.compute.module.descriptor.code, 'string',
+            'the device is given a module of its own');
+    }
+});
+
+test('a recipe kept as the last run\'s and asked for after is one of those kept, not two', t=>{
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const first = run();
+    [1, 2, 3, 4].forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+    let at = 0;
+    /** @type {Map<number, Uint8Array>} */
+    const kept = new Map();
+    const second = run({ now: ()=>at, most: { pipelines: 5, text: 1 << 20 },
+        keep: async(/** @type {Uint8Array} */ bytes, /** @type {number} */ part)=>{
+            kept.set(part, bytes);
+            return true;
+        } });
+    second.ready.take(first.ready.kept());
+    for (const colours of [[1], [2, 3, 4], [5]])
+    {
+        colours.forEach(colour=>second.device.createRenderPipeline(second.asked(colour)));
+        at += 20_000;
+        t.mock.timers.tick(20_000);
+    }
+    assert.equal(second.ready.figures().kept, 5);
+    assert.equal(kept.size, 3);
+    const last = new TextDecoder().decode(kept.get(2));
+    assert.match(last, /5\.0/, 'the fifth has its place under the limit');
 });

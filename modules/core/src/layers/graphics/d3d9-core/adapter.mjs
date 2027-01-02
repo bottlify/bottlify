@@ -101,7 +101,7 @@ const DRAWN_AND_COPIED = TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
     | TextureUsage.COPY_DST;
 /** Where the words of a draw are that are no small integers (`DrawWords` in lib.rs): its key, the
  * viewport with its two depths, and the scissor. */
-export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7 });
+export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7, kept: 11 });
 /** An area's, in the order of `merge_dirty`'s. */
 const SIDES = ['left', 'top', 'right', 'bottom', 'front', 'back'];
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
@@ -730,46 +730,39 @@ export function createProbeSync(device, compiledModule, width, height,
             srcFactor: operation >= 4 ? 'one' : factor[bits & 15],
             dstFactor: operation >= 4 ? 'one' : factor[bits >> 4 & 15] };
     }
+    /** What of a draw's state its pipeline is kept by, by Rust (`Bindings::pipeline`): a number
+     * held in a variable was an object of V8's at every draw, past 2^30 or a fraction. */
+    const KEPT = Object.freeze({ STENCIL: 2, CCW: 5, SLOPE: 6, BIAS: 7, CLAMP: 13, WORDS: 14 });
+    /** @param {Int32Array} kept  another draw's @param {number} from  where this one's are */
+    const keptAre = (kept, from)=>{
+        let k = 0;
+        while (k < KEPT.WORDS && kept[k] === words[from + k])
+        {
+            k++;
+        }
+        return k === KEPT.WORDS;
+    };
     /**
-     * @param {number} key @param {any} stride @param {any} vs @param {any} ps
+     * @param {number} from  the first of those words @param {any} vs @param {any} ps
      * @param {any} variantInfo @param {any} sampled @param {any} targets @param {number} at
      */
-    function pipeline(key, stride, vs, ps, variantInfo, sampled, targets, at){
+    function pipeline(from, vs, ps, variantInfo, sampled, targets, at){
         const cache = vs || ps ? cacheFor(vs ?? ownStages, ps ?? ownStages) : pipelines;
-        const stencil = state[at + 56] && hasStencil(targets.z) ? state[at + 50] : 0;
-        const stencilReadMask = stencil ? state[at + 51] : 0;
-        const stencilWriteMask = stencil ? state[at + 52] : 0;
-        const slope = key & 2 ? floats[at + 54] : 0;
-        // A WebGPU depthBias step varies by backend and backing format.
-        // Keep D3D9's normalized value in both the cache and the shader.
-        const exact = targets.z && (key & 2) ? floats[at + 104] : 0;
-        // In the pipeline, never by the shader: one that writes depth has the GPU test it late.
-        // In whole steps of the format, less than one being one, or each number is a pipeline.
-        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
-        const bias = exact && Math.sign(exact) * Math.max(1, Math.round(Math.abs(exact) * all));
-        const clamp = bias !== 0 && slope === 0
-            && supportsDepthClamp(device, targets.z.gpu.format, exact);
-        const separate = key >> 16 & 255 && state[at + 105] & 65536 ? state[at + 105] : 0;
-        const ccw = stencil && state[at + 108] & 65536 ? state[at + 108] : stencil;
-        const masks = targets.colors.length > 1 ? state[at + 106] : 0;
-        const operation = key >> 16 & 255 ? state[at + 55] : 1;
-        // The alpha test is on and can fail, or a device of Direct3D 7 has colour keys.
-        const tested = Boolean(options.readDepth) || state[at + 47] !== 0 && state[at + 45] !== 8;
-        // A small integer bucket avoids boxing key * 65536 + stride on hits.
-        // Stride is checked alongside the other immutable descriptor fields.
+        // What the depth surface has no use for makes no pipeline.
+        hasStencil(targets.z) || words.fill(0, from + KEPT.STENCIL, from + KEPT.CCW + 1);
+        targets.z || words.fill(0, from + KEPT.BIAS, from + KEPT.BIAS + 1);
+        // Asked at each draw: whether the device can is known a while after it is first asked.
+        words[from + KEPT.CLAMP] = Number(words[from + KEPT.BIAS] !== 0
+            && words[from + KEPT.SLOPE] === 0
+            && supportsDepthClamp(device, targets.z.gpu.format, words[from + KEPT.BIAS]));
         const signature = variantInfo?.signature ?? (!vs && (state[at + 109] & 0xffff4fbe));
         const extra = variantInfo?.streams;
-        const prior = cache.get(key);
+        // A small number at any key: the two bits left out are compared with the rest.
+        const prior = cache.get(words[from] & 0x3fffffff);
         for (let item = prior; item; item = item.next)
         {
-            if (item.stride !== stride || item.signature !== signature
-                || item.targets !== targets.signature
-                || item.stencil !== stencil || item.readMask !== stencilReadMask
-                || item.writeMask !== stencilWriteMask || item.slope !== slope
-                || item.bias !== bias || item.clamp !== clamp || item.separate !== separate
-                || item.tested !== tested || item.shape !== state[at + 112]
-                || item.ccw !== ccw || item.masks !== masks
-                || item.operation !== operation || item.layout !== sampled?.layout)
+            if (item.signature !== signature || item.targets !== targets.signature
+                || item.layout !== sampled?.layout || !keptAre(item.kept, from))
             {
                 continue;
             }
@@ -791,24 +784,22 @@ export function createProbeSync(device, compiledModule, width, height,
                 return item.pipeline;
             }
         }
-        return buildPipeline(key, stride, vs, ps, variantInfo, sampled, targets, at, cache,
-            prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
-            bias, clamp, separate, ccw, masks, tested);
+        return buildPipeline(words.slice(from, from + KEPT.WORDS), vs, ps, variantInfo, sampled,
+            targets, at, cache, prior);
     }
     /**
      * Keep descriptor callbacks and their captured locals off the hit path.
      *
-     * @param {number} key @param {number} stride @param {any} vs @param {any} ps
-     * @param {any} variantInfo @param {any} sampled @param {any} targets @param {number} at
-     * @param {any} cache @param {any} prior @param {number} stencil
-     * @param {number} stencilReadMask @param {number} stencilWriteMask @param {number} slope
-     * @param {number} operation @param {number} bias @param {boolean} clamp
-     * @param {number} separate @param {number} ccw @param {number} masks @param {boolean} tested
+     * @param {Int32Array} kept @param {any} vs @param {any} ps @param {any} variantInfo
+     * @param {any} sampled @param {any} targets @param {number} at @param {any} cache
+     * @param {any} prior
      */
-    function buildPipeline(key, stride, vs, ps, variantInfo, sampled, targets, at, cache,
-        prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
-        bias, clamp, separate, ccw, masks, tested)
-    {
+    function buildPipeline(kept, vs, ps, variantInfo, sampled, targets, at, cache, prior){
+        const [key, stride, stencil, stencilReadMask, stencilWriteMask, ccw, , bias, separate,
+            masks, operation, alphaTest, , clamp] = kept;
+        const [slope] = new Float32Array(kept.buffer, KEPT.SLOPE * 4);
+        // Or a device of Direct3D 7 has colour keys.
+        const tested = Boolean(options.readDepth || alphaTest);
         const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
         const screen = (key & 16) !== 0;
         const plain = (key & 0x1000000) !== 0;
@@ -912,10 +903,8 @@ export function createProbeSync(device, compiledModule, width, height,
         } modules at frame ${SUBMITS.get('a frame shown') ?? 0}`) > 10 && LATELY.shift();
         const shade = [entry, key & 0x40000000 && 'chain', pixels.late].filter(Boolean).join(' ');
         built.shade = shades[shade] ??= [0];
-        cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
-            targets: targets.signature,
-            stencil, bias, clamp, separate, ccw, masks, tested, shape: state[at + 112],
-            readMask: stencilReadMask, writeMask: stencilWriteMask, slope, operation,
+        cache.set(key & 0x3fffffff, { kept,
+            signature: variantInfo?.signature ?? signature, targets: targets.signature,
             streams: variantInfo?.streams.map(
                 (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]),
             layout: sampled?.layout, next: prior, pipeline: built });
@@ -1665,7 +1654,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         const fragment = pixelModule && (fog || sampled?.style)
             ? pixelVariant(pixelModule, sampled, fog) : pixelModule?.shared;
-        const drawn = pipeline(key, stride, specialized?.shared ?? vertexModule?.shared,
+        const drawn = pipeline(from + DRAW_WORDS.kept, specialized?.shared ?? vertexModule?.shared,
             fragment, specialized, sampled, targets, at);
         drawState.setPipeline(drawn);
         drawn.shade[0]++;

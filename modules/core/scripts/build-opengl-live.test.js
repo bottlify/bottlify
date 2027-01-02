@@ -8,6 +8,7 @@ import { attributeForm, inventory } from './opengl-live-inventory.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createMemory as createRun } from '@bottlify/cellar';
 import { sharedGuest } from '../src/layers/graphics/remote/lending.fixture.js';
 import { playedAtOnce } from '../src/layers/graphics/remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../src/layers/graphics/remote/opengl.js';
@@ -793,21 +794,17 @@ test('a report after a context is deleted asks the one left, and with none left 
     assert.equal(root.diagnostics().rust, undefined);
 });
 
-test('shared ring stays readable in place after growth and unrelated batches use scratch', ()=>{
-    const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
-    const ring = memory.buffer;
-    const at = 2 << 20;
+test('a shared ring is read in place after growth, and unrelated batches from scratch', async()=>{
+    const run = await createRun({ memory: { hot: 32 << 20, reserve: 64 << 20 } });
+    const { memory } = run;
     const clear = record('glClear', 0x4000);
+    const at = run.place(clear.length * 4);
+    const ring = memory.buffer;
     new Uint32Array(ring, at, clear.length).set(clear);
-    memory.grow(1);
-    let cursor = 131072;
-    const run = { memory, place(size){
-        const address = cursor;
-        cursor += (size+15)&~15;
-        return address;
-    }, give(){} };
+    run.place(64 << 20, { reaching: true });
+    assert.notEqual(memory.buffer, ring, 'it grew');
     const seen = [];
-    const { root } = rustPlayer({ run, glRing: ring, borrower: {}, writeBack(){} }, module, ()=>({
+    const { root } = rustPlayer({ run, borrower: {}, writeBack(){} }, module, ()=>({
         issue(op, data, i){ seen.push([op, i*4, data[i]]); },
         close(){},
     }));

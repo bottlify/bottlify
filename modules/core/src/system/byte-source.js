@@ -89,6 +89,15 @@ export class BytePieces {
         this.cutsAt = 0;
         this.marksAt = 0;
     }
+
+    /** As the source's, for a run of a ring that another thread reads too. */
+    get hand(){
+        return this.records instanceof GuestSpan ? this.records.hand : null;
+    }
+
+    get length(){
+        return this.records.byteLength;
+    }
 }
 
 /**
