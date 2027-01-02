@@ -879,8 +879,7 @@
   "waiting: list answered": 1
  },
  "modules/core/src/layers/bridge/module.js": {
-  "(anonymous): object answered": 1,
-  "(anonymous): spread": 2,
+  "(anonymous): spread": 1,
   "answerWith: spread": 1,
   "awaitedAnswers: arrow handed over": 1,
   "calls: list answered": 1,
@@ -3550,7 +3549,7 @@
  "modules/core/src/layers/graphics/seam/d3d10-ring.js": {
   "counters: object answered": 1,
   "counters: spread": 2,
-  "sync: arrow handed over": 1
+  "syncNow: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/seam/d3d11.js": {
   "(anonymous): arrow handed over": 2,
