@@ -1122,13 +1122,22 @@ export function createRelink(state){
     };
     /** What was held as the last of them began, -1 where its answer was looked at. */
     let thinFrom = -1;
-    /** The last one is in: by how much more was held while both its modules were. */
-    const thinOver = ()=>{
+    /** By how much more was held while the last one's old modules and its new one were. */
+    const noteMost = ()=>{
         if (thinFrom >= 0)
         {
             counts.thinned.most = Math.max(counts.thinned.most, rt.heldMost - thinFrom);
-            thinFrom = -1;
         }
+    };
+    /** The counts, the last one's with them, which no next step may look at. */
+    const thinTold = ()=>{
+        noteMost();
+        return counts.thinned;
+    };
+    /** The last one is in. */
+    const thinOver = ()=>{
+        noteMost();
+        thinFrom = -1;
     };
     /** @param {Held} held */
     const noteThin = held=>{
@@ -1834,6 +1843,7 @@ export function createRelink(state){
         relinkEnded,
         relinkApplied,
         relinkPending,
+        thinTold,
         readModules,
         profileAt,
         sampleCalls,

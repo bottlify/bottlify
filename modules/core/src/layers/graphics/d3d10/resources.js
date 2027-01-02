@@ -70,7 +70,8 @@ const VIEW_SHAPE = Object.freeze({
 /**
  * @typedef {Object} ResourceStorage
  *     Where a resource's bytes live between the program and the GPU.
- * @property {(resource: any, subresource: number) => MappedSubresource | null} map
+ * @property {(resource: any, subresource: number, mapType: number) => MappedSubresource
+ *     | null} map
  *           None where there is no room for its bytes.
  * @property {boolean} [answered]  the program was answered already (`DeviceOptions`)
  * @property {(resource: any, subresource: number, discard: boolean,
@@ -84,6 +85,8 @@ const VIEW_SHAPE = Object.freeze({
  * @property {(resource: any, holder: object) => void} retain  an object over the resource
  *     is there: what the GPU keeps of it stays until it lets go
  * @property {(resource: any, holder: object) => void} letGo
+ * @property {(resource: any, base: number) => boolean} [storageUnread]  whether what was written
+ *     in a storage of a buffer is still to be read
  * @property {(resource: any, count: number, stride: number) => number} [addStorages]
  * @property {(resource: any, base: number, discard: boolean, noOverwrite: boolean) => void}
  *     [unmapStorage]
@@ -224,7 +227,7 @@ class Resource extends ComObject {
                 out));
         }
         const { storage } = this.#options;
-        const held = storage.map(this, subresource);
+        const held = storage.map(this, subresource, mapType);
         if (!held)
         {
             // The program writes there all the same where it was told it may: its unmap comes,
@@ -269,6 +272,16 @@ class Resource extends ComObject {
      */
     AddStorages(count, stride){
         return this.#isBuffer ? this.#options.storage.addStorages?.(this, count, stride) ?? 0 : 0;
+    }
+
+    /**
+     * Whether the side that draws has yet to read what an unmap left in a storage: no DISCARD is
+     * to have it before. Not Direct3D's: the seam's.
+     *
+     * @param {number} base @returns {boolean}
+     */
+    GetStorageUnread(base){
+        return this.#options.storage.storageUnread?.(this, base) === true;
     }
 
     /**

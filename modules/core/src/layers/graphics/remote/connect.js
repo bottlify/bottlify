@@ -15,7 +15,8 @@
  */
 
 import { createSender, sharedNow } from './channel.js';
-import { placeRings } from './ring.js';
+import { CALLS_BYTES, placeRings } from './ring.js';
+import { ringReads } from './ring-reads.js';
 import { bufferReaching, mayWait } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
@@ -232,14 +233,22 @@ const phasesOf = senders=>{
     return sum;
 };
 
+/** A root's ring of calls: half as long where the runs of its program's ring, the most of what
+ * went there, are played in place. @param {string} api */
+const callsBytes = api=>(ringReads.place && /^d3d[789]$/.test(api) ? CALLS_BYTES / 2 : undefined);
+
 /** What the worker compared with the rings where they lie, every root's as it said it last.
- * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string }
- *     | null }[]} senders */
+ * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string,
+ *     placed: number } | null }[]} senders */
 const ringChecks = senders=>{
     let said = '';
     for (const sender of senders)
     {
         const one = sender.ringCheck();
+        if (one !== null && one.placed > 0)
+        {
+            said += `${said && '; '}${one.placed} bytes played where they lie`;
+        }
         if (one !== null && one.runs > 0)
         {
             said += `${said && '; '}${one.runs} runs of ${one.bytes} bytes compared,`
@@ -875,7 +884,7 @@ export function connectGraphicsWorker(options){
                 && (mayBlock ??= mayWait()) ? lendingIn(run) : null;
             // The worker returns the rings and permission word as the root ends there.
             const { places, ...rings } = placeRings(run,
-                { calls: ringBytes, write: !!lending && !!openWrite });
+                { calls: ringBytes ?? callsBytes(api), write: !!lending && !!openWrite });
             const plain = { ...plainOf(services), pointerSize };
             const sharing = shares.of(id);
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };

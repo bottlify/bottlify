@@ -1574,6 +1574,7 @@
   "core/src/layers/graphics/remote/given-locks.js",
   "core/src/layers/graphics/remote/in-place.js",
   "core/src/layers/graphics/remote/opengl.js",
+  "core/src/layers/graphics/remote/promised.js",
   "core/src/layers/graphics/remote/replay.js",
   "core/src/layers/graphics/remote/ring-reads.js",
   "core/src/layers/graphics/remote/wire.js",

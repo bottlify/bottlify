@@ -167,6 +167,10 @@ pub unsafe extern "C" fn resident(
 impl Encoder {
     fn reset(&mut self) {
         self.draws = 0;
+        self.forget();
+    }
+    /// What the pass was last given is not known: a clear among its draws gave it other things.
+    fn forget(&mut self) {
         self.pipeline = INVALID;
         self.element = INVALID;
         self.vertices.fill(Buffer {
@@ -229,12 +233,16 @@ pub unsafe extern "C" fn encode(
     list: *const u32,
     count: usize,
     fresh: bool,
+    cleared: bool,
 ) -> bool {
     if count > 512 {
         return false;
     }
     if fresh {
         e.reset();
+    } else if cleared {
+        // The pass is the same, and as long as it was.
+        e.forget();
     }
     for i in 0..count {
         let p = list.add(i * 48);
@@ -245,7 +253,7 @@ pub unsafe extern "C" fn encode(
             emit(20, p, 0, 0);
             e.reset();
         }
-        let first = e.draws == 0;
+        let first = e.pipeline == INVALID;
         e.draws += 1;
         e.submitted = false;
         let pipeline = d[0] & 65535;
@@ -616,11 +624,8 @@ pub unsafe extern "C" fn image(
     if !update && t.immutable { return fail(s, 0x502); }
     // WebGPU takes no bytes into a depth: what is given or copied is drawn into it.
     let depth = !compressed && texture::depth_format(fmt);
-    // Whole numbers go to an image of them, and to no other.
-    if matches!(kind, 0 | 2) && !depth && !lists::playing(s)
-        && (buffer::pixels::texel_error(d[6], d[7]) || matches!(d[6], 0x8228 | 0x8d94..=0x8d9b) != whole_format(fmt))
-    {
-        return fail(s, 0x502);
+    if matches!(kind, 0 | 2) && !depth && !lists::playing(s) {
+        if let Err(code) = given_for(fmt, d[6], d[7]) { return fail(s, code); }
     }
     let given = kind != 4 && (d[if kind == 1 { 7 } else { 8 }] != 0 || s[buffer::pixels::UNPACK] != 0);
     if depth {
@@ -629,7 +634,9 @@ pub unsafe extern "C" fn image(
         let listed = kind <= 3 && lists::playing(s);
         if line || kind == 6 || (given && listed) { return fail(s, 0x502); }
     }
-    if w > max.min(8192) || h > max.min(8192) {
+    if w > max.min(8192) || h > max.min(8192)
+        || (kind == 1 && (w == 0 || h == 0) && blocks.contains(&fmt) && d[6] != 0)
+    {
         return fail(s, 0x501);
     }
     if !line && !update && d[5] != 0 {
@@ -869,10 +876,13 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
         }
         0xde1 | 0x84f5 => (texture::flat(s, p[0]).unwrap(), 0),
         0x8515..=0x851a => (s[unit + 1] as usize, p[0] - 0x8515),
-        // Right, and not done: said, and no error of the program's.
-        0xde0 => {
+        // Right, and not done: said, and no error of the program's. A copy of rows is for an image.
+        0xde0 if p[if define { 6 } else { 7 }] == 1 => {
             let id = texture::bound_line(s);
-            if !define && texture::line_level(s, id, p[1])[0] == 0 { fail(s, 0x502); return; }
+            if p[1] >= 14 || p[if define { 5 } else { 6 }] > 8192 { fail(s, 0x501); return; }
+            if if define { whole_format(p[2]) } else { texture::line_level(s, id, p[1])[0] == 0 } {
+                fail(s, 0x502); return;
+            }
             left_out(s, if define { 1003 } else { glCopyTexSubImage2D });
             return;
         }
@@ -885,7 +895,8 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
     if immutable(s, id) != 0 { fail(s, 0x502); return; }
     let (level, fmt, w, h, border) = (p[1], p[2], p[5], p[6], p[7]);
     let sized = SIZED_LEVELS.binary_search_by_key(&fmt, |row| row[0] as u32);
-    if level >= 14 || w > 8192 || h > 8192 || border > sized.is_err() as u32
+    if level >= 14 || (level != 0 && texture::rectangle(s, id)) || w > 8192 || h > 8192
+        || border > sized.is_err() as u32
         || (sized.is_err() && LEGACY_LEVELS.binary_search(&fmt).is_err())
     {
         fail(s, 0x501); return;
@@ -994,6 +1005,14 @@ pub(super) unsafe fn copy_layer(s: &mut State, p: &[u32]) {
 }
 
 /// Whether a level of a format is of integers.
+/// The error of texels of this format and type for a level of colours: of a depth's, of a packed
+/// type with other parts than the format, and of whole numbers for a level of others.
+pub(super) fn given_for(internal: u32, format: u32, ty: u32) -> Result<(), u32> {
+    if matches!(format, 0x1901 | 0x1902 | 0x84f9) { return Err(0x502); }
+    buffer::pixels::texel_error(format, ty)?;
+    if matches!(format, 0x8228 | 0x8d94..=0x8d9b) == whole_format(internal) { Ok(()) } else { Err(0x502) }
+}
+
 fn whole_format(internal: u32) -> bool {
     SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32)
         .is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405))
@@ -1405,6 +1424,11 @@ pub(super) unsafe fn validate_update(s: &mut State, id: usize, p: &[u32], compre
     }
     if p[4] > cols || p[5] > rows || p[2] > cols-p[4] || p[3] > rows-p[5] {
         fail(s, 0x501); return false;
+    }
+    if !compressed {
+        let of = if texture::depth_format(internal) { texture::depth_transfer(internal, p[6], p[7]) }
+            else { given_for(internal, p[6], p[7]) };
+        if let Err(code) = of { fail(s, code); return false; }
     }
     p[4] != 0 && p[5] != 0 && (p[8] != 0 || s[buffer::pixels::UNPACK] != 0)
 }

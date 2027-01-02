@@ -162,6 +162,9 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  *     call made reads the range in place and is not played yet
  * @property {(address: number) => void} [keeps]  a recording's: the bytes a call hands over there
  *     are taken here, and the device that draws does not read them
+ * @property {(of: object, address: number, length: number, noOverwrite: boolean) => void}
+ *     [promised]  a recording's: the
+ *     call reads what the program wrote of a buffer and promised not to write again
  * @property {() => void} [playedFirst]  has the call being made return only once it is played
  * @property {(address: number, length: number) => (import('../webgpu/internal/changed.js').Watch
  *     | null)} [watchWrites]
@@ -6628,6 +6631,9 @@ export function createRenderer(services){
             }
         },
 
+        /** Nobody else reads in one: this draws itself.
+         * @type {(resource: any, base: number) => boolean} */
+        storageUnread: ()=>false,
         /**
          * More storages for a guest-backed buffer, in one block, which the guest's map
          * may move it onto for a DISCARD (`seam/d3d10-inguest.js`).

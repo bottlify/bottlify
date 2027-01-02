@@ -105,12 +105,16 @@ test('a 64-bit program draws with Direct3D 9 in the graphics worker, from memory
 
 test('a 64-bit program\'s ring is read by the graphics worker where it lies as it was copied',
     { timeout: 120000 }, async()=>{
-        const { code, divergences, graphics } = await runInGraphicsThread(new Uint8Array(
-            await readFile(FIXTURE)), FAR_BYTES, 0, { graphics: { ringReads: 'compare' } });
-        assert.equal(code, 0);
-        // One that differs is said as a loss.
-        assert.deepEqual(divergences, []);
-        assert.match(graphics.ringReads, /^[1-9]\d* runs of [1-9]\d* bytes told of/);
+        for (const ringReads of ['compare', 'place'])
+        {
+            const { code, divergences, graphics, seen } = await runInGraphicsThread(
+                new Uint8Array(await readFile(FIXTURE)), FAR_BYTES, 0, { graphics: { ringReads } });
+            assert.equal(code, 0);
+            // One that differs is said as a loss.
+            assert.deepEqual(divergences, [], ringReads);
+            assert.match(graphics.ringReads, /^[1-9]\d* runs of [1-9]\d* bytes told of/);
+            assert.deepEqual(seen, FAR_BYTES.map(()=>true), ringReads);
+        }
     });
 
 /** The program drawn by the core in Rust, or in JavaScript. @param {false | undefined} rust */

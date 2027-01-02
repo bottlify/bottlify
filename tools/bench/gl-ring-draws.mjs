@@ -939,6 +939,13 @@ async function run(profiler = null, capture = null){
         await present();
     }
     marks.marking(false);
+    // The JavaScript kept as the reference learns Safari's longest pass of the device, which here
+    // answers nothing.
+    if (rust && gpu.errors.length > 0)
+    {
+        // A frame the GPU refuses is no frame, and its words were 7 KB of one.
+        throw new Error(`the device refused: ${gpu.errors[0]}`);
+    }
     const profile = profiler ? (await profiler.post('HeapProfiler.stopSampling')).profile : null;
     gl('wglMakeCurrent', 0, 0);
     for (const end of ends)

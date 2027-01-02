@@ -202,7 +202,7 @@ pub struct Records {
     ring: *mut Record,
     count: u32,
     /// A word an address, by its low bits: twice as many as there are records.
-    places: *mut u32,
+    places: *mut u16,
 }
 
 impl Records {
@@ -212,11 +212,11 @@ impl Records {
     /// In memory of zeros: `count` records and two, and the places after them.
     pub unsafe fn lying(at: *mut u8, count: u32) -> Records {
         let ring = at as *mut Record;
-        Records { ring, count, places: ring.add(count as usize + 2) as *mut u32 }
+        Records { ring, count, places: ring.add(count as usize + 2) as *mut u16 }
     }
 
     #[inline(always)]
-    unsafe fn place(&self, eip: W) -> *mut u32 {
+    unsafe fn place(&self, eip: W) -> *mut u16 {
         self.places.add(((eip as u32 ^ eip as u32 >> 15) & self.count * 2 - 1) as usize)
     }
 
@@ -253,7 +253,7 @@ impl Records {
             (*self.at(index)).tag = 0;
         // One longer than what is kept has no address, and gives its place to the next.
         } else if (*self.at(index)).tag != 0 {
-            *self.place(eip) = index;
+            *self.place(eip) = index as u16;
             if index == m.next_record {
                 m.next_record = index + 1 & self.count - 1;
             }
