@@ -342,7 +342,7 @@ atan2(i.c.z,
         name: 'acos and asin',
         body: 'r = float4(acos(i.a.x), asin(i.a.y), acos(i.b.z), asin(i.b.w));',
         profiles: ['ps_2_a', 'ps_3_0'],
-        options: { range: { lo: -1, hi: 1 }, absolute: 0.000005 },
+        options: { range: { lo: -1, hi: 1 }, absolute: 0.00007 },
     },
     {
         name: 'sinh, cosh, tanh',

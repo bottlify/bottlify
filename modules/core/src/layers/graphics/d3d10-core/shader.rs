@@ -178,6 +178,7 @@ pub struct Instance {
 }
 
 /// What the views, samplers and buffers a shader is drawn with make of its translation.
+#[derive(Clone)]
 pub struct Options<'a> {
     pub multisampled: Vec<u32>,
     pub depth: Vec<u32>,

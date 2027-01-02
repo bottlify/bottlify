@@ -78,7 +78,7 @@ const VERTEX_PATCH_ENTRIES = [
  *     diverge?: (detail: string) => void, idOf: (object: any) => number }} PassServices
  */
 /**
- * @typedef {{ translationOf: (shader: any, variant?: string) => any,
+ * @typedef {{ translatedFor: (stage: any) => any,
  *     backingOf: (resource: any) => any, placeholder: () => any, bindingsFor: BindingsFor,
  *     vertexLayouts: VertexLayouts }} PassReads
  */
@@ -107,7 +107,7 @@ const VERTEX_PATCH_ENTRIES = [
  * @param {{ key: string, label: string }} names  what its pipelines are known by
  */
 export function createVertexPasses(services, { key: prefix, label }){
-    const { computeFor, computed, idOf, translationOf } = services;
+    const { computeFor, computed, idOf, translatedFor } = services;
     /** @type {LinkedOf<VertexPass>} */
     const linked = new LinkedOf();
     /**
@@ -136,11 +136,11 @@ export function createVertexPasses(services, { key: prefix, label }){
      *
      * @param {VertexPass[]} passes @param {VertexPass | null} known  it, its pipeline gone from
      *     the cache unused
-     * @param {any} vertexShader @param {any} inputLayout @param {any} strides @param {Next} next
+     * @param {any} vs  its shader's translation @param {any} inputLayout @param {any} strides
+     * @param {Next} next
      * @returns {VertexPass | string}
      */
-    const link = (passes, known, vertexShader, inputLayout, strides, next)=>{
-        const vs = translationOf(vertexShader);
+    const link = (passes, known, vs, inputLayout, strides, next)=>{
         const attributes = vs.inputs.filter((/** @type {any} */ element)=>
             element.systemValue === SYSTEM_VALUE.UNDEFINED
             && element.register < vs.inputRegisters)
@@ -154,12 +154,12 @@ export function createVertexPasses(services, { key: prefix, label }){
         }
         const { code, entries, unsupported } = services.shaders.linkVertexPatches(vs, next.inputs,
             next.registers, layout.buffers);
-        const key = `${prefix}:${idOf(vertexShader)}|${idOf(next.shader)}|${next.vertices}|`
+        const key = `${prefix}:${idOf(vs)}|${idOf(next.shader)}|${next.vertices}|`
             + `${idOf(inputLayout)}|`
             + `${layout.buffers.map(buffer=>`${buffer.stepMode}:${buffer.arrayStride}`)}`;
         computeFor(key, code, 'vertexPatches', [entries, [...VERTEX_PATCH_ENTRIES,
             ...layout.buffers.map((_, k)=>entry(VERTEX_PATCH_BINDING.streams + k,
-                'read-only-storage'))]], `${label}#${idOf(vertexShader)}`, unsupported);
+                'read-only-storage'))]], `${label}#${idOf(vs)}`, unsupported);
         const pass = known ?? { key, entries, layout, vertices: next.vertices,
             strides: layout.slots.map(slot=>strides[slot]) };
         if (known === null)
@@ -171,14 +171,16 @@ export function createVertexPasses(services, { key: prefix, label }){
     /**
      * The pass a draw needs, its pipeline built or being built; or why there is none.
      *
-     * @param {any} vertexShader @param {any} inputLayout @param {any} strides  by slot
+     * @param {any} stage  the vertex stage: its shader is translated for what is bound to it
+     * @param {any} inputLayout @param {any} strides  by slot
      * @param {Next} next
      * @returns {VertexPass | string}
      */
-    return (vertexShader, inputLayout, strides, next)=>{
-        const passes = linked.of(vertexShader, next.shader, inputLayout ?? NO_LAYOUT);
+    return (stage, inputLayout, strides, next)=>{
+        const vs = translatedFor(stage);
+        const passes = linked.of(vs, next.shader, inputLayout ?? NO_LAYOUT);
         const known = passFor(passes, next.vertices, strides);
         return known !== null && computed(known.key) !== undefined ? known
-            : link(passes, known, vertexShader, inputLayout, strides, next);
+            : link(passes, known, vs, inputLayout, strides, next);
     };
 }

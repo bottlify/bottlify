@@ -14,7 +14,7 @@ use crate::declare;
 use crate::device::{Device, Draw};
 use crate::frame::{counts_usage, Frame, Grid};
 use crate::geometry::Between;
-use crate::making::Divided;
+use crate::making::{options, varied, Divided};
 use crate::objects::Object;
 use crate::passes::{Given::{Read, Words as Told, Written}, Pass, DIVIDE, DIVIDED, HULL, PATCHES};
 use crate::returns::What;
@@ -302,12 +302,13 @@ impl Device {
     }
 
     fn hull_pass(&mut self) -> Vec<u32> {
-        let key = [HULL, self.serial(self.now.hull.program)];
-        if !self.passes.contains_key(&key[..]) {
+        let mut key: Vec<u32> = [HULL, self.serial(self.now.hull.program)].into();
+        varied(&self.objects, &self.now.hull, &mut key);
+        if !self.passes.contains_key(&key) {
             let made = self.link_hull();
-            self.passes.insert(key.into(), made);
+            self.passes.insert(key.clone(), made);
         }
-        key.into()
+        key
     }
     fn link_hull(&mut self) -> Result<Pass, String> {
         let damaged = || String::from("a shader whose program is damaged");
@@ -316,7 +317,8 @@ impl Device {
         };
         let bytes = program.bytes.clone();
         let container = dxbc::read(&bytes).ok_or_else(damaged)?;
-        let (module, patch) = stages::hull(&container).map_err(|_| damaged())?;
+        let (module, patch) = stages::hull(&container, &options(&self.objects, &self.now.hull))
+            .map_err(|_| damaged())?;
         let pass = self.of_shader(module, &[Read, Written, Written, Written, Told], Vec::new())?;
         Ok(Pass { patch, ..pass })
     }

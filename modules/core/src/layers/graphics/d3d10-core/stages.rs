@@ -330,7 +330,9 @@ fn merge<'a>(all: &mut Shader<'a>, one: Shader<'a>) {
 /// points taken handed on, then every fork phase and every join phase once for each instance, and
 /// the points, the constants and the tessellator's record of the patch written out. Each phase is
 /// a function over the stage's registers.
-pub fn hull<'a>(container: &Container<'a>) -> Result<(Module<'a>, Patch), Damaged> {
+pub fn hull<'a>(container: &Container<'a>, with: &Options<'a>)
+    -> Result<(Module<'a>, Patch), Damaged>
+{
     let mut patch = Patch { domain: 1, ..Patch::default() };
     let tokens = &container.tokens;
     let (phases, shared) = phases(tokens, &mut patch);
@@ -360,7 +362,7 @@ pub fn hull<'a>(container: &Container<'a>) -> Result<(Module<'a>, Patch), Damage
         let points = phase.kind == op::HS_CONTROL_POINT_PHASE;
         let own = tokens.get(phase.from..phase.to).unwrap_or(&[]);
         let written = if points { Var::HullPointOutputs } else { Var::HullConstantOutputs };
-        let options = Options { outputs: written, ..Options::default() };
+        let options = Options { outputs: written, ..with.clone() };
         let mut shader = translate(container, &[shared, own].concat(), &options)?;
         if !points {
             patch.constants = patch.constants.max(shader.output_registers);
@@ -422,7 +424,7 @@ pub fn hull<'a>(container: &Container<'a>) -> Result<(Module<'a>, Patch), Damage
     let mut all = match all {
         Some(all) => all,
         None => {
-            let options = Options { outputs: Var::HullConstantOutputs, ..Options::default() };
+            let options = Options { outputs: Var::HullConstantOutputs, ..with.clone() };
             translate(container, shared, &options)?
         }
     };

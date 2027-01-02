@@ -1257,6 +1257,8 @@ export function forkPhaseHullShader(){
     });
 }
 
+const TEXEL_DECLARED = dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT);
+
 /** A quad's tess factors, as a quad hull shader writes them and its domain shader reads them. */
 const QUAD_FACTORS = Object.freeze([
     ...[0, 1, 2, 3].map(index=>({ name: 'SV_TessFactor', index,
@@ -1269,10 +1271,11 @@ const QUAD_FACTORS = Object.freeze([
  * A hull shader that makes a quad patch of one input point: four corners at
  * the point plus `corners` (in the order of the domain's u, v: (0, 0),
  * (0, 1), (1, 0), (1, 1)), every factor `factor`, the given partitioning and
- * output primitive as the declarations number them (one past Direct3D's).
+ * output primitive as the declarations number them (one past Direct3D's). With
+ * `reads` it reads a texel of t0 besides, of which it makes nothing.
  *
  * @param {{ factor?: number, partitioning?: number, output?: number,
- *     corners?: number[][] }} [options]
+ *     corners?: number[][], reads?: boolean }} [options]
  */
 export function quadHullShader(options = {}){
     const corners = (options.corners ?? [[0, 0], [0, 2], [2, 0], [2, 2]])
@@ -1285,6 +1288,7 @@ export function quadHullShader(options = {}){
         patchConstants: [...QUAD_FACTORS],
         instructions: [
             hsDecls(),
+            ...options.reads ? [TEXEL_DECLARED] : [],
             dclInputControlPointCount(1),
             dclOutputControlPointCount(4),
             dclTessDomain(3),
@@ -1300,6 +1304,7 @@ export function quadHullShader(options = {}){
             hsForkPhase(),
             dclHsForkPhaseInstanceCount(6),
             dclTemps(1),
+            ...options.reads ? [ld(r(0), lu(0, 0, 0, 0), t(0))] : [],
             mov(r(0, 'x'), vForkInstanceID('x')),
             mov(indexedBy(o(0, 'x'), r(0, 'x')), l(options.factor ?? 1)),
             ret(),
@@ -1310,9 +1315,12 @@ export function quadHullShader(options = {}){
 /**
  * A domain shader over `quadHullShader`'s patches: the position the domain
  * point makes of the corners (point 0, plus u along point 2, plus v along
- * point 1), and a colour of u, v, the primitive's id and 1.
+ * point 1), and a colour of u, v, the primitive's id and 1. With `reads` the
+ * colour is a texel of t0.
+ *
+ * @param {{ reads?: boolean }} [options]
  */
-export function quadDomainShader(){
+export function quadDomainShader(options = {}){
     return assemble({
         kind: SHADER_KIND.DOMAIN,
         major: 5,
@@ -1323,6 +1331,7 @@ export function quadDomainShader(){
             { name: 'COLOR', register: 1 },
         ],
         instructions: [
+            ...options.reads ? [TEXEL_DECLARED] : [],
             dclTessDomain(3),
             dclInput(vDomain('xy')),
             dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
@@ -1335,6 +1344,7 @@ export function quadDomainShader(){
             mov(o(1, 'xy'), vDomain('xy')),
             utof(o(1, 'z'), vPrim('x')),
             mov(o(1, 'w'), l(1)),
+            ...options.reads ? [ld(o(1), lu(0, 0, 0, 0), t(0))] : [],
             ret(),
         ],
     });

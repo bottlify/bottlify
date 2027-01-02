@@ -181,8 +181,8 @@ export function readBlocks(format, blocks, width, height, out){
                 // Three bits each from the third byte on, across the bytes' ends.
                 const bit = i * 3;
                 const pair = view.getUint16(at + 2 + Math.min(4, bit >> 3), true);
-                const chosen = pair >> bit - 8 * Math.min(4, bit >> 3) & 7;
-                out.set(alphas.slice(chosen, chosen + 1), to + 3);
+                const step = pair >> bit - 8 * Math.min(4, bit >> 3) & 7;
+                out.set(alphas.slice(step, step + 1), to + 3);
             }
             else if (!plain)
             {
