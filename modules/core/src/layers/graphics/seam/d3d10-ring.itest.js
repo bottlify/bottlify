@@ -536,9 +536,14 @@ async function play(seed, steps, guestCode, worker, bits, live){
         0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
-    const sampled = make('CreateShaderResourceView', [make('CreateTexture2D', [{ words: [4, 4, 1,
+    const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
-        0] }, 0, 'out']), 0, 'out']);
+        0] }, 0, 'out']);
+    const sampled = make('CreateShaderResourceView', [texels, 0, 'out']);
+    const staging = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.STAGING, 0,
+        D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
+    const moved = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.DYNAMIC,
+        D3D10_BIND.VERTEX_BUFFER, D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
     // A depth texture of the target's size and a view of it.
     const depthTexture = make('CreateTexture2D', [{ words: [16, 16, 1, 1,
         DXGI_FORMAT.D24_UNORM_S8_UINT, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.DEPTH_STENCIL, 0,
@@ -709,6 +714,12 @@ async function play(seed, steps, guestCode, worker, bits, live){
             named: [dynamic, fixed, constants, updated], samplers,
             samplerWords: [0x15, 1, 1, 1, 0, 1, 8, 0, 0, 0, 0, 0, floatWord(1000)],
             bufferWords: [16, D3D10_USAGE.DEFAULT, D3D10_BIND.CONSTANT_BUFFER, 0, 0] }),
+        copies: ()=>copies(device, pick, { moved, fixed, staging, drawn, texels },
+            (on, type, write)=>{
+                call(on, 'buffer', 'Map', [type, 0, 'out']);
+                write(m);
+                call(on, 'buffer', 'Unmap');
+            }),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },
@@ -912,6 +923,46 @@ WIDTHS.forEach(bits=>[undefined, rustLive].forEach(live=>test(`Direct3D 10 at ${
     assert.deepEqual(m.heap.writtenFreed(), []);
 })));
 
+/**
+ * Copies as programs make them: what was written into a staging buffer moved into one that is drawn
+ * from, a few vertices at a time, and the staging written over after; a dynamic one's, whole or in
+ * part, and it DISCARDed after; texels of a target; and those the device makes nothing of.
+ *
+ * @param {(method: string, args: Given[]) => any} call  of the device or its context
+ * @param {ReturnType<typeof random>} pick
+ * @param {Record<'moved' | 'fixed' | 'staging' | 'drawn' | 'texels', string>} of
+ * @param {(buffer: string, type: number, write: (m: { readU32: (at: number) => number,
+ *     writeBytes: (at: number, bytes: Uint8Array) => void }) => void) => void} mapped
+ *     maps a buffer, has it written, and unmaps it
+ */
+function copies(call, pick, { moved, fixed, staging, drawn, texels }, mapped){
+    /** @param {number} count */
+    const bytes = count=>new Uint8Array(Float32Array.from({ length: count * STRIDE / 4 },
+        ()=>pick.float()).buffer);
+    /** @param {number} from @param {number} to */
+    const box = (from, to)=>({ words: [from * STRIDE, 0, 0, to * STRIDE, 1, 1] });
+    for (let times = 1 + pick.below(4); times > 0; times--)
+    {
+        const count = 1 + pick.below(8);
+        const from = pick.below(VERTICES - count);
+        mapped(staging, D3D10_MAP.WRITE, m=>m.writeBytes(m.readU32(OUT) + from * STRIDE,
+            bytes(count)));
+        call('CopySubresourceRegion', [fixed, 0, pick.below(VERTICES - count) * STRIDE, 0, 0,
+            staging, 0, box(from, from + count)]);
+    }
+    for (let times = 1 + pick.below(3); times > 0; times--)
+    {
+        mapped(moved, D3D10_MAP.WRITE_DISCARD, m=>m.writeBytes(m.readU32(OUT), bytes(VERTICES)));
+        const some = pick.below(VERTICES - 4);
+        pick.below(3) === 0 ? call('CopyResource', [fixed, moved])
+            : call('CopySubresourceRegion', [fixed, 0, some * STRIDE, 0, 0, moved, 0,
+                box(some, some + 4)]);
+    }
+    call('CopySubresourceRegion', [texels, 0, 1, 1, 0, drawn, 0, { words: [4, 4, 0, 7, 7, 1] }]);
+    call('CopyResource', [pick.pick([fixed, texels]), pick.pick([0, fixed])]);
+    call('CopySubresourceRegion', [fixed, 0, 0, 0, 0, staging, 0, box(4, pick.below(4))]);
+}
+
 /** The routines Direct3D 11's immediate context runs in the guest. */
 const CARRIED11 = new Set(Object.values(CONTEXT_RING));
 
@@ -984,9 +1035,14 @@ async function play11(seed, steps, guestCode, worker, bits, live){
         0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
-    const sampled = make('CreateShaderResourceView', [make('CreateTexture2D', [{ words: [4, 4, 1,
+    const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
-        0] }, 0, 'out']), 0, 'out']);
+        0] }, 0, 'out']);
+    const sampled = make('CreateShaderResourceView', [texels, 0, 'out']);
+    const staging = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.STAGING, 0,
+        D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
+    const moved = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.DYNAMIC,
+        D3D10_BIND.VERTEX_BUFFER, D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
     const depthTexture = make('CreateTexture2D', [{ words: [16, 16, 1, 1,
         DXGI_FORMAT.D24_UNORM_S8_UINT, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.DEPTH_STENCIL, 0,
         0] }, 0, 'out']);
@@ -1155,6 +1211,12 @@ async function play11(seed, steps, guestCode, worker, bits, live){
             named: [dynamic, fixed, constants, updated], samplers,
             samplerWords: [0x15, 1, 1, 1, 0, 1, 8, 0, 0, 0, 0, 0, floatWord(1000)],
             bufferWords: [16, D3D10_USAGE.DEFAULT, D3D10_BIND.CONSTANT_BUFFER, 0, 0, 0] }),
+        copies: ()=>copies(context, pick, { moved, fixed, staging, drawn, texels },
+            (on, type, write)=>{
+                context('Map', [on, 0, type, 0, 'out']);
+                write(m);
+                context('Unmap', [on, 0]);
+            }),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },
