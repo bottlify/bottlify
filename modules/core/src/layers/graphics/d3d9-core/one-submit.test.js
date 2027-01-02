@@ -370,7 +370,7 @@ test('draws with more vertices and constants than one arena holds are one submit
     const gpu = createFakeDevice();
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
         { recordedPackets: true });
-    const STRIDE = 16, VERTICES = 960, DRAWS = 330;
+    const STRIDE = 16, VERTICES = 960, DRAWS = 660;
     const play = (/** @type {number[][]} */ ...calls)=>{
         const words = Uint32Array.from(calls.flat());
         probe.input.set(new Uint8Array(words.buffer));
@@ -394,7 +394,7 @@ test('draws with more vertices and constants than one arena holds are one submit
     const count = (/** @type {string} */ op)=>calls.filter(
         (/** @type {any} */ one)=>one.op === op).length;
     assert.deepEqual([count('submit'), count('beginRenderPass')], [1, 1]);
-    assert.equal(arenas(), Math.ceil(DRAWS * VERTICES * STRIDE / (2 << 20)));
+    assert.equal(arenas(), Math.ceil(DRAWS * VERTICES * STRIDE / (4 << 20)));
     /** @type {any} */
     let vertices;
     /** @type {any} */

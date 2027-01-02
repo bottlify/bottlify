@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions } from './io.js';
-import { withPipes } from './pipes.js';
+import { withOwnNodes } from './own-nodes.js';
 import { fakeMemory, fakeVolume } from './harness.test.js';
 
 const O_BINARY = 0x8000;
@@ -18,7 +18,7 @@ const S_IFIFO = 0x1000;
 
 function build({ fmode = 0 } = {}){
     const memory = fakeMemory();
-    const files = withPipes(fakeVolume({}, { directories: ['C:\\'] }));
+    const files = withOwnNodes(fakeVolume({}, { directories: ['C:\\'] }));
     /** @type {number[]} */
     const errno = [];
     const descriptors = createDescriptors({

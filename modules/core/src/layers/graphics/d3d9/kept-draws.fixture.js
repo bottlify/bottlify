@@ -19,7 +19,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { D3DFMT, D3DSWAPEFFECT } from './constants.js';
 
 export const RAM_BASE = 0x40000000;
-const RAM_SIZE = 4 << 20;
+const RAM_SIZE = 8 << 20;
 
 /** @param {number} type @param {number} index */
 export const dst = (type, index)=>(0x80000000 | ((type & 7) << 28) | ((type & 0x18) << 8)

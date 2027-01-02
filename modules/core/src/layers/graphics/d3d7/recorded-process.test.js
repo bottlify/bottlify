@@ -6,52 +6,18 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { testScratch } from '../../cache/testing.fixture.js';
-import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { machineHere } from '../remote/drawn-here.fixture.js';
-import { createDirectDraw } from '../ddraw/table.fixture.js';
-import { DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT,
-    DDSD_WIDTH } from '../ddraw/constants.js';
 import { D3DTS } from '../d3d8/constants.js';
-import { D3D_OK, DEVICE_IDS } from './constants.js';
-import { createLegacyDirect3D, createTextureHandles } from './legacy.js';
+import { D3D_OK } from './constants.js';
 import { D3DVOP, processVertices } from './process.js';
-
-const BASE = 0x40000000;
-const SIDE = 8;
-
-/** A device of a version of Direct3D, recording for the core, its target `SIDE` a side.
- * @param {1 | 2 | 3 | 7} version */
-function device(version){
-    const gpu = createFakeDevice();
-    const here = machineHere({ gpu, base: BASE });
-    let next = BASE;
-    const draw = createDirectDraw({ version: version === 7 ? 7 : 4, screenWidth: SIDE,
-        screenHeight: SIDE, allocate: (/** @type {number} */ bytes)=>{
-            const at = next;
-            next += bytes + 0x100;
-            return at;
-        } });
-    draw.setCooperativeLevel(0x10044, DDSCL_NORMAL);
-    const { surface } = draw.createSurface({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
-        caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: SIDE, height: SIDE });
-    const seven = here.createDirect3D7(draw, { backend: createBackend({ scratches: testScratch,
-        device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }) });
-    const made = version === 7 ? seven.createDevice(DEVICE_IDS.HAL, surface)
-        : createLegacyDirect3D(seven, createTextureHandles()).createDevice(DEVICE_IDS.HAL,
-            surface, version);
-    assert.equal(made.hr, D3D_OK);
-    return { here, device: made.device };
-}
+import { BASE, SIDE, recordedDevice } from './recorded.fixture.js';
 
 // A program of DirectX 5 or 6 has its vertices processed by a device that records for the graphics
 // worker: what of its state they are processed by is asked of the recording.
 for (const version of /** @type {const} */ ([1, 2, 3, 7]))
 {
     test(`version ${version}: vertices are processed by the state of a device that records`, ()=>{
-        const { here, device: d3d } = device(version);
+        const { here, device: d3d } = recordedDevice(version);
         const scale = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
         if (version === 7)
         {
