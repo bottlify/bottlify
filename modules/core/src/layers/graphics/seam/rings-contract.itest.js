@@ -22,7 +22,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3D9, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun }
+import { D3D9, HWND, OUT, HARDWARE_VERTEXPROCESSING, machine, random, workerRun }
     from './guest-machine.itest.js';
 import { gpuReads, idle } from './frames-contract.itest.js';
 
@@ -302,7 +302,7 @@ export async function play(guestCode, steps, worker = true, traps = []){
         return answer;
     };
     run({ on: '#0', kind: 'root', method: 'CreateDevice', args: [0, 1, HWND,
-        SOFTWARE_VERTEXPROCESSING, { words: D3D9.presentParameters }, 'out'] });
+        HARDWARE_VERTEXPROCESSING, { words: D3D9.presentParameters }, 'out'] });
     run(device('CreateVertexBuffer', [VERTEX_BYTES, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, FVF,
         D3DPOOL_DEFAULT, 'out', 0]));
     run(device('CreateIndexBuffer', [INDEX_BYTES, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,

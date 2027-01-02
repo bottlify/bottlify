@@ -41,7 +41,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-    D3D9, HWND, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun,
+    D3D9, HWND, HARDWARE_VERTEXPROCESSING, machine, random, workerRun,
 } from './guest-machine.itest.js';
 
 /** @typedef {import('./guest-machine.itest.js').Version} Version */
@@ -157,7 +157,7 @@ const callsOf = version=>{
         nine,
         make: [
             /** @type {Call} */ ({ on: '#0', kind: 'root', method: 'CreateDevice',
-                args: [0, 1, HWND, SOFTWARE_VERTEXPROCESSING,
+                args: [0, 1, HWND, HARDWARE_VERTEXPROCESSING,
                     { words: version.presentParameters }, 'out'] }),
             ...FORMATS.map(({ fvf, stride })=>device('CreateVertexBuffer', [VERTICES * stride,
                 D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, fvf, D3DPOOL_DEFAULT, 'out', ...tail])),
