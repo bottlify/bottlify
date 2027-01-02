@@ -304,12 +304,14 @@
   "src/layers/graphics/d3dcompiler/dxbc-write.js": {
    "block into block (.set)": 3
   },
-  "src/layers/graphics/ddraw/blit.js": {
-   "block into block (.set)": 4,
-   "host -> guest (writeMemory)": 9
+  "src/layers/graphics/ddraw/surface.js": {
+   "block copied (.slice)": 1,
+   "block into a JS array (Array.from)": 1,
+   "block into block (.set)": 1,
+   "host -> guest (writeMemory)": 1
   },
-  "src/layers/graphics/ddraw/objects.js": {
-   "block copied (.slice)": 1
+  "src/layers/graphics/ddraw/table.js": {
+   "block into a JS array (Array.from)": 1
   },
   "src/layers/graphics/gdi/drawing.js": {
    "block into a JS array ([...])": 2,

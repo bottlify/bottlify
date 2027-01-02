@@ -16,7 +16,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DFMT as F, D3DERR_INVALIDCALL as INVALID } from '../d3d9/constants.js';
 import { readSurfaceDesc, SURFACE_DESC2 } from '../ddraw/structs.js';
 import * as dd from '../ddraw/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/objects.reference.fixture.js';
 import { IID_IDirectDrawSurface7 as IID7 } from '../seam/iids.js';
 import { createDirectDrawState } from './direct-draw.js';
 import { world } from './memory.fixture.js';
@@ -31,7 +31,7 @@ import { world } from './memory.fixture.js';
 /** @typedef {ReturnType<typeof import('../d3d9/resources.js').createVolumeTexture>} Volume */
 /** @typedef {import('../d3d8/device-buffer.js').DeviceBuffer} BufferObject */
 /** @typedef {import('../d3d9/resources.js').Surface} Surface */
-/** @typedef {import('../ddraw/objects.js').Surface} DrawSurface */
+/** @typedef {import('../ddraw/objects.reference.fixture.js').Surface} DrawSurface */
 /** @typedef {NonNullable<Parameters<Volume['GetVolumeLevel']>[1]['volume']>} Slice */
 
 const HIGH = 2 ** 32;

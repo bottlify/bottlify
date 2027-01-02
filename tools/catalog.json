@@ -4359,12 +4359,12 @@
    "tests": []
   },
   {
-   "path": "tools/fixtures/d3d9-two-threads-program.mjs",
+   "path": "tools/fixtures/direct3d-two-threads-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
    "browser": false,
-   "question": "A Direct3D 9 program whose two threads, each held to an executor of its own, lock buffers and set states of one device at once, for what the race for the device's lock costs and whether it loses anything",
-   "command": "twoThreadsProgram({ rounds }) (imported by modules/core/src/device-lock.itest.js)",
+   "question": "A Direct3D 9 or 10 program whose two threads, each held to an executor of its own, lock buffers and set states of one device at once, for what the race for the device's lock costs and whether it loses anything",
+   "command": "twoThreadsProgram({ rounds, version }) (imported by modules/core/src/device-lock.itest.js)",
    "tests": []
   },
   {

@@ -169,21 +169,16 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             slices: volume ? 1 : desc.ArraySize };
     };
 
-    /** A span of guest memory, and the watch over the program's writes there.
-     * @param {number} length */
-    const storageOf = length=>{
-        const base = /** @type {GuestStorage} */ (guest).allocate(length);
-        if (!base)
-        {
-            return null;
-        }
+    /** A storage at a place, and the watch over the program's writes there.
+     * @param {number} base @param {number} length */
+    const watchedAt = (base, length)=>{
         const watch = guest?.watchWrites?.(base, length) ?? null;
         // cold: as a resource is given its place.
         return { base, tracked: watch ? { watch, dirty: unsentOf(watch, base, length) } : null };
     };
     /**
      * The guest memory a dynamic or a staging resource keeps its bytes in; null for any other, or
-     * where there is none to have. A dynamic buffer may be given more (`addStorage`), which the
+     * where there is none to have. A dynamic buffer may be given more (`addStorages`), which the
      * guest's map moves it between: `base` and `tracked` are of the one it is on.
      *
      * @param {any} desc @param {number} length
@@ -194,14 +189,16 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         {
             return null;
         }
-        const storage = storageOf(length);
-        if (!storage)
+        const base = guest.allocate(length);
+        if (!base)
         {
             return null;
         }
+        const storage = watchedAt(base, length);
         ((writtenAlone(desc) && guest.unseen) || guest.memory).fill(storage.base, 0, length);
         // cold: as a resource is made.
-        return { base: storage.base, tracked: storage.tracked, length, storages: [storage] };
+        return { base, tracked: storage.tracked, length, storages: new Map([[base, storage]]),
+            blocks: [base] };
     };
     /** These are no writes of the program's. @param {any} backing */
     const seen = ({ guest: { tracked, length } })=>tracked && writtenSpans(tracked, 0, length);
@@ -579,7 +576,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             const backing = backings.get(resource);
             if (backing?.guest)
             {
-                for (const { base } of backing.guest.storages)
+                for (const base of backing.guest.blocks)
                 {
                     guest?.free?.(base);
                 }
@@ -697,28 +694,32 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
                     backing.guest.base + from, WRITTEN_SPANS[index + 1] - from);
             }
         },
-        /** Another storage for a mapped buffer, which the guest's map may move it onto for a
-         * DISCARD (`seam/d3d10-inguest.js`): its address, 0 for none. @param {any} resource */
-        addStorage(resource){
+        /** More storages for a mapped buffer, in one block, which the guest's map may move it onto
+         * for a DISCARD (`seam/d3d10-inguest.js`): the first's address, 0 for none.
+         * @param {any} resource @param {number} count @param {number} stride */
+        addStorages(resource, count, stride){
             const { guest: place } = backingOf(resource);
             // With no watch all of a storage would be sent that holds only what was written since.
-            const storage = place?.tracked ? storageOf(place.length) : null;
-            storage && place.storages.push(storage);
-            return storage ? storage.base : 0;
+            const first = place?.tracked
+                ? /** @type {GuestStorage} */ (guest).allocate(count * stride) : 0;
+            first && place.blocks.push(first);
+            for (let at = 0; at < (first ? count : 0); at++)
+            {
+                const base = first + at * stride;
+                place.storages.set(base, watchedAt(base, place.length));
+            }
+            return first;
         },
         /** An unmap the guest made of a buffer on one of its storages, which it is on from here on.
          * @param {any} resource @param {number} base */
         unmapStorage(resource, base){
             const { guest: place } = backingOf(resource);
-            for (let at = 0; at < (place ? place.storages.length : 0); at++)
+            const storage = place?.storages.get(base);
+            if (storage)
             {
-                if (place.storages[at].base === base)
-                {
-                    place.base = base;
-                    place.tracked = place.storages[at].tracked;
-                    this.unmap(resource, 0);
-                    return;
-                }
+                place.base = base;
+                place.tracked = storage.tracked;
+                this.unmap(resource, 0);
             }
         },
 

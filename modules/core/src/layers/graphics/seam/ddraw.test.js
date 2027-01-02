@@ -39,7 +39,7 @@ import { DDBLTFX, DDCAPS, DDCOLORKEY, RECT, createFields } from './structs.js';
 import {
     DDDEVICEIDENTIFIER2, DDSURFACEDESC, DDSURFACEDESC2, MAX_DDDEVICEID_STRING, writeSurfaceDesc,
 } from '../ddraw/structs.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { DEVICE_IDS } from '../d3d7/constants.js';
 import {
     DDBLT_COLORFILL, DDCAPS2_PRIMARYGAMMA, DDCAPS_BLT, DDERR_DCALREADYCREATED, DDERR_INVALIDPARAMS,
@@ -1534,7 +1534,6 @@ function enumerating(){
     const calls = [];
     let cancelAfter = Infinity;
     const seam = createDirectDrawSeam({
-        scratches: testScratch,
         publisher,
         memory: box.services,
         screen: ()=>SCREEN,
@@ -1712,8 +1711,7 @@ test('EnumSurfaces names all of them, or those that match the caps described', a
 test('without a way into the guest an enumeration names nothing and succeeds', ()=>{
     const box = machine();
     const publisher = createPublisher({ publishInterface: box.publishInterface });
-    const seam = createDirectDrawSeam({ scratches: testScratch,
-        publisher, memory: box.services, screen: ()=>SCREEN });
+    const seam = createDirectDrawSeam({ publisher, memory: box.services, screen: ()=>SCREEN });
     const root = createDirectDraw({ version: 7 });
     const method = /** @type {any} */ (seam.interfaces.ddraw[3].methods.find(
         (/** @type {any} */ m)=>m.name === 'EnumDisplayModes'));

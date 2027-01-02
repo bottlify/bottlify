@@ -1274,9 +1274,12 @@
   "whole: arrow handed over": 1,
   "whole: object answered": 1
  },
- "modules/core/src/layers/graphics/ddraw/caps.js": {
-  "fail: object answered": 1,
-  "validateSurfaceCaps: object answered": 1
+ "modules/core/src/layers/graphics/internal/held-by.js": {
+  "line: arrow handed over": 2,
+  "line: spread": 1
+ },
+ "modules/core/src/layers/graphics/internal/room.js": {
+  "free: key taken off": 1
  },
  "modules/core/src/layers/graphics/ddraw/structs.js": {
   "(anonymous): list answered": 1,
@@ -1286,12 +1289,16 @@
   "readPixelFormat: object answered": 1,
   "readSurfaceDesc: object answered": 1
  },
- "modules/core/src/layers/graphics/internal/held-by.js": {
-  "line: arrow handed over": 2,
-  "line: spread": 1
- },
- "modules/core/src/layers/graphics/internal/room.js": {
-  "free: key taken off": 1
+ "modules/core/src/layers/graphics/ddraw/table.js": {
+  "#put: arrow handed over": 2,
+  "(anonymous): object answered": 1,
+  "clipList: arrow handed over": 1,
+  "entries: view made": 1,
+  "getEntries: object answered": 2,
+  "getEntries: view made": 1,
+  "pixels: view made": 1,
+  "setEntries: set or map walked": 1,
+  "settle: key taken off": 1
  },
  "modules/core/src/layers/graphics/internal/buffer-words.js": {
   "halvesOf: shared length": 1,
@@ -1344,70 +1351,41 @@
   "setGammaRamp: key taken off": 1,
   "tellRamp: spread": 1
  },
+ "modules/core/src/layers/graphics/ddraw/surface.js": {
+  "#key: object answered": 1,
+  "#palettePixels: view made": 1,
+  "getAttachedSurface: object answered": 1,
+  "getClipper: object answered": 1,
+  "getColorKey: object answered": 1,
+  "getDC: object answered": 3,
+  "getPalette: object answered": 1,
+  "getPriority: object answered": 1,
+  "lock: object answered": 1,
+  "setGammaRamp: arrow handed over": 1,
+  "setGammaRamp: view made": 3
+ },
  "modules/core/src/layers/graphics/ddraw/objects.js": {
-  "#end: arrow handed over": 1,
-  "#end: key taken off": 1,
-  "#end: set or map walked": 1,
-  "#end: spread": 1,
-  "#lockRefused: object answered": 1,
-  "#tellWritten: set or map walked": 1,
   "(anonymous): key taken off": 3,
-  "(anonymous): object answered": 1,
-  "(anonymous): set or map walked": 1,
-  "(anonymous): spread": 1,
-  "DrawSurface: arrow handed over": 1,
-  "allSurfaces: list answered": 1,
-  "allSurfaces: spread": 1,
+  "allSurfaces: set or map walked": 1,
   "allocateStorage: arrow handed over": 1,
-  "colorFilled: arrow handed over": 1,
-  "colorFilled: spread": 1,
+  "colorFilled: set or map walked": 1,
+  "current: arrow handed over": 1,
+  "current: set or map walked": 1,
   "depthFilled: set or map walked": 1,
   "depthFormatForDepth: object answered": 1,
-  "depthFormatOfBitDepth: object answered": 1,
-  "destroyIfUnreferenced: set or map walked": 1,
-  "displayMode: object answered": 1,
-  "displayMode: spread": 1,
-  "enumAttachedSurfaces: spread": 1,
-  "getAttachedSurface: object answered": 3,
-  "getClipper: object answered": 2,
-  "getColorKey: object answered": 2,
-  "getColorKey: spread": 1,
-  "getDC: object answered": 5,
-  "getDC: spread": 1,
-  "getEntries: object answered": 2,
-  "getPalette: object answered": 2,
-  "getPriority: object answered": 1,
-  "identityRamp: arrow handed over": 1,
-  "lastColorKey: object answered": 1,
-  "lastColorKey: spread": 1,
+  "ended: set or map walked": 1,
   "legacyD3dGenerationHeld: arrow handed over": 1,
-  "lock: object answered": 1,
-  "loseVideoMemory: set or map walked": 1,
-  "makeClipper: arrow handed over": 1,
-  "makeClipper: object answered": 1,
-  "makePalette: arrow handed over": 2,
-  "ownMode: object answered": 1,
-  "ownMode: spread": 1,
-  "paletteSize: arrow handed over": 1,
+  "mode: object answered": 1,
+  "mode: spread": 1,
   "pixelFormatForDepth: object answered": 3,
-  "pixelsCurrent: arrow handed over": 1,
-  "pixelsCurrent: set or map walked": 1,
+  "pixelFormatForDepth: spread": 3,
+  "placed: arrow handed over": 2,
   "planCooperativeLevel: object answered": 2,
-  "primaryPalette: set or map walked": 1,
-  "primarySurface: set or map walked": 1,
   "queryInterface: object answered": 3,
-  "restoreAllSurfaces: set or map walked": 1,
-  "restyleChain: entries walked": 1,
-  "setClipList: arrow handed over": 1,
   "setCooperativeLevel: empty default": 1,
-  "setEntries: arrow handed over": 2,
-  "setEntries: set or map walked": 1,
-  "setGammaRamp: arrow handed over": 1,
-  "setGammaRamp: view made": 3,
-  "surfaceWithDc: set or map walked": 1,
+  "surfaceWithDc: arrow handed over": 1,
   "testCooperativeLevel: empty default": 1,
-  "unlock: taken apart": 1,
-  "videoBytes: set or map walked": 1
+  "written: set or map walked": 1
  },
  "modules/core/src/layers/graphics/d3d9/constants.js": {
   "pitchedRows: view made": 1,
@@ -2600,17 +2578,6 @@
   "writeElements: arrow handed over": 1,
   "writeLevelDesc: spread": 1
  },
- "modules/core/src/layers/graphics/ddraw/blit.js": {
-  "(anonymous): object answered": 1,
-  "blitRooms: object answered": 1,
-  "bltIntoBlocks: spread": 2,
-  "convertSnapshot: arrow handed over": 2,
-  "cutSource: object answered": 1,
-  "fieldOf: object answered": 2,
-  "snapshotCompressed: spread": 2,
-  "snapshotCompressed: view made": 1,
-  "windowMemory: view made": 1
- },
  "modules/core/src/layers/graphics/seam/texture-formats.js": {
   "textureFormatOffered: arrow handed over": 1
  },
@@ -2650,7 +2617,6 @@
   "enumerateDevices: arrow handed over": 1,
   "enumerateSurfaces: arrow handed over": 1,
   "factoryFor: object answered": 1,
-  "formatView: object answered": 1,
   "heldElsewhere: arrow handed over": 1,
   "heldElsewhere: key taken off": 1,
   "heldElsewhere: set or map walked": 1,
