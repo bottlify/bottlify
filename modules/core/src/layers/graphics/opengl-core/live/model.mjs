@@ -50,7 +50,7 @@ export function createModel({ run, guest, keep }, s, wasm){
                 }
                 // Whether a long list of a run is the program's still, as the record's copy of it
                 // has it (`RunMarks`).
-                case 101: return keep?.still(indexKind(w[i+1]), w[i+2], length) ?? 0;
+                case 102: return keep?.still(indexKind(w[i+1]), w[i+2], length) ?? 0;
                 // Texels of the program's memory, lent for the image of them: a fill (3) has none.
                 case 41:
                     w[i+8] !== 3 && !w[i+13] && w[i+7]

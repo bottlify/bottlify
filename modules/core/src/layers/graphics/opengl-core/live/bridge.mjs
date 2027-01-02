@@ -361,7 +361,7 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     returned = answer;
                 }
-                return op === 13 || op === 17 || op === 35 || op === 99 || op === 101
+                return op === 13 || op === 17 || op === 35 || op === 99 || op === 102
                     ? answer : 0;
             },
         };

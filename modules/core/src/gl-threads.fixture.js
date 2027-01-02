@@ -60,7 +60,7 @@ export const ARRAYS = [0x50000, 0x52000];
  * the ring is played, or not.
  */
 export const KEPT_INDICES = [0x54000, 0x56000];
-/** As many as make a record long enough for a draw to name them by address (`markRing`). */
+/** As many as make a record long enough for a draw to name them by address (`play_ring`). */
 export const KEPT_COUNT = 1026;
 /** And each thread's list of 32-bit ones, past the 16-bit, as long at half as many. */
 const KEPT_WIDE = 0x1000;

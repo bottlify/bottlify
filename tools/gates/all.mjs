@@ -63,6 +63,7 @@ export const GATES = [
     { name: 'depths', limitS: 300 }, // 6
     { name: 'assembly', limitS: 300 }, // 20
     { name: 'formats', limitS: 300 }, // 12
+    { name: 'values', limitS: 120 }, // 6
     { name: 'texels', limitS: 900 }, // 84 to 86
     { name: 'words', limitS: 900 }, // 4
     { name: 'high', limitS: 900 }, // 194 to 199

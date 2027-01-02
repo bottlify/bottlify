@@ -790,7 +790,8 @@ function bindings(r){
 
 /** @param {Capture} rig @param {Side} a */
 function inventory(rig, a){
-    const previous = new Set([140, 143, 150, 153, 154, 155, 156, 157, 158, 159, 160, 161,
+    // 147 was the walk of a run's marks, which the live core has now (`play_ring`).
+    const previous = new Set([140, 143, 147, 150, 153, 154, 155, 156, 157, 158, 159, 160, 161,
         162, 163, 164, 165, 166, 167, 292, 293, 294, 295, 296, 297, 299, 317,
         527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538]);
     /** @type {Record<number, string>} */
@@ -812,7 +813,7 @@ function inventory(rig, a){
         assert.equal(typeof a.js[method], 'function', method);
         assert.equal(typeof rig.owner.engine[aliases[id] ?? method], 'function', method);
     }
-    assert.equal(count, 82);
+    assert.equal(count, 81);
 }
 
 /** @param {Rig} r */

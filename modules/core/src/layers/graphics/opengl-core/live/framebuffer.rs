@@ -18,7 +18,8 @@ pub const W: usize = PTR + 5;
 pub const H: usize = PTR + 6;
 const WINDOW: usize = PTR + 7;
 const WINDOW_READ: usize = WINDOW + 4;
-const BITS: usize = WINDOW_READ + 1;
+/// What is drawn into: 1 colours, 2 a depth, 4 a stencil.
+pub const BITS: usize = WINDOW_READ + 1;
 const DOUBLE: usize = BITS + 1;
 const DEPTH_BITS: usize = DOUBLE + 1;
 const READ_W: usize = DEPTH_BITS + 1;

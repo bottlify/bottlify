@@ -97,7 +97,7 @@ export async function openGl(device, size, whole = false){
     const gl = createOpengl(given);
     /** @param {string} name @param {any[]} args  numbers, `{ f }` a float, `{ d }` a double,
      *     `{ bytes }` its bytes, `{ pointers }` where each of several lies,
-     *     `{ answer }` room for so many */
+     *     `{ answer }` room for so many, `at` after the first */
     const call = (name, args)=>{
         // What one call points at lies together.
         let next = BYTES;
@@ -122,8 +122,9 @@ export async function openGl(device, size, whole = false){
             }
             if (arg?.answer)
             {
-                answered = arg.answer;
-                return at + ANSWER;
+                const on = arg.at ?? 0;
+                answered = Math.max(answered, on + arg.answer);
+                return at + ANSWER + on;
             }
             return arg?.f === undefined ? arg : floatWord(arg.f);
         }));
@@ -135,7 +136,7 @@ export async function openGl(device, size, whole = false){
     /** @param {any[][]} calls @returns {Promise<{ pixels: number[], error: string,
      *     said: string[], answer: number[] }>}  rows from the bottom, RGBA; `answer`, the bytes
      *     the last call that gives some gave */
-    return async calls=>{
+    const play = async(/** @type {any[][]} */ calls)=>{
         said.length = 0;
         answered = 0;
         /** The first call refused, and by what. */
@@ -164,4 +165,9 @@ export async function openGl(device, size, whole = false){
         return { pixels, error, said: [...said],
             answer: [...bytes.subarray(ANSWER, ANSWER + answered)] };
     };
+    return Object.assign(play, {
+        /** One call, and what it answers. @param {string} name @param {...any} args */
+        call: (name, ...args)=>call(name, args),
+        /** The bytes the last call that gives some gave. */
+        answer: ()=>bytes.slice(ANSWER, ANSWER + answered) });
 }
