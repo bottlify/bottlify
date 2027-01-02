@@ -37,6 +37,15 @@ export function declaration(elements){
 }
 
 /**
+ * What is said of a shader the compiler refused: every draw with it is lost.
+ *
+ * @param {{ id: number, pixel: boolean, code: number, word: number, opcode: number }} failure
+ */
+export const refusedShader = ({ id, pixel, code, word, opcode })=>
+    `${pixel ? 'pixel' : 'vertex'} shader ${id} was not drawn (compiler error ${code} at word ${
+        word}, opcode ${opcode})`;
+
+/**
  * Wrap successful creation and lifetime calls on the COM side of the worker.
  *
  * @param {any} obj @param {string} name @param {any} done
