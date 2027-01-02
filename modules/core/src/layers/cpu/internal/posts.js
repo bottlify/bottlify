@@ -5,9 +5,10 @@
  */
 
 /**
- * Calls into the host whose answer is known before they are made: ReleaseSemaphore and SetEvent of
- * an object somebody waits for. An executor leaves the call in a ring, rings the process and goes
- * on with its thread: asked and waited for, they took 6.5 s of three minutes of System Shock.
+ * Calls into the host whose answer is known before they are made: ReleaseSemaphore, SetEvent and
+ * ReleaseMutex of an object somebody waits for. An executor leaves the call in a ring, rings the
+ * process and goes on with its thread: asked and waited for, they took 6.5 s of three minutes of
+ * System Shock. What is posted, and when, is the Rust's (`kernel/internal/sched-rust/calls.rs`).
  */
 /*
  * The process's thread takes what is there before it answers any other call and before it chooses
@@ -19,169 +20,116 @@
 
 import { openWords } from '@bottlify/cellar';
 
-/** What is posted. */
-export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2 });
+/** What is posted, and what a row of the table of calls does (`posts.rs`). */
+export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2, MUTEX: 3 });
+/** Of each, its name as an export is declared and how many arguments it has. */
+const WHAT = Object.freeze({ semaphore: [Posted.SEMAPHORE, 3], event: [Posted.EVENT, 1],
+    mutex: [Posted.MUTEX, 1] });
 
 const ENTRIES = 256;
-/** Left free, as several executors may find room at once. */
-const SPARE = 32;
-const TRAPS = 8;
-/** The next place to take and to read, its lowest bit of the first the ring being shut; what
- * is posted of semaphores' counts; how many traps are told of; where the handles' words lie. */
-const [TAIL, HEAD, OUT, COUNT, HANDLES, TRAP] = [0, 1, 2, 3, 4, 5];
-const ENTRY = TRAP + TRAPS * 2;
+/** The next place to take and to read, its lowest bit of the first the ring being shut; where
+ * what the calls are told lies; the table of calls. Between them, what is posted of semaphores'
+ * counts is the Rust's. */
+const [TAIL, HEAD, TABLES, CALLS] = [0, 1, 3, 4];
+/** A row of it: its trap and one, 0 for none; what it does, how many arguments it has and how
+ * often an executor answered it. */
+const [KEY, KIND_OF, ARGUMENTS, DONE, ROW] = [0, 1, 2, 3, 4];
+const ROWS = 8;
+const ENTRY = CALLS + ROWS * ROW;
 /** An entry: its turn plus one once it is written, and the call. */
-const [TURN, KIND, HANDLE, AMOUNT, WIDTH] = [0, 1, 2, 3, 4];
+const [TURN, KIND, WIDTH] = [0, 1, 4];
 const SHUT = 1;
-/** A turn as it is kept, 31 bits of a word that has one more. @param {number} turn */
-const turnOf = turn=>turn << 1 >> 1;
 /** What an entry's turn says once it is written, never the zero of a new one.
  * @param {number} turn */
 const writtenAt = turn=>(turn & 0x3fffffff) + 1;
-const NONE = -0x80000000;
 /** How many of what a taker answers, past its sign. */
 const COUNTED = 0x7fffffff;
 /** How long a place claimed is waited for before its executor is taken for gone, ms. */
 const GONE_MS = 1000;
 export const POST_WORDS = ENTRY + ENTRIES * WIDTH;
-
-/** Handles with a word of their own, and what a handle's word and an object's say: as
- * `win32/kernel32/sync-guest.js` and `kernel/internal/sync-words.js` have them. */
-const HANDLE_WORDS = 0x4000;
 /** Where the word is, past the handles', that says something is posted. */
-export const FLAG = HANDLE_WORDS * 4;
-const [EVENT_TAG, SEMAPHORE_TAG] = [1, 3];
-const [EVENT_HOST, SEMAPHORE_HOST] = [0x80, 1];
+export const FLAG = 0x4000 * 4;
 
 /**
  * @param {import('../../../system/placed-words.js').PlacedWords} placed
- * @param {() => void} [beforeClaim]  for a test: called between a look at the ring and its claim
  */
-export function openPosts(placed, beforeClaim){
+export function openPosts(placed){
     const { view } = openWords(placed);
     /** Does what there is, by the ring's first word: how many, below zero where it stopped at a
      * place claimed and not written. @type {((ring: number) => number) | null} */
     let taker = null;
+    /** What an executor answers the calls of the table by. @type {WebAssembly.Module | null} */
+    let rust = null;
     let done = 0;
-    /** Writes a word of the guest's memory, here. @type {(at: number, value: number) => void} */
+    /** Where the guest finds `FLAG`, and how it is written here. */
+    let flagAt = 0;
+    /** @type {(at: number, value: number) => void} */
     let store = ()=>{};
-    const unflag = ()=>store((view[HANDLES] >>> 0) + FLAG, 0);
-
-    /** A place in the ring, `NONE` while it is shut or has little room. */
-    const claim = ()=>{
-        for (;;)
-        {
-            const tail = Atomics.load(view, TAIL);
-            if ((tail & SHUT) !== 0
-                || turnOf((tail >> 1) - Atomics.load(view, HEAD)) >= ENTRIES - SPARE)
-            {
-                return NONE;
-            }
-            beforeClaim?.();
-            if (Atomics.compareExchange(view, TAIL, tail, tail + 2 | 0) === tail)
-            {
-                return tail >> 1;
-            }
-        }
-    };
-    /** @param {number} turn @param {number} kind @param {number} handle @param {number} amount */
-    const publish = (turn, kind, handle, amount)=>{
-        const at = ENTRY + (turn & ENTRIES - 1) * WIDTH;
-        view[at + KIND] = kind;
-        view[at + HANDLE] = handle;
-        view[at + AMOUNT] = amount;
-        Atomics.store(view, at + TURN, writtenAt(turn));
-    };
-    /**
-     * Whether the host's answer is the one known: the host keeps the object, as it does while
-     * somebody is queued for it, and a semaphore has the room.
-     *
-     * @param {number} kind @param {number} handle @param {number} amount
-     * @param {(at: number) => number} word  a word of the guest's memory
-     */
-    const known = (kind, handle, amount, word)=>{
-        const said = word((view[HANDLES] >>> 0) + (handle >>> 2) * 4) >>> 0;
-        if (kind === Posted.EVENT)
-        {
-            return said >= 4 && (said & 3) === EVENT_TAG
-                && (word(said - EVENT_TAG) & EVENT_HOST) !== 0;
-        }
-        if (said < 4 || (said & 3) !== SEMAPHORE_TAG)
-        {
-            return false;
-        }
-        const at = said - SEMAPHORE_TAG;
-        // Added first and the count read after: the process adds to the count before it takes
-        // from this, so what is posted is never missed by both.
-        const posted = Atomics.add(view, OUT, amount) + amount;
-        const state = word(at) >>> 0;
-        if ((state & SEMAPHORE_HOST) !== 0 && (state >>> 1) + posted <= word(at + 4) >>> 0)
-        {
-            return true;
-        }
-        Atomics.sub(view, OUT, amount);
-        return false;
-    };
+    const unflag = ()=>store(flagAt, 0);
 
     // cold: once an executor.
     return {
         placed,
-        /** Who does what is posted: nothing is before there is. @param {(ring: number) => number} work */
-        takenBy(work){
+        /** Who does what is posted: nothing is before there is.
+         * @param {(ring: number) => number} work
+         * @param {number} tables  what the calls are told, by word (`pinWords`) */
+        takenBy(work, tables){
             taker = work;
+            view[TABLES] = tables;
         },
-        /** What the trap numbered `id` posts; the process's alone.
-         * @param {number} id @param {'semaphore' | 'event'} posted
-         * @param {number} handles  where the handles' words lie
+        /** @param {WebAssembly.Module} module  `calls.rs`, of the memory's width */
+        answeredBy(module){
+            rust = module;
+        },
+        rust: ()=>rust,
+        /** What the trap numbered `id` does; the process's alone.
+         * @param {number} id @param {keyof typeof WHAT} posted
+         * @param {number} handles  where the guest's handles' words lie
          * @param {(at: number, value: number) => void} write  a word of the guest's memory */
         serves(id, posted, handles, write){
             store = write;
-            const kind = posted === 'event' ? Posted.EVENT : Posted.SEMAPHORE;
-            const count = view[COUNT];
-            if (taker === null || count >= TRAPS)
+            flagAt = (handles >>> 0) + FLAG;
+            if (taker === null)
             {
                 return;
             }
-            view[HANDLES] = handles | 0;
-            view[TRAP + count * 2] = id;
-            view[TRAP + count * 2 + 1] = kind;
-            Atomics.store(view, COUNT, count + 1);
-        },
-        /** What the trap `id` posts, `NOTHING` for nearly all. @param {number} id */
-        kindOf(id){
-            const count = Atomics.load(view, COUNT);
-            for (let at = 0; at < count; at++)
+            for (let at = CALLS; at < ENTRY; at += ROW)
             {
-                if (view[TRAP + at * 2] === id)
+                if (view[at + KEY] === 0)
                 {
-                    return view[TRAP + at * 2 + 1];
+                    [view[at + KIND_OF], view[at + ARGUMENTS]] = WHAT[posted];
+                    Atomics.store(view, at + KEY, id + 1);
+                    return;
                 }
             }
-            return Posted.NOTHING;
         },
-        /**
-         * Posts a call, from another executor. False where the host is to be asked.
-         *
-         * @param {number} kind @param {number} handle @param {number} amount  a semaphore's
-         * @param {(at: number) => number} word  a word of the guest's memory
-         * @param {(at: number, value: number) => void} write  the same written
-         */
-        post(kind, handle, amount, word, write){
-            if (handle >>> 2 >= HANDLE_WORDS || kind === Posted.SEMAPHORE
-                && !(amount > 0 && amount < 0x10000))
+        /** How many arguments the trap `id` has where an executor may answer it by itself, below
+         * zero for nearly all. @param {number} id */
+        argumentsOf(id){
+            for (let at = CALLS; at < ENTRY; at += ROW)
             {
-                return false;
+                const key = Atomics.load(view, at + KEY);
+                if (key === id + 1 || key === 0)
+                {
+                    return key === 0 ? -1 : view[at + ARGUMENTS];
+                }
             }
-            const turn = claim();
-            if (turn === NONE)
+            return -1;
+        },
+        /** How many of each were answered by an executor. */
+        // cold: for a report.
+        answered(){
+            /** @type {Record<string, number>} */
+            const counts = { semaphore: 0, event: 0, mutex: 0 };
+            for (let at = CALLS; at < ENTRY; at += ROW)
             {
-                return false;
+                for (const [name, [kind]] of Object.entries(WHAT))
+                {
+                    counts[name] += view[at + KEY] !== 0 && view[at + KIND_OF] === kind
+                        ? view[at + DONE] : 0;
+                }
             }
-            const taken = known(kind, handle, amount, word);
-            // Before this call is over: the next to ask, told of it past the host, asks the host.
-            taken && write((view[HANDLES] >>> 0) + FLAG, 1);
-            publish(turn, taken ? kind : Posted.NOTHING, handle, amount);
-            return taken;
+            return counts;
         },
         /** How many were done so far. */
         done: ()=>done,

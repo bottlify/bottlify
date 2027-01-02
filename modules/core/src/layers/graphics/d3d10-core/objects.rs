@@ -27,6 +27,8 @@ pub struct Program {
     pub samplers: Vec<Sampler>,
     pub buffers: Vec<ConstantBuffer>,
     pub writes: Vec<Writes>,
+    /// A pixel shader that is to run after the depth test, as it writes through views.
+    pub early: bool,
     /// What a stage before the rasterizer writes: a position, a layer, a viewport.
     pub positioned: bool,
     pub layered: bool,
@@ -280,6 +282,7 @@ fn program(bytes: &[u8]) -> Option<Program> {
         samplers: shader.samplers.clone(),
         buffers: shader.buffers.clone(),
         writes: shader.uavs.iter().map(Writes::of).collect(),
+        early: shader.early_depth && !shader.uavs.is_empty(),
         positioned: container.stage == Stage::Pixel || writes(system::POSITION),
         layered: writes(system::TARGET_LAYER),
         routed: writes(system::VIEWPORT),

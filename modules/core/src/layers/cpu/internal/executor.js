@@ -190,6 +190,7 @@ const SILENT_MS = 60_000;
  *     workerUrl?: URL, open?: typeof openWorker, bell?: ReturnType<typeof createBell>,
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
  *     posts?: import('../../../system/placed-words.js').PlacedWords,
+ *     calls?: WebAssembly.Module | null,
  *     awaitedAnswers?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
@@ -208,7 +209,7 @@ const SILENT_MS = 60_000;
  *     worker is opened (`openWorker`, one a test watches); config: the
  *     configuration it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
- *     posts: the calls it makes and does not wait for (`posts.js`);
+ *     posts: the calls it makes and does not wait for (`posts.js`), and calls: what answers them;
  *     awaitedAnswers: the process's table of its long answers (`awaited-answers.js`);
  *     store: the run's translation store, which the executor's translator asks through here;
  *     cache: the run's cache as this process reaches it (`join`, and its `STORE_SPACE`
@@ -222,7 +223,8 @@ const SILENT_MS = 60_000;
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
     workerUrl = new URL('./executor.worker.js', import.meta.url), open = openWorker,
     bell = createBell(run), unbroken = undefined,
-    awaitedAnswers = undefined, posts = undefined, store = null, cache = null, account,
+    awaitedAnswers = undefined, posts = undefined, calls: callsModule = null, store = null,
+    cache = null, account,
     storeFailed })
 {
     const room = host.makeRoomFor?.(index) ?? null;
@@ -588,7 +590,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** @param {import('../engine.js').WasmInterpreterModule | null} interpreter */
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
-                awaitedAnswers, posts, interpreter,
+                awaitedAnswers, posts, calls: callsModule, interpreter,
                 paged: (account.pageFile ?? null) !== null,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined), known: account.known ?? null,
@@ -731,8 +733,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * block, the thread it holds; `step` answers what it raises.
          *
          * @param {number} budget
+         * @param {number} [thread]  its place, by word of the run's memory
          */
-        start(budget){
+        start(budget, thread = 0){
             if (failed !== null)
             {
                 throw new Error(`executor ${index}: ${failed}`);
@@ -744,6 +747,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             running = true;
             state.store(Word.RETIRED, 0);
             link.request[0] = budget;
+            state.view[Word.THREAD] = thread;
             stampUs(state.view, Word.GIVEN);
             try
             {

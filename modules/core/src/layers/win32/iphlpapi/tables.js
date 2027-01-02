@@ -1090,7 +1090,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const wanted = guest.wstr(wholeAddress(name), 1024).toUpperCase();
+                const wanted = guest.wstr(wholeAddress(name), 512 * 2).toUpperCase();
                 const one = interfaces().find(each=>`\\DEVICE\\TCPIP_${each.guid}` === wanted);
                 if (!one)
                 {
@@ -1399,7 +1399,8 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD ConvertStringToGuidW(PCWSTR String, GUID *Guid)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
-                const value = wholeAddress(text) === 0 ? '' : guest.wstr(wholeAddress(text), 128);
+                const at = wholeAddress(text);
+                const value = at === 0 ? '' : guest.wstr(at, 64 * 2);
                 if (!/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i
                     .test(value))
                 {

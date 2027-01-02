@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>replaced wasm code</title>
+<p id="says">Open it with #alone or #beside.</p>
+<script type="module">
+/** A module of functions of one i32, each long enough that its code is kilobytes. */
+function moduleOf(functions, salt, steps)
+{
+    const unsigned = x=>{
+        const out = [];
+        for (; x > 127; x >>>= 7)
+        {
+            out.push(x & 127 | 128);
+        }
+        return [...out, x];
+    };
+    const bytes = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
+    const section = (id, body)=>{
+        bytes.push(id, ...unsigned(body.length));
+        body.forEach(byte=>bytes.push(byte));
+    };
+    const each = Array.from({ length: functions }, (_, i)=>i);
+    section(1, [1, 0x60, 1, 0x7f, 1, 0x7f]);
+    section(3, [...unsigned(functions), ...each.map(()=>0)]);
+    section(7, [...unsigned(functions), ...each.flatMap(i=>{
+        const name = [...`f${i}`].map(letter=>letter.charCodeAt(0));
+        return [name.length, ...name, 0, ...unsigned(i)];
+    })]);
+    section(10, [...unsigned(functions), ...each.flatMap(i=>{
+        // x = (x + constant) * x, again and again.
+        const body = [0, 0x20, 0, ...Array.from({ length: steps }, (_, k)=>
+            [0x41, salt + i + k & 63, 0x6a, 0x20, 0, 0x6c]).flat(), 0x0b];
+        return [...unsigned(body.length), ...body];
+    })]);
+    return new Uint8Array(bytes);
+}
+
+const sleep = ms=>new Promise(done=>setTimeout(done, ms));
+const says = text=>{
+    document.getElementById('says').textContent = text;
+    document.title = text;
+};
+const arm = location.hash.slice(1);
+if (!globalThis.crossOriginIsolated)
+{
+    says('not measured: it is to be served with COOP and COEP');
+}
+else if (arm === 'alone' || arm === 'beside')
+{
+    if (arm === 'beside')
+    {
+        globalThis.asleep = new Worker(URL.createObjectURL(new Blob([
+            'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);'])));
+    }
+    for (let made = 0; made < 48; made++)
+    {
+        const { exports } = new WebAssembly.Instance(new WebAssembly.Module(
+            moduleOf(10, made * 10, 2000)));
+        for (const f of Object.values(exports))
+        {
+            // Past the last compiler's threshold, of 50,000 with 15 a call.
+            for (let k = 0, x = 1; k < 6000; k++)
+            {
+                x = f(x);
+            }
+        }
+        says(`${arm}: ${made + 1} of 48`);
+        await sleep(250);
+    }
+    // Garbage as any page makes, so that this thread collects.
+    for (let round = 0; round < 6; round++)
+    {
+        for (let i = 0; i < 200; i++)
+        {
+            new Array(1e5).fill(i);
+        }
+        await sleep(1500);
+    }
+    says(`${arm}: done`);
+}
+</script>

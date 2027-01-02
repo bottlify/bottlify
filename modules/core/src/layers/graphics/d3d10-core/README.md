@@ -82,8 +82,8 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 **It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
 or wholly the other way:
 
-- the tessellator; a pixel shader that writes through views; atomic operations on a texture, and one
-  written in a format a GPU stores none of; through a geometry shader a strip of
+- the tessellator; a vertex or a geometry shader that writes through views; a texture written in a
+  format a GPU neither stores nor has here as words (B8G8R8A8); through a geometry shader a strip of
   triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
   passes, each said as lost;
 - an indirect draw, a predicate;
@@ -104,6 +104,8 @@ or wholly the other way:
   the JavaScript leaves out the whole run;
 - a clear through a view in another format than the texture's own: the JavaScript stores the values as
   the texture's;
+- a resource a draw wrote through a view and the next reads: each has a pass of its own, where the
+  JavaScript has both in one and the GPU refuses it (`writes.itest.js`);
 - a clear that waits, of a texture the vertex shader reads ahead of a geometry shader: it is made
   first (`drawing-edges.itest.js`).
 

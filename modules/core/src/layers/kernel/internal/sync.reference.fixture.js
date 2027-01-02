@@ -1073,7 +1073,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             countWait(object.kind, 'blocked');
             if (object.kind === SyncKind.MUTEX && object.owner !== null)
             {
-                contention.met(object, thread);
+                contention.met(object, thread, object.owner);
             }
             thread.waitSet = null;
             thread.queuedOn = object;

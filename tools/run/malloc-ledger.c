@@ -39,7 +39,8 @@
 
 /* The file's layout, which the reader knows by these numbers. */
 struct Live { _Atomic uintptr_t at; uint64_t size; double stands; uint32_t stack; uint32_t ms; };
-struct Stack { _Atomic uint64_t hash; uint64_t frames[DEPTH]; };
+/* A stack is of one thread: the same calls on another have a row of their own. */
+struct Stack { _Atomic uint64_t hash; uint64_t thread; uint64_t frames[DEPTH]; };
 struct Map { _Atomic uintptr_t at; uint64_t size; uint32_t stack; uint32_t ms; };
 struct Ledger {
     uint64_t magic, every, depth, buckets, ways, stacks, maps;
@@ -58,6 +59,7 @@ static struct Ledger *_Atomic ledger;
 static struct timespec begun;
 static __thread int64_t left __attribute__((tls_model("initial-exec")));
 static __thread uint64_t dice __attribute__((tls_model("initial-exec")));
+static __thread uint64_t self __attribute__((tls_model("initial-exec")));
 static __thread int inside __attribute__((tls_model("initial-exec")));
 static __thread uintptr_t stackTop __attribute__((tls_model("initial-exec")));
 
@@ -84,21 +86,17 @@ static int64_t draw(void)
     return (int64_t)(-log(u) * EVERY) + 1;
 }
 
+/* Where the main thread's stack begins (the dynamic loader's). */
+extern void *__libc_stack_end;
+
+/* No frame lies above it: another thread's own record stands at the top of its stack. The libc's
+ * pthread_getattr_np is not asked: it allocates with a lock held, so when WebKit asks it, a call
+ * of it from here waits for ever. */
 static uintptr_t topOfStack(void)
 {
     if (stackTop == 0)
-    {
-        pthread_attr_t attr;
-        void *base = 0;
-        size_t size = 0;
-        stackTop = 1;
-        if (pthread_getattr_np(pthread_self(), &attr) == 0)
-        {
-            pthread_attr_getstack(&attr, &base, &size);
-            pthread_attr_destroy(&attr);
-            stackTop = (uintptr_t)base + size;
-        }
-    }
+        stackTop = syscall(SYS_gettid) == getpid() ? (uintptr_t)__libc_stack_end
+            : (uintptr_t)pthread_self();
     return stackTop;
 }
 
@@ -118,7 +116,9 @@ static uint32_t stackOf(struct Ledger *l, uintptr_t *frame)
             break;
         at = f[0];
     }
-    uint64_t hash = 1469598103934665603ull;
+    if (self == 0)
+        self = (uint64_t)syscall(SYS_gettid);
+    uint64_t hash = (1469598103934665603ull ^ self) * 1099511628211ull;
     for (int i = 0; i < n; i++)
         hash = (hash ^ frames[i]) * 1099511628211ull, hash ^= hash >> 29;
     hash |= 1;
@@ -131,6 +131,7 @@ static uint32_t stackOf(struct Ledger *l, uintptr_t *frame)
             return slot;
         if (seen == 0 && atomic_compare_exchange_strong(&s->hash, &seen, hash))
         {
+            s->thread = self;
             memcpy(s->frames, frames, n * sizeof *frames);
             return slot;
         }
