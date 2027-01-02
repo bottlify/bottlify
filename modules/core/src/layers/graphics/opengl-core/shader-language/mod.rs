@@ -53,6 +53,8 @@ pub mod parse;
 pub mod preprocess;
 mod qualifiers;
 pub mod shader;
+pub mod spirv;
+pub mod spirv_lift;
 pub mod tree;
 pub mod types;
 pub mod versions;

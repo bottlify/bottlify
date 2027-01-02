@@ -725,8 +725,7 @@ export function createGraphicsModule(){
             const here = new Set();
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
-            const glInRust = (/** @type {any} */ glsl)=>drawnInRust(config?.rust,
-                'opengl', glsl);
+            const glInRust = drawnInRust(config?.rust, 'opengl');
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
              * is here: where the memory is the run's, which that reads, and the Rust loaded. */
             let playsGl = false;
@@ -753,7 +752,7 @@ export function createGraphicsModule(){
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
                 const { openglHere } = apiCode.get('openglHere');
                 state.glHere = openglHere(answering(factory), rootServices, {
-                    run: config?.run, device: device?.device, rust: config?.rust,
+                    run: config?.run, device: device?.device,
                     ram: /** @type {Uint8Array} */ (memory.shared()),
                     table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
                         base: memory.ramStart(), entryBytes: config?.run.entryBytes },
@@ -767,7 +766,7 @@ export function createGraphicsModule(){
                 ? apiCode.get('openglModel').openglModel(config.run, factory, state) : factory);
             /** What draws OpenGL on this thread, loaded before a program calls it. */
             const drawnHere = async()=>{
-                if (glInRust(undefined) && config?.run && memory.shared() && memory.framesAt() >= 0)
+                if (glInRust && config?.run && memory.shared() && memory.framesAt() >= 0)
                 {
                     try
                     {
@@ -1213,7 +1212,7 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
-                    keepsVertices: glsl=>!glInRust(glsl),
+                    keepsVertices: ()=>!glInRust,
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
@@ -2273,9 +2272,6 @@ export function createGraphicsModule(){
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
                             : `this thread, ${instance.glHere?.drawnBy() ?? 'in JavaScript'}`,
-                        // GLSL programs with what Rust leaves undrawn, linked once it drew: an
-                        // earlier one would have had JavaScript draw (`graphics.rust`).
-                        glslLate: seam?.glslLate ?? null,
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,

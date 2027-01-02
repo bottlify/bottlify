@@ -31,6 +31,6 @@ values, matrices, a loop with a step that `continue` runs, a `switch` that falls
 that makes one side only. `&&` and `||` are (`Both`, `Either`), and the slopes, samples and `discard`.
 
 `passes.rs` and `tessellator.rs` are the compute passes of the stages a GPU has none of, the same for
-either language: the sums and lists after a geometry shader, and the fixed-function tessellator with its
+either language: the sums and lists after a geometry shader, the capture of what it made, and the fixed-function tessellator with its
 sums (`tessellator.wgsl`, `tessellatorSums.wgsl`). A core gives each its bind group and how its numbers
 are declared, and runs them itself.

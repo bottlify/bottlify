@@ -27,20 +27,11 @@ const eleven = (bits, geometry = true)=>()=>
 /** Its vertex shader writes through a view, which the core has no part for. */
 const stores = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, stores: true,
     another });
-/** A shader Rust leaves undrawn. */
-const READS_IMAGE = `#version 430 compatibility
-layout(rgba8) uniform readonly image1D kept;
-void main() { gl_FragColor = imageLoad(kept, 0); }`;
 const SHADERS = 'JavaScript, its shaders by Rust';
-// Unsaid, what draws OpenGL is by what the program linked before it drew.
 /** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
     [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
-    [glslProgram, undefined,
-        'Rust, as no program it linked before it drew has what Rust leaves'],
-    [()=>glslProgram(READS_IMAGE), undefined,
-        'JavaScript, as a program it linked has an image of one dimension'],
-    [()=>glslProgram(READS_IMAGE), true, 'Rust'],
+    [glslProgram, undefined, 'Rust'],
     // And answered by it.
     [FIXED, 'opengl-whole', 'Rust'], [glslProgram, 'opengl-whole', 'Rust'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
@@ -112,16 +103,6 @@ for (const [executable, rust, by] of RUNS.filter(one=>one.length === 3))
         ()=>reported(executable(), rust, false, told=>
             assert.equal(told.drawnBy, rust === false ? 'this thread, in JavaScript'
                 : `this thread, opengl in ${by}`)));
-}
-
-for (const worker of [true, false])
-{
-    test(`a program Rust leaves, linked after the first picture, is counted, ${
-        worker ? 'with' : 'without'} a graphics worker`, { timeout: 120000 },
-    ()=>reported(glslProgram(READS_IMAGE, true), undefined, worker, told=>{
-        assert.match(told.drawnBy, /opengl in Rust, as no program/);
-        assert.match(told.glslLate, /^an image of one dimension \d+$/);
-    }));
 }
 
 test('what the core of Direct3D 10 and 11 has not stops the program by name', { timeout: 120000 },

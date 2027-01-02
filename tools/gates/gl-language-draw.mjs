@@ -11,7 +11,6 @@
  * maps `/src/`).
  */
 
-import { leftByRust } from '/src/layers/graphics/opengl/left-by-rust.js';
 import { createGlContext } from '/src/layers/graphics/opengl/context.js';
 import { createGpuRenderer } from '/src/layers/graphics/opengl/gpu.js';
 import { GL } from '/src/layers/graphics/opengl/constants.js';
@@ -78,9 +77,6 @@ const randomOf = seed=>{
  * @property {() => void} close
  */
 
-/** What of the program linked last Rust is said to leave undrawn. @type {string | null} */
-let left = null;
-
 /** @param {any} gpu @param {string[]} said @returns {Side} */
 function inJavaScript(gpu, said){
     const { scratches, holds, texelCache } = deviceRooms();
@@ -92,7 +88,6 @@ function inJavaScript(gpu, said){
         divergence }));
     /** @type {any} */
     const gl = createGlContext(/** @type {any} */ ({ run: glRun, holds, gpu: renderer,
-        linked: (/** @type {any} */ program)=>{ left = leftByRust(program); },
         memory: { guest: portOver(new Uint8Array(0x10000)) }, divergence }));
     return { gl,
         texels: (/** @type {Uint8Array} */ bytes)=>bytes,
@@ -263,8 +258,22 @@ function link(gl, c){
         gl.glAttachShader(program, shader);
         gl.glDeleteShader(shader);
     }
+    for (const [stage, { entry, words }] of Object.entries(c.binary ?? {}))
+    {
+        const shader = gl.glCreateShader({ vertex: GL.VERTEX_SHADER, geometry: GL.GEOMETRY_SHADER,
+            fragment: GL.FRAGMENT_SHADER }[stage]);
+        const bytes = new Uint8Array(Uint32Array.from(words).buffer);
+        gl.glShaderBinary([shader], GL.SHADER_BINARY_FORMAT_SPIR_V, bytes.length, bytes);
+        // The stage has some of the case's constants: what it has none of is an error.
+        const given = (c.constants ?? []).filter((/** @type {number[]} */ [id])=>
+            (id === 7 || id === 9) === (stage === 'fragment'));
+        gl.glSpecializeShader(shader, entry, given.map((/** @type {number[]} */ one)=>one[0]),
+            given.map((/** @type {number[]} */ one)=>one[1]));
+        gl.glAttachShader(program, shader);
+        gl.glDeleteShader(shader);
+    }
     gl.glBindAttribLocation(program, 0, 'position');
-    c.captured && gl.glTransformFeedbackVaryings(program, c.captured.names,
+    c.captured?.names.length && gl.glTransformFeedbackVaryings(program, c.captured.names,
         c.captured.apart ? GL.SEPARATE_ATTRIBS : GL.INTERLEAVED_ATTRIBS);
     gl.glLinkProgram(program);
     return gl.glGetProgramiv(program, GL.LINK_STATUS)[0] ? program : null;
@@ -291,7 +300,7 @@ function fill(gl, c, program){
             [GL.FLOAT_MAT2]: [2, 2], [GL.FLOAT_MAT3]: [3, 3],
             [GL.FLOAT_MAT4]: [4, 4], [GL.FLOAT_MAT2x3]: [2, 3], [GL.FLOAT_MAT4x2]: [4, 2] })[type]
             ?? [0, 0];
-        if (name === 'mvp')
+        if (name === 'mvp' || (c.binary && name === '_l2'))
         {
             gl.uniformMatrix(at, 1, 0, [0.75, 0.1, 0, 0, -0.1, 0.8, 0, 0, 0, 0, 1, 0, 0.1, 0,
                 0, 1], 4, 4);
@@ -497,6 +506,20 @@ function bindStore({ gl, texels }, { sampler, internal, bytes, offset }){
     };
 }
 
+/** Uniform blocks of 16 KB, each with its number in the first of every four.
+ * @param {Side} side @param {number} program @param {number} count @returns {() => void} */
+function bindBlocks({ gl, store }, program, count){
+    const buffers = [...gl.glGenBuffersARB(count)];
+    buffers.forEach((buffer, k)=>{
+        gl.glBindBufferARB(GL.UNIFORM_BUFFER, buffer);
+        store(GL.UNIFORM_BUFFER, new Uint8Array(Uint32Array.from({ length: 4096 }, (_, n)=>
+            n * 7 + (n & 3 ? 0 : k) & 255).buffer));
+        gl.glUniformBlockBinding(program, gl.glGetUniformBlockIndex(program, `Own${k}`), 6 + k);
+        gl.glBindBufferBase(GL.UNIFORM_BUFFER, 6 + k, buffer);
+    });
+    return ()=>gl.glDeleteBuffersARB(buffers);
+}
+
 /**
  * The same of a 1D array: given whole, by a part, and by what the window shows.
  *
@@ -570,6 +593,83 @@ function aimAt(gl, { internal, type, signed }){
 }
 
 /**
+ * A target of four layers or of a cube's faces, all drawn into, with a depth of as many.
+ *
+ * @param {any} gl @param {'array' | 'cube'} kind
+ * @returns {() => void} what shows four of them in the window's quarters
+ */
+function aimAtLayers(gl, kind){
+    const cube = kind === 'cube';
+    const target = cube ? GL.TEXTURE_CUBE_MAP : TEX.TEXTURE_2D_ARRAY;
+    const own = gl.glGenTextures(1)[0];
+    gl.glBindTexture(target, own);
+    gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    for (let face = 0; face < (cube ? 6 : 1); face++)
+    {
+        cube ? gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA8, SIDE, SIDE, 0,
+            GL.RGBA, GL.UNSIGNED_BYTE, null)
+            : gl.glTexImage3D(target, 0, GL.RGBA8, SIDE, SIDE, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+                null);
+    }
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.glFramebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, own, 0);
+    gl.glDisable(GL.DEPTH_TEST);
+    gl.glClearColor(0.1, 0.2, 0.3, 1);
+    gl.glClear(GL.COLOR_BUFFER_BIT);
+    return ()=>{
+        gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+        gl.glViewport(0, 0, SIDE, SIDE);
+        gl.glDisable(GL.SCISSOR_TEST);
+        const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
+            fragment: `#version 130
+                uniform sampler${cube ? 'Cube' : '2DArray'} of; void main() {
+                ivec2 at = ivec2(gl_FragCoord.xy); int n = at.x / 8 + at.y / 8 * 2;
+                ivec2 to = (at & 7) * 2; ${cube
+        ? `vec2 p = (vec2(to) + 0.5) / 8.0 - 1.0;
+                gl_FragColor = texture(of, n == 0 ? vec3(1.0, -p.y, -p.x) : n == 1
+                    ? vec3(-1.0, -p.y, p.x) : n == 2 ? vec3(p.x, 1.0, p.y)
+                    : vec3(p.x, -1.0, -p.y));`
+        : 'gl_FragColor = texelFetch(of, ivec3(to, n), 0);'} }` });
+        gl.glUseProgram(shows);
+        gl.glRectf(-1, -1, 1, 1);
+        gl.glUseProgram(0);
+        gl.glDeleteProgram(shows);
+        gl.glDeleteFramebuffers([buffer]);
+        gl.glBindTexture(target, 0);
+        gl.glDeleteTextures([own]);
+    };
+}
+
+/** Sixteen viewports, a sixteenth of the window each, and what else each has of its own.
+ * @param {any} gl @param {{ boxes?: boolean, ranges?: boolean }} of @returns {() => void} */
+function manyViewports(gl, { boxes, ranges }){
+    const each = (/** @type {(k: number) => number[]} */ made)=>
+        Array.from({ length: 16 }, (_, k)=>made(k)).flat();
+    gl.glViewportArrayv(0, 16, each(k=>[k % 4 * 4, (k >> 2) * 4, 4, 4]));
+    if (boxes)
+    {
+        gl.glScissorArrayv(0, 16, each(k=>[k % 4 * 4 + 1, (k >> 2) * 4, 2, 3]));
+        for (let k = 0; k < 16; k += 2)
+        {
+            gl.glEnablei(GL.SCISSOR_TEST, k);
+        }
+    }
+    if (ranges)
+    {
+        gl.glDepthRangeArrayv(0, 16, each(k=>(k & 1 ? [0.9, 0.1] : [0, 0.5])));
+        gl.glEnable(GL.DEPTH_TEST);
+    }
+    return ()=>{
+        gl.glViewport(0, 0, SIDE, SIDE);
+        gl.glScissor(0, 0, SIDE, SIDE);
+        gl.glDisable(GL.SCISSOR_TEST);
+        gl.glDepthRange(0, 1);
+    };
+}
+
+/**
  * A buffer a case's fragments write, as storage and as counters. @param {Side} side
  * @returns {() => void} what shows its words in the window
  */
@@ -608,9 +708,10 @@ function bindWritten({ gl, store }){
  * @returns {() => void} what shows the level's layer in the window
  */
 function bindImage({ gl, texels }, of){
-    const { internal, numbers = '', depth = 0, solid = false, level = 0,
+    const { internal, numbers = '', depth = 0, solid = false, line = false, level = 0,
         layered = false, layer = 0, kept = false, hidden = false } = of;
-    const target = solid ? GL.TEXTURE_3D : depth ? TEX.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
+    const target = line ? depth ? 0x8c18 : 0x0de0 : solid ? GL.TEXTURE_3D
+        : depth ? TEX.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
     const [own] = gl.glGenTextures(1);
     const side = SIDE << level;
     const [format, type] = [numbers ? RGBA_INTEGER : GL.RGBA,
@@ -628,19 +729,23 @@ function bindImage({ gl, texels }, of){
     for (let k = 0; k <= level; k++)
     {
         const wide = side >> k, deep = solid ? Math.max(1, depth >> k) : depth || 1;
-        const given = texels(Uint8Array.from({ length: wide * wide * deep * 4 },
+        const high = line ? 1 : wide;
+        const given = texels(Uint8Array.from({ length: wide * high * deep * 4 },
             (_, n)=>(n * 7 + k * 40) % 120));
-        depth ? gl.glTexImage3D(target, k, internal, wide, wide, deep, 0, format, type, given)
-            : kept ? gl.glTexSubImage2D(target, k, 0, 0, wide, wide, format, type, given)
-                : gl.glTexImage2D(target, k, internal, wide, wide, 0, format, type, given);
+        line && !depth ? gl.glTexImage1D(target, k, internal, wide, 0, format, type, given)
+            : line ? gl.glTexImage2D(target, k, internal, wide, depth, 0, format, type, given)
+                : depth ? gl.glTexImage3D(target, k, internal, wide, wide, deep, 0, format,
+                    type, given)
+                    : kept ? gl.glTexSubImage2D(target, k, 0, 0, wide, wide, format, type, given)
+                        : gl.glTexImage2D(target, k, internal, wide, wide, 0, format, type, given);
     }
     const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
         fragment: `#version 130
-            uniform ${numbers}sampler${solid ? '3D' : depth ? '2DArray' : '2D'} of;
+            uniform ${numbers}sampler${solid ? '3D' : `${line ? 1 : 2}D${depth ? 'Array' : ''}`} of;
             uniform int layer; void main() {
-            ivec2 at = ivec2(gl_FragCoord.xy);
+            ${line ? 'int at = int(gl_FragCoord.x)' : 'ivec2 at = ivec2(gl_FragCoord.xy)'};
             gl_FragColor = ${numbers ? 'vec4' : ''}(texelFetch(of, ${depth
-    ? 'ivec3(at, layer)' : 'at'}, ${level}))${numbers ? ' / 127.0' : ''}; }` });
+    ? `ivec${line ? 2 : 3}(at, layer)` : 'at'}, ${level}))${numbers ? ' / 127.0' : ''}; }` });
     const show = ()=>{
         gl.glDisable(GL.DEPTH_TEST);
         gl.glUseProgram(shows);
@@ -664,6 +769,7 @@ function bindImage({ gl, texels }, of){
 
 /**
  * @typedef {{ internal: number, numbers?: '' | 'i' | 'u', depth?: number, solid?: boolean,
+ *     line?: boolean,
  *     level?: number, layered?: boolean, layer?: number, kept?: boolean, hidden?: boolean
  *     }} ImageCase  `kept`: by glTexStorage2D; `hidden`: the case's own colours are looked at;
  *     `layer`: the one bound, or shown where all are
@@ -714,7 +820,9 @@ function arraysDrawn({ gl, texels, listed }, program, of){
             GL.STATIC_DRAW);
         return { target, buffer, bytes: values.byteLength };
     });
-    const places = ['place', 'tinted', 'whole'].map(name=>gl.glGetAttribLocation(program, name));
+    // A module's input has its location for a name.
+    const places = [['place', '_a0'], ['tinted', '_a3'], ['whole']].map(names=>
+        Math.max(...names.map(name=>gl.glGetAttribLocation(program, name))));
     places.forEach((at, k)=>{
         if (at < 0)
         {
@@ -776,8 +884,8 @@ function arraysDrawn({ gl, texels, listed }, program, of){
  * A draw whose vertices are kept, and the window drawn by another program from what was: a place
  * of four floats and a colour of three. @param {Side} side @param {any} c
  */
-function capturedDrawn({ gl, texels }, { captured }){
-    const { mode, count, stride, apart, indexed, times = 1, room, last } = captured;
+function capturedDrawn({ gl, texels, listed }, { captured }){
+    const { mode, count, stride, apart, indexed, times = 1, room, last, seen, recalled } = captured;
     const TARGET = GL.TRANSFORM_FEEDBACK_BUFFER;
     const first = [...gl.glGenBuffersARB(apart ? 4 : 3)];
     /** @param {number} target @param {number} buffer @param {any} values */
@@ -800,8 +908,18 @@ function capturedDrawn({ gl, texels }, { captured }){
     gl.glEnableVertexAttribArrayARB(0);
     gl.glProvokingVertex(last ? GL.LAST_VERTEX_CONVENTION : GL.FIRST_VERTEX_CONVENTION);
     gl.glShadeModel(last ? GL.FLAT : GL.SMOOTH);
-    gl.glEnable(GL.RASTERIZER_DISCARD);
-    const made = mode === GL.POINTS ? GL.POINTS : mode <= GL.LINE_STRIP ? GL.LINES : GL.TRIANGLES;
+    if (captured.direct)
+    {
+        gl.glDisable(GL.DEPTH_TEST);
+        gl.glDrawArraysInstanced(mode, 2, count, times);
+        gl.glDrawArrays(mode, 9, count);
+        gl.glDisableVertexAttribArrayARB(0);
+        gl.glDeleteBuffersARB(first);
+        return;
+    }
+    seen || gl.glEnable(GL.RASTERIZER_DISCARD);
+    const made = captured.made ?? (mode === GL.POINTS ? GL.POINTS
+        : mode <= GL.LINE_STRIP ? GL.LINES : GL.TRIANGLES);
     gl.glBeginTransformFeedback(made);
     indexed ? gl.glDrawElements(mode, count, GL.UNSIGNED_SHORT, 0)
         : gl.glDrawArraysInstanced(mode, 2, count, times);
@@ -819,7 +937,9 @@ function capturedDrawn({ gl, texels }, { captured }){
         gl.glVertexAttribPointerARB(3, 1, GL.FLOAT, 0, stride, 32 + 24);
         gl.glEnableVertexAttribArrayARB(3);
         gl.glBeginTransformFeedback(made);
-        gl.glDrawArrays(made, 0, 18);
+        recalled === undefined ? gl.glDrawArrays(made, 0, 18)
+            : listed === undefined ? gl.glDrawArraysInstanced(made, 0, captured.has, times)
+                : gl.drawTransformFeedback(made, 0, 0, times);
         gl.glEndTransformFeedback();
         gl.glDisableVertexAttribArrayARB(3);
         into[0] = first[0];
@@ -840,7 +960,8 @@ function capturedDrawn({ gl, texels }, { captured }){
     gl.glVertexAttribPointerARB(1, 3, GL.FLOAT, 0, apart ? 12 : stride,
         apart ? 32 : 20 + stride);
     gl.glEnableVertexAttribArrayARB(1);
-    gl.glDrawArrays(made, 0, 48);
+    recalled === undefined ? gl.glDrawArrays(made, 0, 48)
+        : gl.drawTransformFeedback(recalled, 0, 0, 1);
     gl.glDisableVertexAttribArrayARB(0);
     gl.glDisableVertexAttribArrayARB(1);
     gl.glUseProgram(0);
@@ -850,9 +971,11 @@ function capturedDrawn({ gl, texels }, { captured }){
     gl.glDeleteBuffersARB(first);
 }
 
-/** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
-async function drawn(side, c){
+/** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} asked */
+async function drawn(side, asked){
     const { gl } = side;
+    const c = asked.direct && !side.listed ? { ...asked, fragment: asked.direct,
+        captured: asked.captured && { ...asked.captured, names: [], direct: true } } : asked;
     gl.glUseProgram(0);
     const program = link(gl, c);
     if (program === null)
@@ -863,10 +986,11 @@ async function drawn(side, c){
     fill(gl, c, program);
     const unbind = c.texture ? bindOwn(side, c.texture)
         : c.samples ? bindSamples(side, c.samples)
-            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
-                : c.depths ? bindDepths(side, c.depths) : null;
-    const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
-        (asked ? gl.glEnable(what) : gl.glDisable(what));
+            : c.blocks ? bindBlocks(side, program, c.blocks)
+                : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
+                    : c.depths ? bindDepths(side, c.depths) : null;
+    const on = (/** @type {number} */ what, /** @type {any} */ yes)=>
+        (yes ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
     on(GL.VERTEX_PROGRAM_POINT_SIZE_ARB, c.points);
     on(GL.CLIP_PLANE0 + 1, c.clipped);
@@ -882,7 +1006,8 @@ async function drawn(side, c){
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
     const image = c.image ? bindImage(side, c.image) : null;
-    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
+    const show = c.layers ? aimAtLayers(gl, c.layers)
+        : c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
     const { takes, culled, outer = [1, 1, 1, 1], inner = [1, 1] } = c.patches ?? {};
     if (takes)
     {
@@ -891,8 +1016,13 @@ async function drawn(side, c){
         gl.glPatchParameterfv(0x8e74, outer);
     }
     on(GL.CULL_FACE, culled);
+    const unsplit = c.viewports && manyViewports(gl, c.viewports);
     const corner = gl.glGetAttribLocation(program, 'corner');
     const listed = c.listed && side.listed;
+    // What the draws make and what is captured of it, as the program's queries are told.
+    const counted = (c.captured || c.geometry || c.evaluation) && !c.byList;
+    const queries = counted ? [...gl.glGenQueries(2)] : [];
+    queries.forEach((/** @type {number} */ id, k)=>gl.glBeginQuery(0x8c87 + k, id));
     listed && gl.glNewList(78, GL.COMPILE);
     // A draw through a geometry shader is by a list where the case is of one.
     const how = (c.geometry || c.evaluation) && !c.byList ? { ...side, listed: false } : side;
@@ -906,12 +1036,21 @@ async function drawn(side, c){
         gl.glCallList(78);
         gl.glDeleteLists(78, 1);
     }
+    queries.forEach((/** @type {number} */ _, k)=>gl.glEndQuery(0x8c87 + k));
+    unsplit?.();
     show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
     gl.glUseProgram(0);
     gl.glDeleteProgram(program);
-    return { linked: true, pixels };
+    /** @type {number[]} */
+    const primitives = [];
+    for (const id of queries)
+    {
+        primitives.push(Number(await gl.glGetQueryObject(id, 0x8866)));
+    }
+    counted && gl.glDeleteQueries(queries);
+    return { linked: true, pixels, primitives: primitives.join() };
 }
 
 /**
@@ -937,13 +1076,7 @@ export async function drawBoth(gpu, cases){
         /** @type {any[]} */
         const answers = [null, null];
         // What the Rust says it does not draw is not asked of the JavaScript, whose own way of it
-        // may take the page's device; who would have drawn it is.
-        left = null;
-        const { gl: asked } = sides[0];
-        const named = link(asked, c);
-        named !== null && asked.glDeleteProgram(named);
-        asked.glGetError();
-        const choice = left;
+        // may take the page's device.
         for (const k of [1, 0])
         {
             if (answers[1]?.said.length > 0 || (k === 0 && c.expected))
@@ -959,7 +1092,7 @@ export async function drawBoth(gpu, cases){
             answers[k] = { ...answer, error: gl.glGetError(), said: said[k].splice(0),
                 refused: refused?.message ?? null };
         }
-        results.push([...answers, choice]);
+        results.push(answers);
     }
     sides.forEach(({ close })=>close());
     return results;

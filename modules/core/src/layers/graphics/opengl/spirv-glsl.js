@@ -2593,7 +2593,8 @@ function lift(module, options){
                     refuse(`atomic opcode ${ins.op} on an atomic counter is not taken`);
             }
         }
-        const base = /** @type {string} */ (info(ins.type).base ?? baseOfId(o[3] ?? o[0]));
+        const base = /** @type {string} */ (ins.type === 0
+            ? baseOfId(o[3]) : info(ins.type).base);
         switch (ins.op)
         {
             case Op.AtomicLoad:
