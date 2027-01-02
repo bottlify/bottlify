@@ -105,7 +105,7 @@ export function argumentsAt(code, open){
  */
 export function inBytes(limit, code = ''){
     const text = limit.replace(/\s+/g, ' ');
-    if (/\*\s*2\b/.test(text) || /BYTES\b|^WHOLE$/.test(text) || PASSED_ON.has(text)
+    if (/\*\s*2\b|\b2\s*\*/.test(text) || /BYTES\b|^WHOLE$/.test(text) || PASSED_ON.has(text)
         || /\b(?:wide\w*|isWide|unicode|unit|width|size)\b/.test(text) && /[*?]/.test(text))
     {
         return true;

@@ -14,6 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { random } from '../../../../cork/src/testing/sequences.js';
+import * as guestCode from '../win32/kernel32/sync-guest.js';
 import { SyncKind } from './internal/sync.js';
 import { HOST, kernel, postedKernel } from './posted.fixture.js';
 
@@ -23,7 +24,7 @@ function play(seed, late){
     const next = random(seed);
     const pick = (/** @type {any[]} */ list)=>list[Math.floor(next() * list.length)];
     const { threads, objects, wakes, answers, posts, table, taker, tables, byTable, inGuest,
-        close } = postedKernel();
+        close } = postedKernel(guestCode);
     const kept = ()=>objects.filter(table.keeps).length;
     posts.takenBy((/** @type {number} */ ring)=>{
         const before = kept();

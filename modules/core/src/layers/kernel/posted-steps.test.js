@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker, isMainThread, workerData } from 'node:worker_threads';
 import { random } from '../../../../cork/src/testing/sequences.js';
+import * as guestCode from '../win32/kernel32/sync-guest.js';
 import { WaitResult } from './internal/sync.js';
 import { HOST, TIMEOUT, executorOver, postedKernel } from './posted.fixture.js';
 
@@ -25,11 +26,14 @@ const ROUNDS = 20_000;
 const [BEGUN, GIVEN, ASKS] = [0, 1, 2];
 const HUNG_MS = 5000;
 
+/** A turn of a loop that looks at a word. */
+const idle = ()=>/** @type {any} */ (Atomics).pause();
+
 /** @param {number} times */
 function pause(times){
     for (let left = times; left > 0; left--)
     {
-        Atomics.pause?.();
+        idle();
     }
 }
 /** Mostly none, now and then a long one. @param {() => number} next */
@@ -107,7 +111,7 @@ if (isMainThread)
                 : kernel.byTable(kernel.threads[0], call) ? 'table' : 'host';
         };
         let counting = false;
-        kernel = postedKernel(()=>{
+        kernel = postedKernel(guestCode, ()=>{
             if (counting && step++ === at)
             {
                 give();
@@ -161,7 +165,7 @@ if (isMainThread)
             { timeout: 120_000 }, async()=>{
                 const next = random(7);
                 let pausing = false;
-                const kernel = postedKernel(()=>{
+                const kernel = postedKernel(guestCode, ()=>{
                     pausing && pause(someTime(next));
                 });
                 const { threads, objects, answers, posts, table, places } = kernel;
@@ -228,8 +232,9 @@ if (isMainThread)
 }
 else
 {
-    const { places, meet, which, op } = workerData;
-    const { byTable, inGuest } = executorOver(places);
+    const { places, which, op } = workerData;
+    const meet = /** @type {Int32Array} */ (workerData.meet);
+    const { byTable, inGuest } = executorOver(places, guestCode);
     const next = random(11);
     const thread = { id: 4 };
     for (let round = 1; ; round++)
@@ -237,7 +242,7 @@ else
         // Begun, or over (-1).
         while (Atomics.load(meet, BEGUN) < round && Atomics.load(meet, BEGUN) >= 0)
         {
-            Atomics.pause?.();
+            idle();
         }
         if (Atomics.load(meet, BEGUN) < 0)
         {
@@ -250,7 +255,7 @@ else
             Atomics.store(meet, ASKS, 1);
             while (Atomics.load(meet, ASKS) === 1)
             {
-                Atomics.pause?.();
+                idle();
             }
         }
         Atomics.store(meet, GIVEN, round);

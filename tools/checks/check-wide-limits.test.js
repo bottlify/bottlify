@@ -23,7 +23,7 @@ test('the readers looked at are the guest\'s, and take their limit in bytes', ()
 test('a limit passes when it says bytes', ()=>{
     for (const limit of ['MAX_PATH * 2', '(MAX_ATOM_NAME + 1) * 2', 'MAX_WIDE_BYTES', '0x10000',
         '2 << 20', 'WHOLE', 'limit', 'maxLength', 'wide ? MAX_NAME * 2 : MAX_NAME',
-        'MAX_TEXT * unit'])
+        'MAX_TEXT * unit', '2 * MAX_TEXT'])
     {
         assert.ok(inBytes(limit), limit);
     }

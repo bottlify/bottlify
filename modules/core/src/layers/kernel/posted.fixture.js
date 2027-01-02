@@ -14,7 +14,6 @@ import { placeWords, wordsAt } from '../../system/placed-words.js';
 import { testRun } from '../../system/byte-run.fixture.js';
 import { Word } from '../cpu/internal/executor-channel.js';
 import { POST_WORDS, openPosts } from '../cpu/internal/posts.js';
-import * as guestCode from '../win32/kernel32/sync-guest.js';
 import { PLACE, schedKernelOf } from './internal/sched-kernel.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { createSyncWords, pinWords } from './internal/sync-words.js';
@@ -88,8 +87,9 @@ export function kernel(/** @type {any} */ words = null){
 /**
  * The calls of a thread on another executor, which may be another thread of the machine.
  * @param {Places} places  the run's memory, and where in it things lie, by byte
+ * @param {any} guestCode  the calls as the guest's own code has them (`sync-guest.js`)
  */
-export function executorOver({ memory: run, ram, ring, seat, record }){
+export function executorOver({ memory: run, ram, ring, seat, record }, guestCode){
     const wordsOf = (/** @type {number} */ at, /** @type {number} */ count)=>
         /** @type {any} */ (wordsAt({ memory: run, at, count }));
     const words = new Uint32Array(wordsOf(ram, RAM / 4).buffer, ram, RAM / 4);
@@ -144,8 +144,9 @@ export function executorOver({ memory: run, ram, ring, seat, record }){
         byTable, inGuest };
 }
 
-/** @param {() => void} [step]  before each time the host reads or changes an object's word */
-export function postedKernel(step = ()=>{}){
+/** @param {any} guestCode  the calls as the guest's own code has them (`sync-guest.js`)
+ * @param {() => void} [step]  before each time the host reads or changes an object's word */
+export function postedKernel(guestCode, step = ()=>{}){
     const ram = placeWords(testRun, RAM / 4, 'ram');
     const placed = placeWords(testRun, POST_WORDS, 'posts');
     const seat = placeWords(testRun, PLACE.WORDS, 'seat');
@@ -155,7 +156,7 @@ export function postedKernel(step = ()=>{}){
     /** @type {Places} */
     const places = { memory: testRun.memory, ram: ram.at, ring: placed.at, seat: seat.at,
         record: record.at };
-    const { words, memory, byTable, inGuest } = executorOver(places);
+    const { words, memory, byTable, inGuest } = executorOver(places, guestCode);
     /** @type {<T extends (...given: any[]) => any>(work: T) => T} */
     const stepped = work=>/** @type {any} */ ((/** @type {any[]} */ ...given)=>{
         step();
