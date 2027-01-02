@@ -157,7 +157,8 @@ test('frames reach the queue in the order presented and as drawn, bound or not',
     };
     const bound = await run(3);
     const free = await run(0);
-    assert.deepEqual(bound.colours, [1, 2, 3, 4, 5, 6, 7, 8], 'each frame in its turn');
+    // The first is the back buffer's alpha filled as the device is made, for it has none.
+    assert.deepEqual(bound.colours, [0, 1, 2, 3, 4, 5, 6, 7, 8], 'each frame in its turn');
     assert.deepEqual(bound.colours, free.colours, 'the same frames as with no bound');
     assert.equal(bound.submits, free.submits);
     assert.ok(bound.peak <= 3, `no call answered with more than three in flight (${bound.peak})`);
