@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFonts } from './font.js';
+import { createFontPages } from './font-pages.js';
 import { createSprites } from './sprite.js';
 import { deviceRig } from './device.fixture.js';
 
@@ -39,13 +40,13 @@ async function setup(options = {}){
         fontMetrics: ()=>({ height, ascent: 10, aveCharWidth: 4 }),
         glyph: (/** @type {number} */ code, /** @type {any} */ font,
             /** @type {(glyph: any, arg: any) => any} */ read, /** @type {any} */ arg)=>(
-            !drawn(code) ? null : read(code === 32
+            !drawn(code) ? null : read(code === 32 || code === 0
                 ? { advance: 3, left: 0, top: 0, width: 0, height: 0, bytes: new Uint8Array(0),
                     offset: 0 }
                 : { advance: 5, left: 1, top: 2, width: 2, height: 3,
                     bytes: Uint8Array.of(1, 200, 200, 200, 200, 200, 200), offset: 1 }, arg)) };
     const sprites = createSprites(host);
-    const fonts = createFonts(host, sprites);
+    const fonts = createFonts(host, createFontPages(host, sprites));
     const out = r.heap.allocate(pointerSize);
     assert.equal(await r.call({ handler: ([at])=>fonts.create(r.device, ()=>({ ...DESC,
         ...desc }), at) }, [out]), 0);
@@ -106,7 +107,8 @@ for (const pointerSize of /** @type {const} */ ([4, 8]))
 
     test(`GetGlyphData hands out the glyph's page and its box (${pointerSize} bytes a pointer)`,
         async()=>{
-            const { r, invoke } = await setup({ pointerSize, drawn: code=>code >= 32 });
+            const { r, invoke } = await setup({ pointerSize,
+                drawn: code=>code >= 32 || code === 0 });
             const out = r.heap.allocate(8);
             const box = r.heap.allocate(16);
             const cell = r.heap.allocate(8);

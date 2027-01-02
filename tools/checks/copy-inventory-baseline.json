@@ -954,6 +954,9 @@
   "src/layers/win32/d3dx10/loaders.js": {
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/win32/d3dx10/sprite.js": {
+   "host -> guest (writeMemory)": 2
+  },
   "src/layers/win32/d3dx10/texels.js": {
    "block into block (.set)": 1
   },
@@ -978,10 +981,11 @@
    "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/d3dx9/font.js": {
+   "guest -> host, string": 1,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/d3dx9/functions.js": {
-   "guest -> host, string": 3,
+   "guest -> host, string": 2,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/d3dx9/hlsl-check.js": {

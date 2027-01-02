@@ -4022,6 +4022,13 @@ written when the output is an input (the values Wine's d3dx9 math test holds), a
 of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
 turns its light in place gets the light turned. *2027-01-02.*
 
+**A396. ID3DX10Font's text lies in the viewport's pixels, and is blended when it has no sprite.** The
+SDK does not say where DrawText puts a glyph on a Direct3D 10 device, nor under which blend state.
+Here a pixel of the rectangle is a pixel of the first viewport, through the sprite's own view and
+projection, which a program that draws text leaves the identity. With the program's sprite the blend
+state is the program's, as for every sprite; with none the font's own blends by alpha and puts back
+all it set, since text drawn without would be white boxes. *2027-01-02.*
+
 **A398. A call that makes a Direct3D object writes over the stack below its caller, as Windows' does.**
 On Windows such a method goes down through the runtime into the driver on the caller's own stack, and what
 lay there is gone; ours are answered outside the program and left all of it. A program that reads a local it

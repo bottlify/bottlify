@@ -232,7 +232,8 @@
 - `ID3DXFragmentLinker` is made and holds no fragments: `AddFragments` and the `Link` methods answer
   `E_NOTIMPL`. `ID3DXTextureShader` runs a compiled `tx_1_0` function; HLSL is not compiled to one.
 - `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and
-  `BeginParabolic` answer `E_NOTIMPL`. A glyph index of `ID3DXFont` is the character's code.
+  `BeginParabolic` answer `E_NOTIMPL`. A glyph index of `ID3DXFont` and
+  `ID3DX10Font` is the character's code.
 - No DirectX redistributables ship with the engine: a program brings `d3dx9_*`, XAudio2 and the
   rest itself (through its installer's DirectX setup, or as DLLs beside its exe); without them the
   engine's own `d3dx9` table answers.
