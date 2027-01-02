@@ -30,12 +30,11 @@ const SPARE_BYTES = 8 << 20;
 const MORE_BYTES = 32 << 20;
 
 /**
- * What a device's buffers have of it, one record for all of them: its `renderer` or null; its
- * heap, `spare` answering 0 where that has no room for another storage; `counts` of the bytes a
- * pool holds more, or less; `refers`, the program's first reference to a buffer or its last
- * gone; `gone`, the last of all; `more`, the bytes of its storages beyond three; the format a
- * vertex buffer says it has; whether one only bound is `reachable` by its pointer still; and the
- * device's D3DCREATE `flags`.
+ * What a device's buffers have of it, one record for all: its `renderer` or null; its heap,
+ * `spare` answering 0 where that has no room; `counts` of the bytes a pool holds more, or less;
+ * `refers`, the program's first reference or its last gone; `gone`, the last of all; `more`, the
+ * bytes of storages beyond three; the format a vertex buffer says it has; whether one only bound
+ * is `reachable` by its pointer still; and the device's D3DCREATE `flags`.
  *
  * @typedef {BufferServices & BufferHeap & BufferCounts
  *     & { vertexFormat: number, reachable: boolean, more: number, flags: number }} BufferHome

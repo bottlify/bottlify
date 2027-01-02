@@ -226,7 +226,7 @@ const lockedBytes = (/** @type {(at: number, length: number) => Uint8Array} */ r
  *
  * @param {Version} version @param {boolean} [lent] @param {Kind} [kind]
  */
-function machine(version, lent = false, { flags, usage, pool } = VIDEO){
+function machine(version, lent = false, kind = VIDEO){
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
         initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
@@ -272,11 +272,11 @@ function machine(version, lent = false, { flags, usage, pool } = VIDEO){
         swapEffect: D3DSWAPEFFECT_DISCARD, backBufferCount: 1, backBufferWidth: 64,
         backBufferHeight: 64, backBufferFormat: D3DFMT_X8R8G8B8, enableAutoDepthStencil: true,
         autoDepthStencilFormat: D3DFMT_D24S8,
-    }, made, flags), D3D_OK);
+    }, made, kind.flags), D3D_OK);
     const device = made.device;
     /** @type {{ buffer?: any }} */
     const out = {};
-    assert.equal(device.CreateVertexBuffer(LENGTH, usage, FVF, pool, out), D3D_OK);
+    assert.equal(device.CreateVertexBuffer(LENGTH, kind.usage, FVF, kind.pool, out), D3D_OK);
     const buffer = out.buffer;
     device.lendsMemory = lent;
 
