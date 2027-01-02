@@ -218,8 +218,8 @@ export function createKit(host){
      */
     const method = (thread, pointer, slot, args)=>host.callGuest({
         entry: guest.method(pointer, slot),
-        args: [wholeAddress(pointer), ...args.map(arg=>(typeof arg === 'bigint' ? arg
-            : wholeAddress(arg)))],
+        args: /** @type {number[]} */ ([wholeAddress(pointer),
+            ...args.map(arg=>(typeof arg === 'bigint' ? arg : wholeAddress(arg)))]),
         ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
     const { quadword } = pointerWidth(guest.pointerSize);
     /**

@@ -189,6 +189,7 @@ const ON_SHELF = Symbol('freed, on a shelf');
  *     => number} allocate  a number: the heap that owns it
  * @property {(address: number, bytes: number,
  *     options?: { owner?: any, reserving?: boolean, held?: boolean }) => boolean} allocateAt
+ * @property {(address: number, at: number) => boolean} divide
  * @property {(address: number) => boolean} free
  * @property {(address: number) => BlockInfo | null} block
  * @property {(address: number) => BlockInfo | null} blockContaining

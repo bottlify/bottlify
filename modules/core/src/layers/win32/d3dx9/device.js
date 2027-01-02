@@ -87,7 +87,8 @@ export function createDeviceCalls(host){
      */
     const method = (thread, object, slot, rest)=>
         /** @type {NonNullable<DeviceHost['callGuest']>} */ (host.callGuest)({
-            entry: guest.method(object, slot), args: [object, ...rest],
+            entry: guest.method(object, slot),
+            args: /** @type {number[]} */ ([object, ...rest]),
             ...(thread === undefined ? {} : { thread }),
         }).then(answer=>answer >>> 0);
     /**
