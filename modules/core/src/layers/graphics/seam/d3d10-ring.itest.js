@@ -27,6 +27,7 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
 import { createGraphicsLibraries } from './exports.js';

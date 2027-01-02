@@ -33,9 +33,14 @@ taken from it. `resources-rust` can be: a Map is asked hundreds of times a frame
 ## The pieces, each with the JavaScript it takes out
 
 1. **A draw looks at nothing it does not need.** Done: 590 ns to 30 with 28 objects bound. It is JavaScript, and goes with 2.
-2. **What is bound, by the records** (`device-rust`, a new entry for a run, as Direct3D 9's `play`): one walk in Rust lays
-   the records into a flat block of words, with no sum and no second record; a draw is passed by. Getters and state blocks
-   read the block. Out: `pipeline.js`, `slot-calls.js`, `stateblock.js`, step 2 for what is set.
+2. **What is bound, by the records.** The walk is there, not joined
+   ([`bindings-rust`](../modules/core/src/layers/graphics/d3d10/bindings-rust/lib.rs)): it lays the 31 calls of the ring
+   into a flat block of words, with no sum and no second record, and counts the draws for the queries. A record: 17 ns for
+   Direct3D 10 and 27 for 11, 135 to 137 and 167 to 170 in JavaScript (701 records of 100 draws, node 24.24.0, 32 bits, two
+   runs). It gives the host two lists: the records that are the host's too (a buffer's unmap, whose pages are to be held, and
+   an update), and the objects nothing holds any more. Still to come: the setters no record carries (the hull, domain and
+   compute stages, views written through, streams out, constant windows, predication), getters, state blocks and lists over
+   the block, and rows that grow. Then out: `pipeline.js`, `slot-calls.js`, `stateblock.js`, step 2 for what is set.
 3. **Resources**: descriptions, Get*, Map and Unmap over `resources-rust`. Out: `resources.js`, and of `render.js` what the
    recording side has of it. It wants a pool of the run's memory that grows, and storage whose pages may be away.
 4. **States, shaders, queries, creation**. Out: `states.js`, `queries.js`, `device.js` on this side.
