@@ -29,7 +29,7 @@ import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
-import { joined, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
 import { openPosts } from './posts.js';
 import { linkedTo } from '../../../system/rust-module.js';
@@ -131,6 +131,8 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
 const SLEEP_MS = 20;
 const INFINITE = 0xffffffff;
 const WAIT_TIMEOUT = 0x102;
+/** What is read of the guest's clock (`clock.rs`). */
+const CLOCK_BYTES = (MACHINE_MS + 1) * 8;
 
 /** What `answers` says where the call's answer is in its record, and where its thread is to sleep
  * (`calls.rs`). */
@@ -513,7 +515,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const lastsFor = ms=>{
         const at = words.load(Word.CLOCK) * 4;
         const clock = clockAt?.byteOffset === at ? clockAt
-            : clockAt = new Float64Array(here.memory.buffer, at, MACHINE_MS + 1);
+            : clockAt = new Float64Array(bufferReaching(here.memory, at + CLOCK_BYTES), at,
+                CLOCK_BYTES / 8);
         // Its moment is counted from 1970, as every thread can.
         const now = clock[UPTIME_MS]
             + Math.max(0, sleep[1] + performance.timeOrigin - clock[MACHINE_MS]);
