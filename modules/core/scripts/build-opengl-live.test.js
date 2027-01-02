@@ -6120,12 +6120,13 @@ test('framebuffer ring validates an EXT name, keeps read separate and releases s
     assert.equal(get(0x8ca6), 0);
     gl.glBindFramebuffer(0x8d40, id);
     assert.equal(api.error(state, 0, 1), 0x502);
-    const all = gl.glGenFramebuffers(1024);
-    assert.equal(all.length, 1024);
-    assert.equal(gl.glGenFramebuffers(1).length, 0);
-    assert.equal(api.error(state, 0, 1), 0x505);
+    const all = gl.glGenFramebuffers(3000);
+    assert.equal(new Set(all).size, 3000);
+    assert.equal(gl.glGenFramebuffers(1)[0], 3001);
+    const held = blocks.size;
     gl.glDeleteFramebuffers(all);
     assert.equal(gl.glCreateFramebuffers(1)[0], 1);
+    assert.ok(blocks.size <= held);
     root.close();
     assert.equal(blocks.size, 0);
 });
@@ -8471,13 +8472,15 @@ test('all 38 packed guest attribute calls use the same signed and unsigned conve
 test('VAO storage is lazy, grows by one image per visited object and detaches recycled names',
     async t=>{
         const { gl, allocated } = await glslPair(t);
-        const start = allocated();
         const [a, b] = gl.glGenVertexArrays(2);
-        assert.equal(allocated()-start, 16384);
+        // Their names are the heap's; what is kept of each has a block of its own.
+        const start = allocated();
+        gl.glGenVertexArrays(100);
+        assert.equal(allocated()-start, 0);
         gl.glBindVertexArray(a);
-        assert.equal(allocated()-start, 16384+2*1088);
+        assert.equal(allocated()-start, 2*1088);
         gl.glBindVertexArray(b);
-        assert.equal(allocated()-start, 16384+3*1088);
+        assert.equal(allocated()-start, 3*1088);
         gl.glBindVertexArray(0);
         const [buffer] = gl.glGenBuffersARB(1);
         gl.glBindVertexArray(a);
@@ -9569,15 +9572,13 @@ test('active pipeline programs route uniform writes in JS, direct and worker GL'
     assert.equal(played.glGetError(), GL.NO_ERROR);
 });
 
-test('exhausted pipeline names leave the remaining reservations available', async t=>{
+test('pipeline names are given again, and go on past those in use', async t=>{
     const { gl } = await glslPair(t);
     const names = gl.genProgramPipelines(4095, false);
     assert.equal(names.at(-1), 4095);
     gl.glBindProgramPipeline(4095);
     gl.glDeleteProgramPipelines([1, 4094]);
-    assert.equal(gl.genProgramPipelines(3, true).length, 0);
-    assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
-    assert.deepEqual([...gl.genProgramPipelines(2, true)], [1, 4094]);
+    assert.deepEqual([...gl.genProgramPipelines(3, true)], [1, 4094, 4096]);
     assert.equal(gl.glGetIntegerv(GL.PROGRAM_PIPELINE_BINDING)[0], 4095);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });
@@ -10851,7 +10852,7 @@ test('sampler storage grows, keeps bindings and reuses Cellar space for new obje
         assert.equal(gl.getSamplerParameter(1, GL.TEXTURE_WRAP_S)[0], GL.REPEAT);
         gl.glBindSampler(15, 1);
     }
-    assert.equal(gl.glGenSamplers(16384).length, 0);
+    assert.equal(gl.glGenSamplers((1 << 20) + 1).length, 0);
     assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
     assert.equal(allocated(), before);
     assert.equal(owned.size, count+1);

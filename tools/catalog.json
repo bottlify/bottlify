@@ -2101,6 +2101,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-core-tables.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "What does each table of a fixed length in OpenGL's core in Rust do with one thing more than it holds?",
+   "command": "node tools/checks/check-core-tables.mjs [--list]",
+   "tests": [
+    "tools/checks/check-core-tables.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-block-words.mjs",
    "category": "checks",
    "kind": "check",

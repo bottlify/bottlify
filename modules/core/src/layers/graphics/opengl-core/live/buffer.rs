@@ -1398,6 +1398,7 @@ pub unsafe extern "C" fn gen_feedback(s: &mut State, count: i32, out: *mut u32, 
         }
     }
     if found < count as usize {
+        glsl::refuse("transform feedback objects past 4095 at once");
         fail(s, 0x505);
         return false;
     }
