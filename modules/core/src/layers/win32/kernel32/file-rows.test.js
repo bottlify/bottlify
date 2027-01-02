@@ -10,9 +10,7 @@ import { CHANGE_KINDS, CHANGE_WORDS } from '../../../system/change-kinds.js';
 import {
     BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, READERS, SIZE_LOW, WINDOW,
 } from './file-guest.js';
-import {
-    LARGE_BYTES, READS_BY_ONE, ROWS, WINDOW_BYTES, createFileRows, watchWriters,
-} from './file-rows.js';
+import { LARGE_BYTES, ROWS, WINDOW_BYTES, createFileRows, watchWriters } from './file-rows.js';
 
 /** Where the handles' words are. */
 const TABLE = 0x10000000;
@@ -161,12 +159,7 @@ test('of a read by itself the guest has the file pointer and no bytes, and seeks
     ()=>{
         const { open, read, given, guest, rows } = world();
         const file = open('C:\\a');
-        for (let count = 1; count < READS_BY_ONE; count++)
-        {
-            assert.equal(read(file, (count + 1) % 2 * 250_000), false);
-            assert.equal(given.size, 0, 'another thread may have it yet');
-        }
-        assert.equal(read(file, READS_BY_ONE % 2 === 0 ? 100_000 : 150_000), false);
+        assert.equal(read(file, 100_000), false);
         const row = given.get(4);
         assert.deepEqual([PLACE, BASE_LOW, LENGTH, SIZE_LOW].map(at=>guest.u32(row + at)),
             [0, 100_064, 0, SIZE]);
@@ -368,15 +361,11 @@ test('the seeks of an open that threads share are the host\'s, as its reads are:
     };
     const own = open('a');
     const shared = open('b');
-    for (let count = 1; count < READS_BY_ONE; count++)
-    {
-        assert.equal(seeks(own) || seeks(shared), false);
-    }
     assert.ok(seeks(own) && seeks(shared));
     readBy(2);
     assert.equal(seeks(shared), false);
     readBy(1);
-    for (let count = 0; count < READS_BY_ONE * 2; count++)
+    for (let count = 0; count < 20; count++)
     {
         assert.equal(seeks(shared), false, 'another has it still');
     }
@@ -385,4 +374,15 @@ test('the seeks of an open that threads share are the host\'s, as its reads are:
     read(shared, 0);
     readBy(2);
     assert.ok(read(shared, 64));
+});
+
+test('the reads by themselves are told apart: an open\'s first, the short, and where one was', ()=>{
+    const { rows, open, read } = world();
+    const [one, other] = [open('C:\\a'), open('C:\\a')];
+    read(one, 0);
+    read(one, 200_000, 8192);
+    read(other, 200_100);
+    read(open('C:\\b'), 200_100);
+    const { far, first, short, again } = rows.diagnostics();
+    assert.deepEqual({ far, first, short, again }, { far: 4, first: 3, short: 3, again: 1 });
 });

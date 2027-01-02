@@ -116,8 +116,9 @@ test('a store that waits on a held page is counted with how long it waited and b
     const lost = [];
     const holds = createPageHolds({ close: ()=>closable, open: ()=>{},
         lost: detail=>void lost.push(detail) });
-    assert.deepEqual(holds.figures(), { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
-        timedOut: 0, refused: 0, untested: 0, faulted: 0, raced: 0, rewritten: 0, holds: 0,
+    assert.deepEqual(holds.figures(), { held: 0, ranges: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
+        timedOut: 0, refused: 0, untested: 0, copied: 0, roomless: 0, faulted: 0, raced: 0,
+        rewritten: 0, rewrittenBytes: 0, holds: 0,
         refusedFor: '', waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');

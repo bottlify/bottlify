@@ -41,6 +41,8 @@ import { portOver } from '../src/layers/memory/pointers.fixture.js';
 import { glRun } from '../src/layers/graphics/opengl/run.fixture.js';
 import { roomy } from '../src/layers/cache/testing.fixture.js';
 
+/** Of a pipeline's table: where its textures, and the count of its vec4s, lie (shader.rs). */
+const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [2560, 2576, 2597];
 const url = new URL('../src/layers/graphics/opengl-core/live/renderer.wasm', import.meta.url);
 const module = new WebAssembly.Module(readFileSync(url));
 /** How many commands were played, negative where one of them was left out. */
@@ -58,7 +60,7 @@ const triangle = record('glDrawElements', 4, 3, 0x1405, 0, 0, 1, 2);
 /** The text `link` made, whose place is after the slots in its scratch. */
 /** The text of two ARB programs' pipeline, null where one is refused; `slots` gets its layout. */
 function linkArb({ state, wasm, memory }, slots, vertex, fragment){
-    let at = slots + 4096;
+    let at = slots + 4 * SLOT_WORDS;
     [vertex, fragment].forEach((text, stage)=>{
         const bytes = new TextEncoder().encode(text);
         new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
@@ -69,7 +71,7 @@ function linkArb({ state, wasm, memory }, slots, vertex, fragment){
     return size > 0 ? linkedText(memory, slots, size) : null;
 }
 const linkedText = (memory, slots, size)=>{
-    const text = new Uint32Array(memory.buffer, slots, 660)[658];
+    const text = new Uint32Array(memory.buffer, slots, SLOT_WORDS)[COUNT_AT + 2];
     return new TextDecoder().decode(new Uint8Array(memory.buffer, text, size).slice());
 };
 
@@ -116,7 +118,7 @@ function context(heap = false, objects = false){
     const params = layout + 65536;
     const indices = params + 8388608;
     const input = new Uint32Array(memory.buffer, data, 16384);
-    const vectors = new Uint32Array(memory.buffer, layout + 656*4, 1);
+    const vectors = new Uint32Array(memory.buffer, layout + COUNT_AT*4, 1);
     vectors[0] = 9;
     wasm.init(state, 640, 480);
     wasm.targets(state, params, indices);
@@ -177,7 +179,7 @@ test('EXT back face selected before enabling two-sided stencil survives the swit
 
 test('a new sampler changes a binding while the vertex layout is reused', ()=>{
     const c = context();
-    new Uint32Array(c.memory.buffer, c.layout + 640*4, 8)[0] = 1;
+    new Uint32Array(c.memory.buffer, c.layout + TEXTURES_AT*4, 8)[0] = 1;
     assert.equal(c.play(record('glBindTexture', 0xde1, 13), triangle,
         record('glTexParameteri', 0xde1, 0x2802, 0x812f), triangle), 4);
     assert.equal(c.draws[0][0], c.draws[1][0]);
@@ -230,7 +232,7 @@ test('the fixed shader packs only live fields and respects dynamic offset alignm
     new Uint32Array(c.memory.buffer, c.layout, 2).set([COLOUR, 1]);
     assert.equal(c.play(triangle, record('glColor4f', ...floats(1, 0, 0, 1)), triangle), 3);
     assert.equal(c.draws[1][2], 512);
-    c.vectors[0] = 129;
+    c.vectors[0] = 513;
     assert.ok(c.play(triangle) < 0);
 });
 
@@ -395,6 +397,27 @@ test('stencil draw lists restore state across a long pass split', ()=>{
     assert.equal(fake.count('drawIndexed'), 481);
     assert.equal(fake.count('submit'), 1);
     assert.deepEqual(fake.errors, []);
+    target.close();
+});
+
+test('a clear of a part among the draws leaves a long pass as long as it was', ()=>{
+    const { play, target, fake } = sink(undefined, true);
+    play(0, record('glBindBuffer', GL.ARRAY_BUFFER, 1),
+        record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
+        record('glVertexPointer', 3, GL.FLOAT, 0, 0),
+        record('glEnableClientState', GL.VERTEX_ARRAY), record('glEnable', GL.STENCIL_TEST),
+        record('glStencilFunc', GL.GEQUAL, 128, 255), record('glEnable', GL.SCISSOR_TEST));
+    // As Doom 3's lights: each clears the stencil where it reaches, and draws.
+    for (let light = 0; light < 30; light++)
+    {
+        play(0, record('glScissor', light, light, 400, 300),
+            record('glClear', GL.STENCIL_BUFFER_BIT), ...Array(20).fill(triangle));
+    }
+    play(0, record(1005));
+    assert.equal(fake.count('drawIndexed'), 600);
+    // Safari loses the reference from a pass's 511th draw on, which the fake device refuses.
+    assert.deepEqual(fake.errors, []);
+    assert.deepEqual([fake.count('beginRenderPass'), fake.count('submit')], [2, 1]);
     target.close();
 });
 
@@ -846,16 +869,16 @@ test('Rust links fixed and ARB stages and rejects an unknown instruction', ()=>{
     const c = context(true);
     const { memory, play } = c;
     const at = 20 << 20;
-    const slots = new Uint32Array(memory.buffer, at, 660);
+    const slots = new Uint32Array(memory.buffer, at, SLOT_WORDS);
     play(record('glBindBuffer', 0x8892, 1), record('glVertexPointer', 3, 0x1406, 12, 0),
         record('glEnableClientState', 0x8074), triangle);
     assert.ok(linkArb(c, at, '', ''));
-    assert.equal(slots[656], 6);
+    assert.equal(slots[COUNT_AT], 6);
     const text = linkArb(c, at, '!!ARBvp1.0\nOPTION ARB_position_invariant; MOV result.color,'
         + ' vertex.color; END',
     '!!ARBfp1.0\nTEMP a; TEX a, fragment.texcoord[0], texture[1], 2D;'
         + ' MUL result.color, a, program.env[0]; END');
-    assert.equal(slots[641], 1);
+    assert.equal(slots[TEXTURES_AT + 1], 1);
     assert.match(text, /textureSample/);
     assert.equal(linkArb(c, at, '', '!!ARBfp1.0\nBOGUS result.color, fragment.color; END'), null);
 });
@@ -2500,6 +2523,179 @@ test('a store is made on the GPU at its first use, and one written in part shows
     assert.deepEqual(drawn(), Array(9).fill(0));
     play(0, given(36, 3));
     assert.deepEqual(drawn(), Array(9).fill(3));
+    assert.deepEqual(fake.errors, []);
+    target.close();
+});
+
+/**
+ * What each draw of a run reads of its buffer as its submit comes, beside what was there at its
+ * call: `expect` is told of a draw as it is made, `check` compares those sent since.
+ */
+function readingDraws(fake){
+    const due = [];
+    let seen = 0;
+    const counts = { submits: 0, draws: 0 };
+    const check = ()=>{
+        let vertices = null;
+        let elements = null;
+        let format = '';
+        for (; seen < fake.calls.length; seen++)
+        {
+            const call = fake.calls[seen];
+            if (call.op === 'beginRenderPass')
+            {
+                vertices = elements = null;
+            }
+            else if (call.op === 'setVertexBuffer' && call.slot === 0)
+            {
+                vertices = call;
+            }
+            else if (call.op === 'setIndexBuffer')
+            {
+                ({ buffer: elements, format } = call);
+            }
+            else if (call.op === 'draw' || call.op === 'drawIndexed')
+            {
+                const { stride, points, what } = due.shift();
+                const [count, , first] = call.args;
+                const { bytes } = vertices.buffer;
+                const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+                const list = call.op === 'draw' ? null : new (format === 'uint16' ? Uint16Array
+                    : Uint32Array)(elements.bytes.buffer, elements.bytes.byteOffset);
+                assert.equal(count, points.length, what);
+                points.forEach((point, k)=>{
+                    const at = vertices.offset + stride * (list ? list[first + k] : first + k);
+                    point.forEach((value, c)=>value === null
+                        || assert.equal(words.getUint8(at + c), value, `${what}, vertex ${k}`));
+                });
+                counts.draws++;
+            }
+        }
+    };
+    const { submit } = fake.queue;
+    fake.queue.submit = lists=>{
+        counts.submits++;
+        check();
+        return submit(lists);
+    };
+    return { expect: draw=>due.push(draw), counts, left: ()=>due.length };
+}
+
+test('a draw reads a buffer as it was at its call, whatever is written between the draws', ()=>{
+    let kept = 0;
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        let state = seed * 2654435761 >>> 0;
+        const random = n=>{
+            state = Math.imul(state ^ state >>> 15, 2246822519) + 0x9e3779b9 >>> 0;
+            return (state >>> 8) % n;
+        };
+        const { play, target, fake } = sink(undefined, true);
+        const draws = readingDraws(fake);
+        const SIZE = 2048;
+        /** The program's buffers: a byte, or null for one it never gave. */
+        const held = new Map([[1, Array(SIZE).fill(null)], [2, Array(SIZE).fill(null)],
+            [3, Array(256).fill(0)]]);
+        const targetOf = id=>(id === 3 ? GL.ELEMENT_ARRAY_BUFFER : GL.ARRAY_BUFFER);
+        const give = (id, at, size, value)=>{
+            const bytes = Uint8Array.from({ length: size + 3 & ~3 }, (_, k)=>value(k));
+            held.get(id).splice(at, size, ...bytes.subarray(0, size));
+            return record('glBufferSubData', targetOf(id), at, size, 0x1000,
+                ...new Uint32Array(bytes.buffer));
+        };
+        const sized = id=>{
+            held.get(id).fill(null);
+            return record('glBufferData', targetOf(id), SIZE, 0, GL.STREAM_DRAW);
+        };
+        play(0, record('glBindBuffer', GL.ELEMENT_ARRAY_BUFFER, 3),
+            record('glBufferData', GL.ELEMENT_ARRAY_BUFFER, 256, 0, GL.STREAM_DRAW),
+            give(3, 0, 256, k=>(k & 1 ? 0 : (k >> 1) % 23)),
+            ...[1, 2].flatMap(id=>[record('glBindBuffer', GL.ARRAY_BUFFER, id), sized(id)]),
+            record('glEnableClientState', GL.VERTEX_ARRAY));
+        let cursor = 0;
+        let writes = 0;
+        for (let step = 0; step < 90; step++)
+        {
+            const id = 1 + random(2);
+            const calls = [record('glBindBuffer', GL.ARRAY_BUFFER, id)];
+            const kind = random(20);
+            if (kind < 1)
+            {
+                calls.push(sized(id));
+            }
+            else if (kind < 3)
+            {
+                calls.push(give(3, 2 * random(100), 2 * (1 + random(20)),
+                    k=>(k & 1 ? 0 : random(23))));
+                writes++;
+            }
+            else if (kind < 10)
+            {
+                // Most at rising places, as a vertex cache of a frame has them; some anywhere.
+                const size = 1 + random(160);
+                const at = random(4) ? cursor : random(SIZE - size);
+                cursor = at + size > SIZE - 200 ? 0 : at + size + random(9);
+                calls.push(give(id, at, size, ()=>random(256)));
+                writes++;
+            }
+            else if (kind < 11)
+            {
+                calls.push(record(1005));
+            }
+            else
+            {
+                const stride = [12, 16, 20][random(3)];
+                const offset = 4 * random(60);
+                const how = random(3);
+                const count = 3 * (1 + random(4));
+                const first = random(how ? 40 : 20);
+                const ring = Array.from({ length: count }, ()=>random(40));
+                const list = how === 0 ? null : how === 1 ? ring
+                    : Array.from({ length: count }, (_, k)=>held.get(3)[2 * (first + k)]);
+                calls.push(record('glVertexPointer', 3, GL.FLOAT, stride, offset),
+                    record('glBindBuffer', GL.ELEMENT_ARRAY_BUFFER, how === 1 ? 0 : 3),
+                    how === 0 ? record('glDrawArrays', GL.TRIANGLES, first, count)
+                        : how === 1 ? record('glDrawElements', GL.TRIANGLES, count,
+                            GL.UNSIGNED_INT, 0, ...ring)
+                            : record('glDrawElements', GL.TRIANGLES, count, GL.UNSIGNED_SHORT,
+                                2 * first),
+                    record('glBindBuffer', GL.ELEMENT_ARRAY_BUFFER, 3));
+                draws.expect({ stride, what: `seed ${seed}, step ${step}, way ${how}`,
+                    points: Array.from({ length: count }, (_, k)=>{
+                        const at = offset + stride * (list ? list[k] : first + k);
+                        return held.get(id).slice(at, at + 12);
+                    }) });
+            }
+            assert.ok(play(0, ...calls) > 0);
+        }
+        play(0, record(1005));
+        assert.equal(draws.left(), 0);
+        assert.deepEqual(fake.errors, []);
+        kept += writes - draws.counts.submits;
+        target.close();
+    }
+    assert.ok(kept > 1000, `${kept} writes sent nothing`);
+});
+
+test('a buffer filled at rising places between its draws sends the frame once', ()=>{
+    const { play, target, fake } = sink(undefined, true);
+    const to = GL.ARRAY_BUFFER;
+    play(0, record('glBindBuffer', to, 1), record('glBufferData', to, 65536, 0, GL.STREAM_DRAW),
+        record('glEnableClientState', GL.VERTEX_ARRAY));
+    /** The submits and the passes of a frame of so many writes, each drawn from. */
+    const frame = ()=>{
+        const before = ['submit', 'beginRenderPass'].map(op=>fake.count(op));
+        for (let k = 0; k < 100; k++)
+        {
+            play(0, record('glBufferSubData', to, k * 36, 36, 0x1000, ...Array(9).fill(k)),
+                record('glVertexPointer', 3, GL.FLOAT, 0, k * 36), triangle);
+        }
+        play(0, record(1005));
+        return ['submit', 'beginRenderPass'].map((op, k)=>fake.count(op) - before[k]);
+    };
+    // The first write under a draw has the buffer looked at by its bytes from then on.
+    assert.deepEqual(frame(), [2, 2]);
+    assert.deepEqual([frame(), frame()], [[1, 1], [1, 1]]);
     assert.deepEqual(fake.errors, []);
     target.close();
 });
@@ -5288,6 +5484,90 @@ test('six user planes store the inverse transpose at call time and keep f64 repl
     check('glIsEnabled', 0x3005);
     check('glClipPlane', 0x3006, source);
     check('glGetClipPlane', 0x2fff, out);
+});
+
+test('ARB texts are taken and refused alike, right ones and ones with a word wrong', async t=>{
+    /** @type {any[]} */
+    let clients = [];
+    const random = (seed=>n=>{
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return Math.floor(seed / 2 ** 32 * n);
+    })(20270102);
+    const one = list=>list[random(list.length)];
+    const masks = ['', '', '.x', '.xyz', '.yw', '.w'];
+    /** By how many sources each takes, and those of scalars. */
+    const shapes = (names, count, scalar)=>names.split(' ').map(op=>[op, count, scalar]);
+    const both = [...shapes('ABS FLR FRC LIT MOV', 1), ...shapes('ADD DP3 DP4 DPH DST MAX MIN', 2),
+        ...shapes('MUL SGE SLT SUB XPD', 2), ['MAD', 3], ...shapes('EX2 LG2 RCP RSQ', 1, true),
+        ['POW', 2, true]];
+    const ofVertex = [...both, ...shapes('EXP LOG', 1, true)];
+    const ofFragment = [...both, ...shapes('CMP LRP', 3), ...shapes('COS SIN SCS', 1, true)];
+    const state = ['light[1].position', 'light[0].diffuse', 'material.ambient',
+        'material.back.specular', 'matrix.mvp.row[2]', 'matrix.modelview.inverse.row[1]',
+        'matrix.texture[3].transpose.row[0]', 'fog.color', 'fog.params', 'lightmodel.ambient',
+        'lightprod[2].front.diffuse', 'clip[1].plane', 'texenv[1].color', 'texgen[0].eye.s',
+        'point.size', 'depth.range', 'light[2].spot.direction'];
+    /** A program as the grammar has it, by words. */
+    const made = vertex=>{
+        const lines = [];
+        if (random(4) === 0)
+        {
+            lines.push(vertex ? 'OPTION ARB_position_invariant' : one(['OPTION ARB_fog_exp',
+                'OPTION ARB_precision_hint_fastest']));
+        }
+        lines.push('TEMP r0 , r1', 'PARAM c = { 1 , - 0.5 , .25 }', 'PARAM p = program.local[ 3 ]',
+            'PARAM m[4] = { state.matrix.projection }',
+            'PARAM n[] = { program.env[2..4] , { 1 } , 2.5 }',
+            `ATTRIB in0 = ${vertex ? 'vertex.texcoord[2]' : 'fragment.texcoord[2]'}`,
+            `OUTPUT out0 = ${vertex ? 'result.texcoord[1]' : 'result.color'}`, 'ALIAS s = r1');
+        vertex && lines.push('ADDRESS a0', 'ARL a0.x , c.y');
+        const source = scalar=>{
+            const from = one(['r0', 's', 'c', 'p', 'm[2]', 'n[1]', 'in0', '{ 1 , 2 }',
+                'program.env[7]', `state.${one(state)}`, ...vertex
+                    ? ['m[a0.x + 1]', 'vertex.normal'] : ['fragment.color', 'fragment.position']]);
+            return `${one(['', '', '- ', '+ '])}${from}${scalar ? one(['.x', '.w', '.y'])
+                : one(['', '', '.x', '.wzyx', '.xxyy'])}`;
+        };
+        const to = ()=>one(['r0', 's', 'out0', vertex ? 'result.color' : 'r1']) + one(masks);
+        for (let n = 1 + random(8); n > 0; n--)
+        {
+            const [op, count, scalar] = one(vertex ? ofVertex : ofFragment);
+            lines.push(`${op}${!vertex && random(4) === 0 ? '_SAT' : ''} ${to()} , ${
+                Array.from({ length: count }, ()=>source(scalar)).join(' , ')}`);
+        }
+        lines.push(`SWZ ${to()} , ${one(['r0', 'c', 'in0'])} , x , - 1 , - y , 0`);
+        vertex || lines.push(`${one(['TEX', 'TXP', 'TXB'])} ${to()} , ${source()} , texture[${
+            random(8)}] , ${one(['2D', 'CUBE', '3D', 'RECT', '1D'])}`, `KIL ${source()}`);
+        return `${vertex ? '!!ARBvp1.0' : '!!ARBfp1.0'}\n${lines.join(' ;\n')} ;\nEND`;
+    };
+    const words = ['r0', ',', ';', '.x', '5', 'c', '{', '}', '-', 'MOV', 'result.color',
+        'TEMP', 'END', 'a0.x', 'fragment.color', 'vertex.position', '2D', '0.5', '[', ']', '.xy',
+        '#', 'OPTION'];
+    let [taken, refused] = [0, 0];
+    for (let k = 0; k < 1200; k++)
+    {
+        // Nothing is given back of a fixture's memory.
+        clients = k % 60 ? clients : await libraries(t);
+        const vertex = random(2) === 0;
+        let text = made(vertex);
+        if (k % 2)
+        {
+            const parts = text.split(' ');
+            const at = 1 + random(parts.length - 1);
+            parts.splice(at, random(2), ...random(3) ? [one(words)] : []);
+            text = parts.join(' ');
+        }
+        const target = vertex ? 0x8620 : 0x8804;
+        const answers = clients.slice(0, 2).map(({ call, bytes })=>{
+            bytes.set(new TextEncoder().encode(text), 0x3000);
+            call('glProgramStringARB', target, 0x8875, text.length, 0x3000);
+            return call('glGetError');
+        });
+        assert.equal(answers[1], answers[0], text);
+        k % 2 || assert.equal(answers[1], 0, text);
+        answers[0] ? refused++ : taken++;
+    }
+    assert.ok(taken > 600 && refused > 300, `${taken} taken and ${refused} refused`);
 });
 
 test('ARB fog links the raw coordinate separately from fixed fog visibility', ()=>{

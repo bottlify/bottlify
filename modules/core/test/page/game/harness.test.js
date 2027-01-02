@@ -29,6 +29,7 @@ import { soundMemory, soundRun } from '../../../src/layers/audio/output/sound.fi
 import { createApp } from '../../../src/app.js';
 import { executorRow } from '../../../src/layers/cpu/module.js';
 import { buildExe } from '../../../../../tools/fixtures/make-pe.mjs';
+import { createPageHolds } from '../../../src/layers/memory/internal/page-holds.js';
 import { waitingParent } from '../../../../../tools/fixtures/spawn-program.mjs';
 import { describeAway } from '../../../../../tools/lib/run-report.mjs';
 
@@ -604,4 +605,11 @@ test('the report keeps what an executor said of itself, the one that answered no
     assert.equal(kept.cork, null);
     assert.match(String(kept.answer), /^not answered yet/);
     assert.deepEqual(kept.brief, { agoMs: 9 });
+});
+
+test('a report keeps the whole table of the pages held: one with a counter more than it took was'
+    + ' left out, and said to be not measured', ()=>{
+    const pageHolds = createPageHolds({ close: ()=>true, open: ()=>{}, lost: ()=>{} }).figures();
+    const [memory] = scalars([{ name: 'memory', status: 'ready', metrics: { pageHolds } }]);
+    assert.deepEqual(memory.metrics.pageHolds, pageHolds);
 });

@@ -573,11 +573,12 @@ export function createMemoryModule(){
                  * @param {number} address @param {number} length  page-aligned
                  * @param {import('./internal/page-holds.js').PageReader} reader
                  * @param {boolean} [anyway]  a range written soon again too (`rewritten`)
+                 * @param {boolean} [short]  one its reader copies at once
                  * @returns {{ lend: number, rewritten?: boolean } | null}  the hold, told
                  *     the lend it is for
                  */
-                holdPages: (address, length, reader, anyway)=>(live() ? holds.hold(address,
-                    length, reader, anyway) : null),
+                holdPages: (address, length, reader, anyway, short)=>(live()
+                    ? holds.hold(address, length, reader, anyway, short) : null),
                 /**
                  * Has `come` called once, before anyone first reads or writes a byte of the range:
                  * the program on any executor, whose reads have to be tested for it

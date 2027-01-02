@@ -85,6 +85,10 @@
   format are not made on the device; a texture sampled by a draw into a framebuffer it is attached
   to samples black, except the depth of the depth-stencil attachment of a draw that writes no
   depth (its stencil it may still write), which is read (nearest, as every depth texture sampled without comparison).
+- ARB assembly programs (`GL_ARB_vertex_program`, `GL_ARB_fragment_program`) are taken whole but for
+  the tracked matrices `state.matrix.program[n]`, palette matrices and vertex weights, which are
+  refused as the program is given, with the byte they are at. NVIDIA's and ATI's program extensions
+  are not in the extension string.
 - OpenGL SPIR-V shaders (`glShaderBinary` with `GL_SHADER_BINARY_FORMAT_SPIR_V`,
   `glSpecializeShader`) are written back as GLSL and compiled as a source shader is, so they take
   what GLSL takes here and no more. Refused at specialization, with the reason in the shader's log:

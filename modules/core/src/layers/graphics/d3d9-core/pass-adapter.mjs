@@ -27,7 +27,8 @@ export function passState(stats){
     // What was set last, as the words it came by: a fraction kept as a number is made anew each
     // time. A bit says that the pass has it.
     const last = new Int32Array(12);
-    let known = 0;
+    // And the stencil reference the pass's draws go by, and how many slots have a stream.
+    let known = 0, reference = 0, used = 0;
     /** Whether the pass has these words at a place of `last` already; it has them from now on.
      * @param {number} place @param {Int32Array} words @param {number} at @param {number} count */
     const has = (place, words, at, count)=>{
@@ -46,12 +47,13 @@ export function passState(stats){
     const uniform = new Uint32Array(3), second = new Uint32Array(3);
     const streams = Array(16).fill(null);
     const offsets = new Uint32Array(16);
-    let used = 0;
     stats.gpuSets = stats.gpuSkipped = 0;
     return {
         /** @param {any} next */
         begin(next){
             pass = next;
+            // A clear among its draws begins what is known anew, and no pass.
+            reference = next ? reference : 0;
             pipeline = index = undefined;
             known = 0;
             groups[0] = groups[1] = groups[2] = null;
@@ -72,10 +74,10 @@ export function passState(stats){
             stats.gpuSets++;
         },
         /** Whether the pass was given a stencil reference that a new one has not. */
-        referenced: ()=>(known & 1 << STENCIL) !== 0 && last[STENCIL] !== 0,
+        referenced: ()=>reference !== 0,
         /** @param {Int32Array} words @param {number} at */
         setStencilReference(words, at){
-            has(STENCIL, words, at, 1) || pass.setStencilReference(words[at]);
+            has(STENCIL, words, at, 1) || pass.setStencilReference(reference = words[at]);
         },
         /**
          * @param {Int32Array} words  the box, then the depths as the same words of `floats`

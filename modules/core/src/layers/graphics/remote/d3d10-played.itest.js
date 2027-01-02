@@ -45,7 +45,7 @@ import {
 } from './played-fixtures.js';
 
 test('a refused allocation leaves the next address for the same request on both devices', async()=>{
-    const guest = await guestMemory();
+    const guest = await guestMemory(32, undefined, true);
     /** @type {number[]} */
     const seen = [];
     /** @param {import('../d3d10/device.js').DeviceOptions} options */
@@ -67,7 +67,7 @@ test('a ring\'s run is played from a copy, a whole ring\'s too, where an update 
     + ' place', async()=>{
     // The ring is cleared as soon as the run was sent, and the played side may read it after: a run
     // of exactly the ring's 64 KB was lent, found cleared, and ended the drawing.
-    const guest = await guestMemory();
+    const guest = await guestMemory(32, undefined, true);
     const at = guest.storage.allocate(COMMAND_RING_BYTES);
     const { setBytes } = guest.shared.raw;
     /** @type {string[]} */
@@ -104,7 +104,7 @@ test('a ring\'s run is played from a copy, a whole ring\'s too, where an update 
 
 test('a block a call reads and lets go of is read before the heap has it, whatever records it',
     async()=>{
-        const guest = await guestMemory();
+        const guest = await guestMemory(32, undefined, true);
         const { memory } = guest.storage;
         /** @type {string[]} */
         const seen = [];
@@ -159,7 +159,7 @@ async function run(seed, steps, recorded, bits, shaders, live){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const guest = await guestMemory(bits);
+    const guest = await guestMemory(bits, undefined, true);
     /** @type {string[]} */
     const divergences = [];
     const drawing = {

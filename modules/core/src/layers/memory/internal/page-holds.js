@@ -163,14 +163,15 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
     let making = null;
     let makingSpent = false;
     /**
-     * Bytes held so far; stores that waited on a held page, the milliseconds they
-     * waited in all and at most; waits past their limit; holds refused (a page that
-     * could not be closed); holds over pages whose stores test none (`untested`); the
-     * program's accesses that found a page held (`faulted`), those of them a lend still
-     * read (`raced`), and the ranges not held for one such before (`rewritten`).
+     * Bytes held so far, in how many ranges; stores that waited, their milliseconds in all and
+     * at most, and those past their limit; holds refused, and over pages whose stores test none
+     * (`untested`); short ranges copied as they were lent, and held for no room (`roomless`); the
+     * program's accesses that found a page held (`faulted`), of them a lend still read (`raced`),
+     * and the ranges copied for one such before, with the bytes of their pages (`rewritten`).
      */
-    const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0,
-        untested: 0, faulted: 0, raced: 0, rewritten: 0 };
+    const figures = { held: 0, ranges: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0,
+        refused: 0, untested: 0, copied: 0, roomless: 0, faulted: 0, raced: 0, rewritten: 0,
+        rewrittenBytes: 0 };
     /** The holds refused, by why. @type {Record<string, number>} */
     const refusedFor = {};
     /** The stores that waited and their milliseconds, by what the lend was. @type {Record<string, { waited: number, ms: number }>} */
@@ -416,16 +417,16 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         /** Before closing a region, changing its protection or tearing the machine down. */
         finishWrite: ()=>writer?.finish(),
         /**
-         * Holds whole pages while `reader` reads them: the hold, whose `lend` the caller
-         * sets once it lent the range. One marked `untested` (no store stops there) or, unless
-         * `anyway`, `REWRITTEN` closes nothing; null where they cannot be held.
+         * Holds whole pages while `reader` reads them: the hold, whose `lend` the caller sets once
+         * it lent the range. One marked `untested` (no store stops there) or `REWRITTEN` closes
+         * nothing; null where they cannot be held. `short` is one its reader copies at once;
+         * `anyway`, one to hold all the same.
          *
          * @param {number} address @param {number} length  page-aligned
-         * @param {PageReader} reader
-         * @param {boolean} [anyway]
+         * @param {PageReader} reader @param {boolean} [anyway] @param {boolean} [short]
          * @returns {Hold | typeof REWRITTEN | null}
          */
-        hold(address, length, reader, anyway = false){
+        hold(address, length, reader, anyway = false, short = false){
             if (address % 4096 !== 0 || length % 4096 !== 0 || length <= 0)
             {
                 throw new Error(`memory: a hold of 0x${length.toString(16)} bytes at`
@@ -442,6 +443,17 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             readers.includes(reader) || readers.push(reader);
             reader.look = lookEnded;
             lookAt(LOOKED_AT);
+            if (short && !anyway)
+            {
+                figures.copied++;
+                return REWRITTEN;
+            }
+            if (short)
+            {
+                // Asked for again: the copy counted was not made.
+                figures.copied--;
+                figures.roomless++;
+            }
             if (untested(address, length))
             {
                 figures.untested++;
@@ -450,6 +462,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             if (!anyway && copiedInstead(address, length))
             {
                 figures.rewritten++;
+                figures.rewrittenBytes += length;
                 return REWRITTEN;
             }
             const answer = close(address, length);
@@ -463,6 +476,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             put(hold);
             making = hold;
             figures.held += length;
+            figures.ranges++;
             return hold;
         },
         /**
