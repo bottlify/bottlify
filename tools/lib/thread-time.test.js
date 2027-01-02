@@ -98,7 +98,8 @@ test('work is told apart: ours with the language\'s it called, wasm, the browser
         [[['(idle)', '']], 100], [[['(garbage collector)', '']], 10], [[['(program)', '']], 20],
         [[ours], 30], [[ours, ['set', '']], 5], [[ours, ['get', ''], ['next', '']], 5],
         [[ours, ['load', '']], 7], [[ours, ['writeBuffer', '']], 13],
-        [[ours, ['wasm-to-js', '']], 3], [[['r00401000', 'wasm://wasm/1']], 200],
+        [[ours, ['wasm-to-js', '']], 3], [[['r00401000', 'wasm://wasm/1']], 150],
+        [[['wasm-function[12]', 'http://x/modules/core/src/renderer.wasm']], 50],
         [[ours, ['writeBuffer', 'http://x/modules/core/src/fake-device.fixture.js']], 2],
         [[['small', 'http://x/cellar/src/bell.js', 4]], 1], [[ours, ['somethingNew', '']], 4]]);
     const { parts, apis, ours: listed, unknown, built } = workOf(profile);

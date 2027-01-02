@@ -229,7 +229,8 @@ export function workOf(profile){
             }
         }
         const url = String(frame.url);
-        if (url.startsWith('wasm://') || /^wasm/.test(url))
+        // One compiled as it was fetched goes by its file's address, not by V8's own.
+        if (url.startsWith('wasm://') || /\.wasm(?:$|[?#:])/.test(url))
         {
             parts.wasm += ms;
             return;
