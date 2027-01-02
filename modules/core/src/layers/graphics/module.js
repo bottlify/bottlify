@@ -2265,7 +2265,7 @@ export function createGraphicsModule(){
                 opengl: guarded('opengl', ()=>state.seam.opengl),
 
                 /**
-                 * The Direct3D 8 and 9 and OpenGL command rings played where they hold
+                 * The command rings of Direct3D 8 to 11 and OpenGL played where they hold
                  * `RING_DRAIN_BYTES` or more: called between the engine's turns.
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
