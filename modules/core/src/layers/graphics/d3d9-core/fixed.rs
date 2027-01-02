@@ -69,7 +69,8 @@ impl Fixed {
         matrices: File::EMPTY,
         lights: File::EMPTY,
         planes: [[0; 4]; 6],
-        material: MATERIAL,
+        // A number here would have all of it written out in the module's file: `reset` sets it.
+        material: [0; 17],
     };
     pub fn matrix(&mut self, kind: u32, words: &[u32], compose: bool) -> Checked<&[u32; 16]> {
         let current = self.matrices.place(kind, IDENTITY.map(f32::to_bits))?;

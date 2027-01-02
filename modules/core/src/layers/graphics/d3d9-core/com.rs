@@ -26,14 +26,14 @@ type Entry = [u32; 5];
 #[repr(C)]
 pub struct Changes {
     len: usize,
-    entries: [Entry; KEYS + MAX_OPS + 17],
+    entries: [Entry; KEYS + MAX_NAMING + 17],
     at: [usize; KEYS],
     scene: u32,
     unbind: u32,
 }
 static mut CHANGES: Changes = Changes {
     len: 0,
-    entries: [[0; 5]; KEYS + MAX_OPS + 17],
+    entries: [[0; 5]; KEYS + MAX_NAMING + 17],
     at: [0; KEYS],
     scene: 0,
     unbind: 0,
