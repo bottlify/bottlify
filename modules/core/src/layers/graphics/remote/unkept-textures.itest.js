@@ -7,7 +7,7 @@
 /**
  * The gate of textures whose bytes are the GPU's alone (`d3d10/render.js`, `unkept`): seeded
  * programs that make, update, copy, map and let go of textures, every read of a staging one held
- * to a model that keeps all bytes and does each call as it is made. Drawn here, and recorded and
+ * to a model that keeps all bytes and does each call as it is made. Recorded, and
  * played on another device; the program's bytes are overwritten as each call returns.
  */
 
@@ -20,12 +20,13 @@ import {
 } from '../d3d10/constants.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { GuestSpan } from '../internal/guest-span.js';
+import { watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
-import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
+import { recordedDirect3D10 } from './d3d10.js';
+import { PLAY } from './plays-d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';
-import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 /** Bytes of a texel or block, texels along a block's side; `with`: copied to
  * and from; `kept`: its bytes are held here too. */
@@ -44,12 +45,14 @@ const PROGRAM_AT = 0x800;
 const PROGRAM_BYTES = 0xf000;
 
 /**
- * @param {number} seed @param {boolean} recorded @param {boolean} eleven
+ * @param {number} seed @param {boolean} eleven
  * @param {32 | 64} bits  the program's width
  */
-async function run(seed, recorded, eleven, bits){
+async function run(seed, eleven, bits){
     const pick = random(seed);
-    const gpu = createFakeDevice();
+    const gpu = createFakeDevice({ features: ['texture-compression-bc', 'float32-filterable'] });
+    // The core copies bytes that are no whole words by a shader, which a fake GPU has to be taught.
+    watchDraws(gpu, ()=>undefined);
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{}, now: ()=>0 });
     const guest = await guestMemory(bits);
@@ -61,18 +64,14 @@ async function run(seed, recorded, eleven, bits){
     /** @param {typeof rooms} from */
     const holding = from=>({ holds: (/** @type {string} */ name, /** @type {number} */ length,
         /** @type {boolean | undefined} */ whole)=>from.hold(name, length, whole) });
-    const drawing = { ...holding(rooms), backend, ...drawnInJavaScript,
+    const drawing = { ...holding(rooms), backend,
         compressedTextures: true,
-        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) };
-    const root = recorded
-        ? recordedDirect3D10(createDirect3D10, { ...holding(own), compressedTextures: true,
-            guest: guest.storage, run: devicesRun, holdPages: guest.shared.holdPages },
-        playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
-            borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
-        guest.shared))
-        : createDirect3D10({ ...drawing, guest: guest.storage });
+    const root = recordedDirect3D10(createDirect3D10, { ...holding(own), compressedTextures: true,
+        guest: guest.storage, run: devicesRun, holdPages: guest.shared.holdPages },
+    playedAtOnce(PLAY.d3d10({ ...drawing, gpuDevice: gpu.device,
+        borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }), guest.shared));
     const made = /** @type {any} */ ({ wantDevice: true, wantContext: true });
     assert.equal(eleven ? root.CreateDevice11(null, 1, null, 0, null, made)
         : root.CreateDevice(null, 0, null, 0, D3D10_SDK_VERSION, made), S_OK);
@@ -367,25 +366,21 @@ async function run(seed, recorded, eleven, bits){
     assert.deepEqual(Object.keys(own.figures().byName), [], 'the recording side keeps nothing');
 }
 
-for (const recorded of [false, true])
-{
-    test(`textures the GPU alone keeps read back as if all were kept, ${recorded
-        ? 'recorded and played' : 'drawn here'}`, async()=>{
-        for (let seed = 1; seed <= 24; seed++)
-        {
-            await run(seed, recorded, seed % 2 === 0, seed % 3 === 0 ? 64 : 32);
-        }
-    });
-}
+test('textures the GPU alone keeps read back as if all were kept', async()=>{
+    for (let seed = 1; seed <= 24; seed++)
+    {
+        await run(seed, seed % 2 === 0, seed % 3 === 0 ? 64 : 32);
+    }
+});
 
 /**
  * A level's loading as a game makes it: STAGING textures the program only writes, made with first
  * bytes, copied out of whole and by a box, and let go of, where the cache has no run over 1 MiB.
  *
- * @param {boolean} recorded @param {32 | 64} bits
+ * @param {32 | 64} bits
  */
-async function loads(recorded, bits){
-    const gpu = createFakeDevice();
+async function loads(bits){
+    const gpu = createFakeDevice({ features: ['texture-compression-bc', 'float32-filterable'] });
     const guest = await guestMemory(bits, 32 << 20);
     /** @type {string[]} */
     const said = [];
@@ -397,19 +392,15 @@ async function loads(recorded, bits){
         return length <= 1 << 20 ? { bytes: new Uint8Array(length), release: ()=>{} } : null;
     });
     const holds = rooms.hold;
-    const drawing = { holds, ...drawnInJavaScript, compressedTextures: true,
+    const drawing = { holds, compressedTextures: true,
         backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
             presentTo: ()=>{}, now: ()=>0 }),
-        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
             void said.push(detail) };
-    const root = recorded
-        ? recordedDirect3D10(createDirect3D10, { holds, compressedTextures: true,
-            guest: guest.storage, run: devicesRun, holdPages: guest.shared.holdPages },
-        playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
-            borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
-        guest.shared))
-        : createDirect3D10({ ...drawing, guest: guest.storage });
+    const root = recordedDirect3D10(createDirect3D10, { holds, compressedTextures: true,
+        guest: guest.storage, run: devicesRun, holdPages: guest.shared.holdPages },
+    playedAtOnce(PLAY.d3d10({ ...drawing, gpuDevice: gpu.device,
+        borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }), guest.shared));
     const made = /** @type {any} */ ({ wantDevice: true, wantContext: true });
     assert.equal(root.CreateDevice11(null, 1, null, 0, null, made), S_OK);
     const { device, context } = made;
@@ -476,37 +467,35 @@ async function loads(recorded, bits){
     return asked;
 }
 
-for (const recorded of [false, true])
-{
-    test('a STAGING texture the program only writes has no copy beside its own: 2 and 8 MB go up'
-        + ` through less than 1, ${recorded ? 'recorded and played' : 'drawn here'}`,
-    async()=>{
-        for (const bits of /** @type {const} */ ([32, 64]))
-        {
-            const asked = await loads(recorded, bits);
-            assert.ok((asked.get('d3d10/passing') ?? 0) > 0);
-            // Those read back alone.
-            assert.deepEqual([...asked.keys()].filter(name=>!/^d3d10\/passing$|mapped-texture$/
-                .test(name)), []);
-            assert.ok([...asked.values()].every(bytes=>bytes <= 1 << 20));
-        }
-    });
-}
+test('a STAGING texture the program only writes has no copy beside its own: 2 and 8 MB go up'
+    + ' through less than 1', async()=>{
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const asked = await loads(bits);
+        assert.ok((asked.get('d3d10/passing') ?? 0) > 0);
+        // Those read back alone.
+        assert.deepEqual([...asked.keys()].filter(name=>!/^d3d10\/passing$|mapped-texture$/
+            .test(name)), []);
+        assert.ok([...asked.values()].every(bytes=>bytes <= 1 << 20));
+    }
+});
 
 test('an update of a texture held here, after a copy into it still on its way, stays over what the'
     + ' copy brings', async()=>{
-    const gpu = createFakeDevice();
+    const gpu = createFakeDevice({ features: ['texture-compression-bc', 'float32-filterable'] });
     const guest = await guestMemory();
     /** @type {string[]} */
     const said = [];
     const rooms = createScratches((await testCache()).space('scratch').hold);
-    const root = createDirect3D10({ holds: (/** @type {string} */ name,
-        /** @type {number} */ length)=>rooms.hold(name, length), guest: guest.storage,
-    ...drawnInJavaScript,
-    backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, now: ()=>0 }),
-    createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
-    divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>void said.push(detail) });
+    const holds = (/** @type {string} */ name, /** @type {number} */ length)=>
+        rooms.hold(name, length);
+    const root = recordedDirect3D10(createDirect3D10, { holds, guest: guest.storage,
+        run: devicesRun, holdPages: guest.shared.holdPages },
+    playedAtOnce(PLAY.d3d10({ holds, gpuDevice: gpu.device, backend: createBackend({
+        scratches: testScratch, device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
+        now: ()=>0 }),
+    divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>void said.push(detail),
+    borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }), guest.shared));
     const made = /** @type {any} */ ({ wantDevice: true, wantContext: true });
     assert.equal(root.CreateDevice11(null, 1, null, 0, null, made), S_OK);
     const { device, context } = made;

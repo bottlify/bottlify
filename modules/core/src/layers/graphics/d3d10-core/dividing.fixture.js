@@ -66,13 +66,13 @@ export async function divide(module, device){
     play(['VSSetShader', VERTEX], ['PSSetShader', PIXEL], ['IASetInputLayout', LAYOUT],
         ['IASetPrimitiveTopology', 33], ['IASetVertexBuffers', 0, 1, POINTS, 16, 0],
         ['RSSetViewports', 1, 0, 0, SIDE, SIDE, 0, ONE], ['OMSetRenderTargets', 1, 0, TARGET]);
-    drawing.setStage(STAGE.DOMAIN, BINDS.SHADER, 0, [DOMAIN]);
+    drawing.setStage(STAGE.DS, BINDS.SHADER, 0, [DOMAIN]);
     /** @type {string[]} */
     const wrong = [];
     /** How many pixels a draw covers. @param {number} hull @param {number} geometry
      * @param {() => void} draw */
     const covered = async(hull, geometry, draw)=>{
-        drawing.setStage(STAGE.HULL, BINDS.SHADER, 0, [hull]);
+        drawing.setStage(STAGE.HS, BINDS.SHADER, 0, [hull]);
         play(['ClearRenderTargetView', TARGET, 0, 0, 0, 0], ['GSSetShader', geometry]);
         draw();
         drawing.make(OBJECT.STAGED, STAGED, 3, SIDE, SIDE, 1, 1, 1, RGBA8, PLACE, 0);

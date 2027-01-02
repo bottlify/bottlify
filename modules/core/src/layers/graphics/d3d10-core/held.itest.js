@@ -13,7 +13,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DXGI_FORMAT, IID, S_OK } from '../d3d10/constants.js';
-import { passThroughVertexShader, solidPixelShader } from '../d3d10/shader-fixtures.js';
+import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
+import { assemble, cb, dclConstantBuffer, dclOutput, mov, o,
+    passThroughVertexShader, ret, solidPixelShader } from '../d3d10/shader-fixtures.js';
+import { boundAtDraws } from '../webgpu/internal/bound-at-draws.fixture.js';
 import { rustLive } from './rust-shaders.fixture.js';
 import { inJavaScript } from './two-sides.fixture.js';
 
@@ -262,3 +265,28 @@ for (const eleven of [false, true])
         assert.deepEqual(said, []);
     });
 }
+
+test('a command list begun with a part of a constant buffer bound draws with that part', async()=>{
+    const side = deviceOf(true);
+    const deferred = side.made('CreateDeferredContext', 0);
+    drawing({ ...side, context: deferred });
+    deferred.PSSetShader(side.made('CreatePixelShader', assemble({ kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', register: 0, systemValue: SYSTEM_VALUE.TARGET }],
+        instructions: [dclConstantBuffer(0, 1), dclOutput(o(0)), mov(o(0), cb(0, 0)), ret()] })));
+    const bytes = Uint8Array.from({ length: 1024 }, (_, at)=>at >> 8);
+    const constants = side.made('CreateBuffer', { ByteWidth: bytes.length, Usage: 0, BindFlags: 4,
+        CPUAccessFlags: 0, MiscFlags: 0 }, { pSysMem: bytes, SysMemPitch: 0, SysMemSlicePitch: 0 });
+    // Its third 256 bytes.
+    deferred.PSSetConstantBuffers(0, [constants], [32], [16]);
+    const held = /** @type {any} */ ({});
+    assert.equal(deferred.FinishCommandList(true, held), S_OK);
+    deferred.Draw(3, 0);
+    assert.equal(deferred.FinishCommandList(false, held), S_OK);
+    side.context.ExecuteCommandList(held.list, false);
+    await side.frame();
+    const [groups] = boundAtDraws(side.gpu.calls);
+    const read = groups.flat().filter(({ range })=>range?.length === 16)
+        .map(({ range })=>[...range]);
+    assert.deepEqual(read, [new Array(16).fill(2)]);
+    assert.deepEqual(side.said, []);
+});

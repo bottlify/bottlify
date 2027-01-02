@@ -25,9 +25,9 @@ export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, 
 export const SHARED = 1 << 31;
 /** Of a buffer's flags, beside D3D10_BIND_FLAG's: draws may have their counts in it. */
 export const HOLDS_COUNTS = 1 << 31;
-/** The stages no record names, and what one is bound, as `setStage` names them. */
-export const STAGE = Object.freeze({ COMPUTE: 3, HULL: 4, DOMAIN: 5 });
-export const BINDS = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3 });
+/** The stages, those past the third in no record, and what one is bound, as `setStage` names them. */
+export const STAGE = Object.freeze({ VS: 0, PS: 1, GS: 2, CS: 3, HS: 4, DS: 5 });
+export const BINDS = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3, WINDOWS: 4 });
 
 /** What the core says: done otherwise than asked, lost, a mistake of its own, which stops it, or
  * what it has no part for. */
@@ -240,7 +240,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         }
     };
     /** @param {number} number */
-    const lands = number=>core.lands(number) || stores.length > 0;
+    const lands = number=>core.lands(number, stores.length > 0);
     return {
         /**
          * An object by the program's number, of its description: words, and a text or a program
