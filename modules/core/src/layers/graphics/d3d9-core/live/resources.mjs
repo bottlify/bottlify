@@ -397,16 +397,27 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         });
         const id = identify(owner);
         memory.attach(probe, owner, id);
-        const add = owner.AddStorage;
-        owner.AddStorage = function(){
-            const address = add.call(this);
-            if (address)
-            {
-                probe.addStorage(id, address);
-                memory.add(id, address, owner.length, false);
-            }
-            return address;
+        /** Tells the core of a storage the program's side had or gave back.
+         * @param {string} name @param {(answer: any, address: number) => void} done */
+        const told = (name, done)=>{
+            const own = owner[name];
+            owner[name] = function(/** @type {number} */ address){
+                const answer = own.call(this, address);
+                answer && done(answer, address);
+                return answer;
+            };
         };
+        told('AddStorage', address=>{
+            probe.addStorage(id, address);
+            memory.add(id, address, owner.length, false);
+        });
+        told('DropStorage', (_, address)=>{
+            probe.dropStorage(id, address);
+            memory.drop(id, address);
+        });
+        // The core knows of a move in a run by its record, and then calls the class's `Rename`
+        // (`bindings.mjs`): this one is the host's, between two.
+        after(owner, 'Rename', ()=>probe.renameBuffer(id, owner.base));
     }
     for (const kind of ['VertexBuffer', 'IndexBuffer'])
     {

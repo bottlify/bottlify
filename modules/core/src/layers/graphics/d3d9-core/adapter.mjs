@@ -2190,13 +2190,9 @@ export function createProbeSync(device, compiledModule, width, height,
         /** @param {any} isPixel */
         boundShader: isPixel=>core.bound_shader(Number(isPixel)) >>> 0,
         /** @param {number} id */
-        releaseVertexShader(id){
-            release(vertex, id);
-        },
+        releaseVertexShader: id=>release(vertex, id),
         /** @param {number} id */
-        releasePixelShader(id){
-            release(pixel, id);
-        },
+        releasePixelShader: id=>release(pixel, id),
         get input(){ return input; },
         /** @param {number} kind @param {number} id @param {number[]} given */
         saveLegacy(kind, id, given){
@@ -2210,9 +2206,7 @@ export function createProbeSync(device, compiledModule, width, height,
         legacyStride: core.legacy_stride,
         legacyNormals: core.legacy_normals,
         /** @param {number} id @param {number | null} value */
-        setImageKey(id, value){
-            checked(core.set_image_key(id, +(value !== null), value ?? 0));
-        },
+        setImageKey: (id, value)=>checked(core.set_image_key(id, +(value !== null), value ?? 0)),
         /** @param {any} apply @param {any} objects */
         syncBindings(apply, objects){
             if (!com)
@@ -2340,9 +2334,7 @@ export function createProbeSync(device, compiledModule, width, height,
             queries.change(pass, query, true);
         },
         /** @param {any} query */
-        endOcclusion(query){
-            queries.change(pass, query, false);
-        },
+        endOcclusion: query=>queries.change(pass, query, false),
         /** @param {any} query @param {boolean} flush */
         occlusionResult(query, flush){
             if (flush && queries.waits(query))
@@ -2523,17 +2515,17 @@ export function createProbeSync(device, compiledModule, width, height,
             return core.memory.buffer;
         },
         /** @param {number} id */
-        unlock(id, address = 0){
-            checked(core.unlock(unsigned(id), address));
-        },
+        unlock: (id, address = 0)=>checked(core.unlock(unsigned(id), address)),
         /** @param {number} id */
-        releaseBuffer(id){
-            checked(core.release_buffer(unsigned(id)));
-        },
+        releaseBuffer: id=>checked(core.release_buffer(unsigned(id))),
         /** @param {number} id @param {number} address */
-        addStorage(id, address, initial = false){
-            checked(core.add_storage(unsigned(id), address, Number(initial)));
-        },
+        addStorage: (id, address, initial = false)=>checked(core.add_storage(unsigned(id), address,
+            Number(initial))),
+        /** The buffer on another of its storages, by a call outside every run.
+         * @param {number} id @param {number} address */
+        renameBuffer: (id, address)=>checked(core.rename_buffer(unsigned(id), address)),
+        /** @param {number} id @param {number} address */
+        dropStorage: (id, address)=>checked(core.drop_storage(unsigned(id), address)),
         /** @param {number} id @param {any} data */
         createVertexDeclaration(id, data){
             if (!(data instanceof Uint8Array) || data.length > core.decl_capacity())
