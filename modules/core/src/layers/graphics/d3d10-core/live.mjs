@@ -581,7 +581,7 @@ function viewMade(view, bind, made){
 }
 
 /**
- * What is bound, in the place of `d3d10/pipeline.js`: each setter a record of the ring, and no
+ * What is bound: each setter a record of the ring, and no
  * getter, as the side that records answers those.
  *
  * @param {ReturnType<typeof createDrawing>} drawing
@@ -615,21 +615,13 @@ function stateOf(drawing, record, diverge){
     /** @param {readonly any[]} targets @param {any} depth */
     const setTargets = (targets, depth)=>record('OMSetRenderTargets', (targets ?? []).length,
         numberOf(depth), ...(targets ?? []).map(numberOf));
-    const unasked = ()=>{
-        throw new Error('what is bound is asked of the side that records');
-    };
     return {
         snapshot: nothing,
         clear: ()=>drawing.forget(0),
-        capture: unasked,
         /** @param {number | null} next @returns {any}  what stands for the bindings there were */
         exchange: next=>drawing.exchange(next ?? 0),
         /** @param {number} kept */
         letGo: kept=>drawing.forget(kept),
-        /** The bindings a command list begins with. @param {any} from */
-        restore(from){
-            bindAll(from, this.methods);
-        },
         methods: /** @type {any} */ ({
             ...stage('VS'), ...stage('GS'), ...stage('PS'),
             ...stage('HS', STAGE.HULL), ...stage('DS', STAGE.DOMAIN), ...stage('CS', STAGE.COMPUTE),
@@ -679,33 +671,4 @@ function stateOf(drawing, record, diverge){
                 numberOf(state), reference),
         }),
     };
-}
-
-/** Bindings a deferred context held (`d3d10/pipeline.js`), set one after another.
- * @param {any} from @param {any} methods */
-function bindAll(from, methods){
-    for (const [stage, bound] of Object.entries(from.stages))
-    {
-        const name = stage.toUpperCase();
-        methods[`${name}SetShader`](bound.shader);
-        methods[`${name}SetConstantBuffers`](0, bound.constantBuffers);
-        methods[`${name}SetSamplers`](0, bound.samplers);
-    }
-    methods.IASetInputLayout(from.inputLayout);
-    methods.IASetVertexBuffers(0, from.vertexBuffers, from.vertexStrides, from.vertexOffsets);
-    methods.IASetIndexBuffer(from.indexBuffer, from.indexFormat, from.indexOffset);
-    methods.IASetPrimitiveTopology(from.topology);
-    methods.RSSetState(from.rasterizerState);
-    methods.RSSetViewports(from.viewports);
-    methods.RSSetScissorRects(from.scissorRects);
-    methods.OMSetRenderTargets(from.renderTargets, from.depthStencilView);
-    methods.OMSetBlendState(from.blendState, from.blendFactor, from.sampleMask);
-    methods.OMSetDepthStencilState(from.depthStencilState, from.stencilRef);
-    methods.SOSetTargets(from.streamOutput);
-    methods.CSSetUnorderedAccessViews(0, from.computeViews);
-    methods.OMSetRenderTargetsAndUnorderedAccessViews(-1, [], null, 0, 0, from.pixelViews);
-    for (const [stage, bound] of Object.entries(from.stages))
-    {
-        methods[`${stage.toUpperCase()}SetShaderResources`](0, bound.shaderResources);
-    }
 }

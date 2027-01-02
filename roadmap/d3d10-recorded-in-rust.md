@@ -41,11 +41,12 @@ taken from it. `resources-rust` can be: a Map is asked hundreds of times a frame
    are JavaScript over the same block: a program calls them seldom, and a getter hands out objects. A record, its
    objects found with it: 77 to 93 ns for Direct3D 10 and 129 to 145 for 11, 155 to 180 and 200 to 226 in JavaScript
    (medians of 9, six runs on a shared machine; 701 records of 100 draws, node 24.24.0, 32 bits). Finding the objects
-   is 45 to 59 of it, the walk 17 and 27. Not measured in a game. Out of this side: `pipeline.js`, which goes with the
-   renderer in JavaScript that still reads it. `stateblock.js` and `slot-calls.js` stay: the first is the program's
-   getters and setters called in turn, the second holds a call's count to its slots before the program's memory is
-   read by it. The records are read where the program's routines wrote them. An object is still found by its pointer
-   in JavaScript: what is sent to the graphics thread wants it too, until piece 5.
+   is 45 to 59 of it, the walk 17 and 27. Not measured in a game. Out of the package: `pipeline.js`, the gate's
+   reference now (`pipeline.fixture.js`). The side that draws keeps a deferred context's bindings there too.
+   `stateblock.js` and `slot-calls.js` stay: the first is the program's getters and setters called in turn, the second
+   holds a call's count to its slots before the program's memory is read by it. The records are read where the
+   program's routines wrote them. An object is still found by its pointer in JavaScript: what is sent to the graphics
+   thread wants it too, until piece 5.
 3. **Resources**: the pages a buffer's unmap names held and read in place, not lent and copied; descriptions, Get*,
    Map and Unmap over `resources-rust`. Out: `resources.js`, and of `render.js` what the recording side has of it. It
    wants a pool of the run's memory that grows, and storage whose pages may be away.

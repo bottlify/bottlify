@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { createPipelineState } from './pipeline.js';
+import { createPipelineState } from './pipeline.fixture.js';
 import { SLOT_CALLS, pastSlots } from './slot-calls.js';
 
 test('a resource bound as a target is no stage\'s shader resource, as the runtime forces', ()=>{

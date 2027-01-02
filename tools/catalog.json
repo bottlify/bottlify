@@ -4287,6 +4287,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/ddraw-still-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A DirectDraw program that leaves its last picture standing: fills, a sprite through its colour key, GDI by a surface's DC and a flip, at each depth a mode has or in a window, for the picture gates",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gdi-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",

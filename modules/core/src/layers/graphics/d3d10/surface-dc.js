@@ -46,6 +46,7 @@ export function openSurface(texture, discard){
     const { device } = held;
     /** @type {{ resource?: any }} */
     const made = {};
+    // cold: a device context asked for.
     const failed = device.CreateTexture2D({ ...texture.desc, Usage: D3D10_USAGE.STAGING,
         BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE,
         MiscFlags: 0 }, null, made);

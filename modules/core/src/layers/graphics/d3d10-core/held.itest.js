@@ -166,6 +166,37 @@ test(`what a command list recorded is there till it is played and let go of, the
         assert.deepEqual(side.said, []);
     });
 
+test('a command list of a context that kept its bindings is drawn with them and holds them',
+    async()=>{
+        const side = deviceOf(true);
+        const deferred = side.made('CreateDeferredContext', 0);
+        const all = drawing({ ...side, context: deferred });
+        const held = /** @type {any} */ ({});
+        assert.equal(deferred.FinishCommandList(true, held), S_OK);
+        held.list.release();
+        deferred.Draw(3, 0);
+        assert.equal(deferred.FinishCommandList(false, held), S_OK);
+        const numbers = Object.values(all).map(one=>one.drawnAs);
+        const counts = Object.values(all).map(one=>one.refCount);
+        for (let times = 0; times < 2; times++)
+        {
+            side.context.ExecuteCommandList(held.list, false);
+            await side.frame();
+            assert.deepEqual(Object.values(all).map(one=>one.refCount), counts);
+        }
+        assert.equal(drawsOf(side), 2);
+        Object.values(all).forEach(one=>one.release());
+        side.context.ExecuteCommandList(held.list, false);
+        await side.frame();
+        assert.equal(drawsOf(side), 3);
+        held.list.release();
+        await side.frame();
+        await side.frame();
+        assert.ok(numbers.includes(nextOf(side)), 'they are gone with it');
+        assert.deepEqual(side.gpu.errors, []);
+        assert.deepEqual(side.said, []);
+    });
+
 /**
  * A chain of one buffer, and a name for what is made of it. @param {boolean} eleven
  */

@@ -56,7 +56,8 @@ import {
     IID_IDirect3D3, IID_IDirect3DTexture, IID_IDirect3DTexture2, IID_IDirectDrawColorControl,
 } from './iids.js';
 import {
-    BLTFX, DDCAPS, DDCAPS_SIZES, DDCOLORKEY, DDSCAPS2, RECT, createFields, } from './structs.js';
+    BLTFX, DDCAPS, DDCAPS_SIZES, DDCOLORKEY, DDSCAPS2, RECT, createFields,
+} from './structs.js';
 import {
     DDDEVICEIDENTIFIER2, SURFACE_DESC, SURFACE_DESC2, MAX_DDDEVICEID_STRING, bytesPerPixel,
     readSurfaceDesc, writePixelFormat, writeSurfaceDesc,

@@ -25,7 +25,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';
-import { createRenderer as createRenderer10 } from '../d3d10/render.js';
+import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 /** Bytes of a texel or block, texels along a block's side; `with`: copied to
  * and from; `kept`: its bytes are held here too. */
@@ -61,8 +61,8 @@ async function run(seed, recorded, eleven, bits){
     /** @param {typeof rooms} from */
     const holding = from=>({ holds: (/** @type {string} */ name, /** @type {number} */ length,
         /** @type {boolean | undefined} */ whole)=>from.hold(name, length, whole) });
-    const drawing = { ...holding(rooms), backend, compressedTextures: true,
-        direct3d10Renderer: createRenderer10,
+    const drawing = { ...holding(rooms), backend, ...drawnInJavaScript,
+        compressedTextures: true,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) };
@@ -397,10 +397,9 @@ async function loads(recorded, bits){
         return length <= 1 << 20 ? { bytes: new Uint8Array(length), release: ()=>{} } : null;
     });
     const holds = rooms.hold;
-    const drawing = { holds, compressedTextures: true,
+    const drawing = { holds, ...drawnInJavaScript, compressedTextures: true,
         backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
             presentTo: ()=>{}, now: ()=>0 }),
-        direct3d10Renderer: createRenderer10,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
             void said.push(detail) };
@@ -503,7 +502,7 @@ test('an update of a texture held here, after a copy into it still on its way, s
     const rooms = createScratches((await testCache()).space('scratch').hold);
     const root = createDirect3D10({ holds: (/** @type {string} */ name,
         /** @type {number} */ length)=>rooms.hold(name, length), guest: guest.storage,
-    direct3d10Renderer: createRenderer10,
+    ...drawnInJavaScript,
     backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{}, now: ()=>0 }),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),

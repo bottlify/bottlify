@@ -104,8 +104,7 @@ for (const [executable, rust, by] of RUNS.filter(one=>one.length === 3))
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`with no graphics worker Direct3D 11 is drawn by the same core, ${bits} bits`,
-        { timeout: 120000 }, ()=>reported(eleven(bits)(), undefined, false, told=>
-        {
+        { timeout: 120000 }, ()=>reported(eleven(bits)(), undefined, false, told=>{
             assert.equal(told.drawnBy, 'this thread, Direct3D in Rust');
             assert.equal(told.d3d10Lacks, 'nothing');
         }));

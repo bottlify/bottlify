@@ -10,8 +10,8 @@
  */
 
 import { UPTIME_MS } from '../../../system/guest-time.js';
-import { ASKED, HELD } from './scheduling.js';
-import { ENDS, OUTRANKS, ROW } from './sched-kernel.js';
+import { ASKED, CLEAR, HELD } from './scheduling.js';
+import { BEGINS, ENDS, OUTRANKS, ROW, SAYS } from './sched-kernel.js';
 import { createReferenceAmong } from './among.reference.fixture.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createDeadlines } from '../../../system/deadlines.js';
@@ -21,6 +21,8 @@ import { createTurnChoice } from './turn-choice.reference.fixture.js';
 
 /** A row's: when its thread last began to wait, and when that was ended. */
 const [BLOCKED_AT, WOKEN_AT] = [11, 12];
+/** And the ms it stood ready beside others' slices. */
+const READY_MS = 15;
 const VISIT_MS = 2;
 const BOUNDS = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 5, 20];
 
@@ -75,9 +77,60 @@ export const referenceOver = makeQueue=>how=>{
         return count | (outranks ? OUTRANKS : 0);
     };
     const among = createReferenceAmong({ ...how, queue, choice, joined });
+    const timers = createDeadlines();
+    /** Who stood ready as the slice here began, and what is told of it. @type {any[]} */
+    let standing = [];
+    const stood = { ms: 0, beside: 0, needs: false, solo: false, told: [0, 0] };
+    /** @param {any} thread @param {any} before @param {number} begins */
+    const opens = (thread, before, begins)=>{
+        if (before !== null && queue.state(before) === ThreadState.RUNNING)
+        {
+            before.state = ThreadState.READY;
+            numbers(before)[ROW.readySince] = how.clock[UPTIME_MS];
+        }
+        thread.away && choice.settle();
+        thread.state = ThreadState.RUNNING;
+        const taking = queue.taking();
+        standing = taking.items.slice(0, taking.count).filter((/** @type {any} */ one)=>
+            queue.isReady(one) && !one.gaveTurn);
+        slices.of[CLEAR] = Math.min(waits.soonest(), timers.soonest()) - how.clock[UPTIME_MS];
+        const others = (begins & BEGINS.OTHERS) !== 0;
+        stood.solo = ((begins & BEGINS.SHARED) === 0 || others) && queue.standing() === 0
+            && slices.isClear();
+        return slices.asked(thread, stood.solo, others);
+    };
+    /** @param {number} which @param {number} said @param {number} needed */
+    const tells = (which, said, needed)=>{
+        if (!(stood.ms > 0))
+        {
+            return 0;
+        }
+        stood.told[which] = stood.ms;
+        stood.ms = 0;
+        return said | (stood.needs ? needed : 0);
+    };
+    /** @param {any} thread @param {number} held @param {boolean} looks */
+    const stoodBy = (thread, held, looks)=>{
+        standing.forEach(one=>{
+            numbers(one)[READY_MS] += held;
+        });
+        if (thread.gaveTurn)
+        {
+            return 0;
+        }
+        let said = 0;
+        if (standing.length !== stood.beside || looks)
+        {
+            said = tells(0, SAYS.TOLD, SAYS.NEEDED);
+            stood.beside = standing.length;
+            stood.needs = !among.kept(thread) || !standing.every(one=>among.kept(one));
+        }
+        stood.ms += held;
+        return stood.ms >= 10 ? said | tells(1, SAYS.TOLD_WITH_IT, SAYS.NEEDED_WITH_IT) : said;
+    };
     /** @param {any} thread @param {number} instructions @param {number} did
-     * @param {number} crossed @param {number} told */
-    const closes = (thread, instructions, did, crossed, told)=>{
+     * @param {number} crossed @param {number} told @param {number} at */
+    const closes = (thread, instructions, did, crossed, told, at)=>{
         const held = slices.of[HELD];
         const away = (told & ENDS.ELSEWHERE) !== 0;
         if (!away)
@@ -95,11 +148,15 @@ export const referenceOver = makeQueue=>how=>{
         thread.boosted = false;
         thread.takesTurn = false;
         const row = numbers(thread);
-        row[ROW.patience] = Math.min(row[ROW.patience] + held / 10, VISIT_MS);
+        row[ROW.patience] = Math.min(row[ROW.patience] + held * (1 / 10), VISIT_MS);
         const staying = away ? null : among.staying();
         if (staying !== null && staying !== thread)
         {
             numbers(staying)[ROW.patience] -= held;
+        }
+        if (queue.state(thread) === ThreadState.BLOCKED)
+        {
+            row[BLOCKED_AT] = at;
         }
         const runs = queue.state(thread) === ThreadState.RUNNING;
         if (runs)
@@ -108,10 +165,14 @@ export const referenceOver = makeQueue=>how=>{
             row[ROW.readySince] = how.clock[UPTIME_MS];
             thread.rejoined = false;
         }
-        return slices.ended(thread, instructions, away, runs, Math.floor(told / ENDS.COULD));
+        const long = slices.ended(thread, instructions, away, runs,
+            thread.gaveTurn ? 0 : Math.min(standing.length, 3)) ? SAYS.LONG : 0;
+        return away || standing.length === 0 ? long
+            : long | stoodBy(thread, held, (told & ENDS.LOOKS) !== 0);
     };
     return { queue, choice: Object.assign(choice, { blocks, wakes }),
-        slices: Object.assign(slices, { closes }), among, waits,
-        timers: createDeadlines() };
+        slices: Object.assign(slices, { closes, opens, isSolo: ()=>stood.solo,
+            stoodFor: ()=>[stood.ms, stood.ms = 0][0], needed: ()=>stood.needs,
+            told: (/** @type {number} */ which)=>stood.told[which] }), among, waits, timers };
 };
 export const referenceScheduling = referenceOver(createRunQueue);
