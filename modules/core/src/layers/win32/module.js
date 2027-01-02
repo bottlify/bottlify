@@ -4683,6 +4683,7 @@ export function createWin32Module(){
                         guest,
                         allocateCode: bytes=>heap.allocateCode(bytes),
                         handleTable,
+                        setThreadPriority: kernel.setThreadPriority,
                         processors,
                         pointerSize,
                         // What the system says of itself, not the volume's view.
