@@ -263,7 +263,8 @@ export function createRingRuns(memoryOf){
             }
             const ring = batch.getUint32(at + RUN_WORD.RING * 4, true) * 4;
             const reader = batch.getUint32(at + RUN_WORD.READER * 4, true) * 4;
-            let before = at + (RUN_WORD.HEAD + batch.getUint32(at + RUN_WORD.OBJECTS * 4, true)) * 4;
+            const objects = batch.getUint32(at + RUN_WORD.OBJECTS * 4, true);
+            let before = at + (RUN_WORD.HEAD + objects) * 4;
             for (let k = batch.getUint32(at + RUN_WORD.BEFORE * 4, true); k > 0; k--, before += 8)
             {
                 readThrough(memory, ring, reader, batch.getUint32(before, true),

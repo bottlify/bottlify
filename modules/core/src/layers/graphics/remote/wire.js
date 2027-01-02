@@ -34,9 +34,9 @@ import { wholeAddress } from '../../../system/address.js';
  */
 export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6, RUN: 7 };
 /**
- * A run of a program's ring: after its byte words alone, at a multiple of eight bytes. Its length in
- * bytes with its kind (`OP.RUN`), the object it is of, the ring's first byte and its reader's words
- * as words of the run's memory, where the run begins and ends in the ring, whether it is read
+ * A run of a program's ring: after its byte words alone, at a multiple of eight bytes. Its length
+ * in bytes with its kind (`OP.RUN`), the object it is of, the ring's first byte and its reader's
+ * words as words of the run's memory, where the run begins and ends in the ring, whether it is read
  * through once played, and how many there are of what follows: the numbers of the objects its
  * records name, each one more and 0 for none; two words a run before it that nobody was told of,
  * from and to; two a mark (`RunMarks`); five a lend; two an allocation.
@@ -715,8 +715,12 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
                 emit32(words[k]);
             }
         },
-        /** The objects a run names by their numbers, for the record of it (`ran`): taken before it
-         * is played, which may let go of them. @param {readonly any[]} items @param {RefOf} refOf */
+        /**
+         * The objects a run names by their numbers, for the record of it (`ran`): taken before it
+         * is played, which may let go of them.
+         *
+         * @param {readonly any[]} items @param {RefOf} refOf
+         */
         names(items, refOf){
             if (items.length > numbers.length)
             {
@@ -749,7 +753,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             room(8 + size);
             bytes[at++] = OP.RUN;
             at += -length() & 7;
-            const end = at + size;
+            const over = at + size;
             view.setUint32(at, size | OP.RUN, true);
             view.setUint32(at + RUN_WORD.OBJECT * 4, target, true);
             view.setUint32(at + RUN_WORD.RING * 4, run.ring / 4, true);
@@ -786,7 +790,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             {
                 setWhole(view, at, wholeAddress(allocs.numbers[k]));
             }
-            at = end;
+            at = over;
         },
         /** Whether anything has been written since the last `finish`. */
         empty: ()=>!begun || length() === 0,

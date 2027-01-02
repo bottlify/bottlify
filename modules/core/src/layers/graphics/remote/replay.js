@@ -3388,7 +3388,8 @@ export function createRecording(options){
         const hand = depth === 0 && from === undefined && ringReads.place
             && !(beside?.length > RUN_OBJECTS_MOST) ? records.hand ?? null : null;
         const target = hand === null ? undefined : raws.get(this);
-        return target === undefined || transport.ended?.() ? call.call(this, records, beside, from, to)
+        return target === undefined || transport.ended?.()
+            ? call.call(this, records, beside, from, to)
             : ranInPlace(target, method, hand, records, beside);
     };
     /** What is asked of a run before it is made (`shipPending`). */
@@ -3408,7 +3409,8 @@ export function createRecording(options){
         const number = numbers.get(target);
         if (number === undefined)
         {
-            throw new Error(`remote: a run of ${kindOf(target)} neither side numbers (\`bindAll\`)`);
+            throw new Error(`remote: a run of ${kindOf(target)}, which neither side numbers`
+                + ' (`bindAll`)');
         }
         givenLocks !== null && givenLocks.target !== null && givenLocks.come();
         if (pending.waiting.size > 0)
