@@ -351,7 +351,8 @@ pub unsafe fn split(s: &mut State, at: usize, end: usize, back: (usize, usize, u
         for (pipe, group, reference) in [front, (back.0 as u32, back.1 as u32, back.2)] {
             if s[N] == 0 {
                 if source != 0 && source != NON_INDEXED {
-                    mark_buffer(s, source & 8191);
+                    let e = s[encoder::buffer::PLAN] as *const encoder::Encoder;
+                    mark_buffer(s, (*e).element_name(source));
                 }
                 for j in (16..n).step_by(2) {
                     mark_buffer(s, packet[j]);
