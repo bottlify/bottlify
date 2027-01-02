@@ -15,7 +15,8 @@ import {
 } from './constants.js';
 import { D3DFMT_INDEX } from '../d3d8/constants.js';
 import { DEFAULT_RENDER_STATES, resolveRenderStateDefault } from './renderstates.js';
-import { DEVICE_STATE, LIGHT_ENABLED, createDirect3D9 } from './device.js';
+import { DEVICE_STATE, createDirect3D9 } from './device.js';
+import { LIGHT_ENABLED } from '../d3d8/state-values.js';
 import { bitsFloat, floatBits } from '../../../system/floats.js';
 
 /** Distinguishes "the call wrote nothing" from "the call wrote a zero". */

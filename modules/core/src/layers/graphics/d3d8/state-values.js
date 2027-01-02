@@ -205,3 +205,24 @@ export function sameViewport(held, given){
 export const samePlane = (held, plane)=>Object.is(held[0], Math.fround(plane[0]))
     && Object.is(held[1], Math.fround(plane[1])) && Object.is(held[2], Math.fround(plane[2]))
     && Object.is(held[3], Math.fround(plane[3]));
+
+/**
+ * The value a light's enable flag reads back as once it has been enabled. Not
+ * one: the flag is written as a boolean and read back as this.
+ */
+export const LIGHT_ENABLED = 128;
+
+/**
+ * GetViewport's answer: the viewport, and the depth range's words beside it
+ * for whoever writes it out to the program.
+ *
+ * @param {import('../webgpu/contract.js').ViewportState} state
+ * @param {{ viewport?: any, depthWords?: [number, number] }} out
+ */
+export function answerViewport(state, out){
+    const rect = state.rect;
+    out.viewport = { X: rect.x, Y: rect.y, Width: rect.width, Height: rect.height,
+        MinZ: rect.minDepth, MaxZ: rect.maxDepth };
+    out.depthWords = state.depthWords
+        ?? depthWordsOf({ MinZ: rect.minDepth, MaxZ: rect.maxDepth });
+}

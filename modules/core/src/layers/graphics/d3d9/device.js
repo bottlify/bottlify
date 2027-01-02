@@ -62,30 +62,25 @@ import { TargetPictures } from '../internal/target-pictures.js';
 import { describedShare } from '../d3d10/sharing.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
-    S_PRESENT_OCCLUDED,
-    D3DERR_NOTAVAILABLE,
-    D3DERR_NOTFOUND, D3DFMT, D3DLIGHTTYPE, D3DOK_NOAUTOGEN, D3DPOOL, D3DRS, D3DRTYPE, D3DUSAGE,
-    D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
-    surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
+    S_PRESENT_OCCLUDED, D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND, D3DFMT, D3DOK_NOAUTOGEN, D3DPOOL,
+    D3DRS, D3DRTYPE, D3DUSAGE,
+    STREAMSOURCE_INSTANCEDATA, D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned,
+    isCompressed, storageBytes, surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
 } from './constants.js';
-import { D3DCLEAR, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR } from '../d3d8/constants.js';
 import { createOwedStates, settlingFirst } from '../d3d8/owed-states.js';
-import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { DrawMarks } from '../d3d8/draw-marks.js';
+import { createStates } from './states.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
 import { STAGE_COUNT } from '../d3d8/constants.js';
 import { gpuFormatOf, srgbViewFormats } from '../d3d8/kept-format.js';
 import { rendererOf } from '../internal/renderer-of.js';
 import { WORD_COLOUR } from '../d3d8/word-colour.js';
-import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, sameMaterial,
-    samePlane, sameViewport, writeLight, writeMaterial } from '../d3d8/state-values.js';
-import { createDefaultStageStates } from '../d3d8/stagestates.js';
-import { createDefaultRenderStates } from './renderstates.js';
 import {
-    BindingMap, HeldBindings, chainBytes, createReferenceCount, createSurface,
-    createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
-    LevelsUpdate, pixelsInto, rebound, VolumeUpdate, writeFrontBuffer,
+    chainBytes, createReferenceCount, createSurface, createTexture, createVideoMemory,
+    createVolumeTexture, packColour, packerOf, rectMoveOf, LevelsUpdate, pixelsInto, rebound,
+    VolumeUpdate, writeFrontBuffer,
 } from './resources.js';
 import {
     SURFACE_TYPE, reportedBackBufferCount, validatePresentParameters, volumeCreateResult,
@@ -102,25 +97,13 @@ import {
 } from '../d3d8/drawn.js';
 import { DeviceBuffer } from '../d3d8/device-buffer.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { fullTarget, viewportState, wholeTarget } from '../webgpu/internal/viewport.js';
+import { fullTarget } from '../webgpu/internal/viewport.js';
 import { formatTraits } from '../webgpu/internal/textures.js';
 import {
-    D3DDECLUSAGE, MAX_STREAMS, createVertexDeclaration, elementsOfFvf, fixedFunctionLayoutOf,
-    fvfOfElements, validateElements,
+    D3DDECLUSAGE, createVertexDeclaration, fixedFunctionLayoutOf, fvfOfElements, validateElements,
 } from './declaration.js';
-import {
-    CONSTANT_FILE, SHADER_KIND, createConstantFile, createShader, readPassing, validateShader,
-    versionOf,
-} from './shader.js';
+import { SHADER_KIND, createShader, readPassing, validateShader, versionOf } from './shader.js';
 import { BOUND, D3DDMAPSAMPLER } from '../seam/block.js';
-import {
-    D3DSBT, applyRecord, captureRecord, createStateBlock, emptyRecord, fillRecord,
-} from './stateblock.js';
-import {
-    D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults, isSampler,
-} from './samplerstates.js';
-import { copyFloats } from '../../../system/floats.js';
-import { unsignedOf } from '../../../system/kept-numbers.js';
 
 /** What a call tells of its moves where nobody asks. @type {{ moves?: SurfaceMove[] }} */
 const UNREAD = {};
@@ -141,9 +124,6 @@ const nothingMoved = out=>{
     }
 };
 
-/** A clip plane never set. */
-const NO_PLANE = new Float32Array(4);
-
 /** D3DUSAGE_QUERY_SRGBREAD and D3DUSAGE_QUERY_SRGBWRITE, asked of CheckDeviceFormat. */
 const USAGE_QUERY_SRGBREAD = 0x00010000;
 const USAGE_QUERY_SRGBWRITE = 0x00040000;
@@ -157,8 +137,6 @@ const USAGE_QUERY_FILTER = 0x00020000;
 const USAGE_QUERY_POSTPIXELSHADER_BLENDING = 0x00080000;
 /** What a draw through a vertex format reads: stream zero alone. */
 const STREAM_ZERO = Object.freeze([0]);
-/** No declaration bound: neither one nor a format it was made from. */
-const NO_DECLARATION = Object.freeze({ declaration: null, fvf: 0 });
 /** No elements, and no streams past the first, without a list made for each draw. */
 const NO_ELEMENTS = Object.freeze(/** @type {any[]} */ ([]));
 const NO_STREAMS = Object.freeze(/** @type {number[]} */ ([]));
@@ -169,12 +147,6 @@ export const DEVICE_STATE = Object.freeze({
     LOST: 'lost',
     NOT_RESET: 'notreset',
 });
-
-/**
- * The value a light's enable flag reads back as once it has been enabled. Not
- * one: the flag is written as a boolean and read back as this.
- */
-export const LIGHT_ENABLED = 128;
 
 /** D3DDEVTYPE. */
 export const D3DDEVTYPE = Object.freeze({ HAL: 1, REF: 2, SW: 3, NULLREF: 4 });
@@ -220,13 +192,8 @@ const D3DGETDATA_FLUSH = 1;
  */
 const D3DTEXF_LINEAR = 2;
 
-/** D3DSTREAMSOURCE_INDEXEDDATA and D3DSTREAMSOURCE_INSTANCEDATA. */
-const STREAMSOURCE_INDEXEDDATA = 0x40000000;
-const STREAMSOURCE_INSTANCEDATA = 0x80000000;
 
 /** The numbers this version's stage and sampler state types take. */
-const STAGE_STATE_TYPES = new Set(/** @type {number[]} */ (Object.values(D3DTSS9)));
-const SAMPLER_STATE_TYPES = new Set(/** @type {number[]} */ (Object.values(D3DSAMP)));
 
 
 /** S_FALSE: a query whose answer is not ready yet. */
@@ -488,32 +455,6 @@ export const DEFAULT_CAPS = Object.freeze({
  */
 
 /**
- * What a light holds before anything has been written into it -- which is not
- * what an unwritten light reads back as. There is no such thing: reading a
- * light index that was never written fails. This is the record enabling one
- * brings into existence.
- *
- * @returns {Light}
- */
-function defaultLight(){
-    return {
-        Type: D3DLIGHTTYPE.DIRECTIONAL,
-        Diffuse: { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
-        Specular: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
-        Ambient: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
-        Position: { x: 0.0, y: 0.0, z: 0.0 },
-        Direction: { x: 0.0, y: 0.0, z: 1.0 },
-        Range: 0.0,
-        Falloff: 0.0,
-        Attenuation0: 0.0,
-        Attenuation1: 0.0,
-        Attenuation2: 0.0,
-        Theta: 0.0,
-        Phi: 0.0,
-    };
-}
-
-/**
  * @typedef {Object} Material
  * @property {{ r: number, g: number, b: number, a: number }} Diffuse
  * @property {{ r: number, g: number, b: number, a: number }} Ambient
@@ -521,23 +462,6 @@ function defaultLight(){
  * @property {{ r: number, g: number, b: number, a: number }} Emissive
  * @property {number} Power
  */
-
-/**
- * The material a fresh device has: white diffuse and ambient, no highlight and
- * no glow.
- *
- * Not all zeros, which is what an unseeded structure would be. Geometry that
- * never calls SetMaterial and carries no vertex colour takes every term from
- * here, so a black default lights it to black -- and the whole model
- * disappears while every state a program can read back still says what it
- * expects. The ambient term costs nothing by default because D3DRS_AMBIENT
- * starts black; it matters the moment a program sets one.
- */
-function defaultMaterial(){
-    const white = ()=>({ r: 1, g: 1, b: 1, a: 1 });
-    const black = ()=>({ r: 0, g: 0, b: 0, a: 0 });
-    return { Diffuse: white(), Ambient: white(), Specular: black(), Emissive: black(), Power: 0 };
-}
 
 /**
  * @typedef {Object} Rect
@@ -1191,34 +1115,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         services.divergence('Direct3D 9', detail);
     };
 
-    /** @type {Map<number, number>} */
-    let renderStates = createDefaultRenderStates({
-        enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
-        maxPointSize: caps.maxPointSize,
-    });
-
-    /** @type {Map<number, { light: Light, enabled: boolean }>} */
-    let lights = new Map();
-    let lightsVersion = 0;
     /** What of the state changed, raised by the setters where a value differs. */
     const marks = new DrawMarks();
 
-    /** By stage, a sampler's past them, each made on first touch. @type {Map<number, number>[]} */
-    const stageStates = [];
-    /** @type {Map<number, Float32Array>} D3DTS -> the matrix; absent means identity */
-    let transforms = new Map();
-    /** @type {Material} */
-    let material = defaultMaterial();
-    /** Raised whenever the material changes: it is written over, never replaced. */
-    let materialVersion = 0;
-    const viewportOf = createViewports();
     const volumeUpdate = new VolumeUpdate();
     const levelsUpdate = new LevelsUpdate();
-    /** @type {Map<number, Float32Array>} */
-    let clipPlanes = new Map();
-    /** @param {number} index @returns {number} the plane an index names */
-    const clipPlaneAt = index=>Math.min(index >>> 0, caps.maxUserClipPlanes - 1);
-    let nPatchMode = 0;
     let clipStatus = { ClipUnion: 0, ClipIntersection: 0 };
     let gammaRamp = identityRamp();
     /** Whether the program set a ramp, and whether the display shows it now. */
@@ -1254,13 +1155,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let cursor = { hotSpot: { x: 0, y: 0 }, surface: null, shown: false };
 
     /**
-     * The vertex layout: a declaration, and the format it was made from when
-     * SetFVF made it. Both null and zero means nothing is set.
-     *
-     * @type {{ declaration: any, fvf: number }}
-     */
-    let vertexDeclaration = NO_DECLARATION;
-    /**
      * What `stageProcessing` last answered, and the bindings it answered for:
      * the shader objects and the declaration record, each replaced, never
      * written into, when it changes.
@@ -1268,36 +1162,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @type {{ vertexShader: unknown, pixelShader: unknown, declaration: unknown }}
      */
     const heldProcessing = { vertexShader: null, pixelShader: null, declaration: null };
-    /**
-     * The declarations SetFVF has made, one per format, so that setting the
-     * same format twice hands back the same object.
-     *
-     * @type {Map<number, any>}
-     */
-    const fvfDeclarations = new Map();
-    /** How often a binding moved that no table of them counts (`ringState`). */
-    let bindingMoves = 0;
-    /** @type {any} */
-    let vertexShader = null;
     // The recorder must return the mixed-device HRESULT before the worker
     // receives the draw. Only the worker decides which pipeline to run.
     const checkMixed = services.drawsFrom && services.extendedVertexFloats && mixedVertexProcessing;
     let refusedSoftwareShader = false;
-    /** @type {any} */
-    let pixelShader = null;
-    const vertexConstants = createConstantFile(services.extendedVertexFloats
-        && (softwareVertexProcessing || mixedVertexProcessing)
-        ? { ...CONSTANT_FILE.vertex, floats: 2048 } : CONSTANT_FILE.vertex);
-    const pixelConstants = createConstantFile(CONSTANT_FILE.pixel);
-    /** The record `stageProcessing` answers with. */
-    const stages = createStageProcessing(vertexConstants, pixelConstants);
-
-    /** @type {BindingMap<{ buffer: any, offset: number, stride: number }>} */
-    const streams = new BindingMap();
-    /** @type {Map<number, number>} */
-    const streamFrequencies = new Map();
-    /** Each held while a sampler binds it. @type {HeldBindings} */
-    const textures = new HeldBindings();
     /** By index, null for none. @type {any[]} */
     const renderTargets = new Array(SIMULTANEOUS_TARGETS).fill(null);
     /**
@@ -1332,12 +1200,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         extraTargets = NO_TARGETS;
     };
-    /** @type {any} */
-    let indices = null;
     let baseVertexIndex = 0;
-
-    /** @type {import('./stateblock.js').StateBlockRecord | null} */
-    let recording = null;
 
     // Whoever lets the last reference go -- the program, or a resource or
     // state block that held the device -- the device's teardown runs
@@ -1487,17 +1350,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         report(`stretch-${key}`, `StretchRect from format ${from.Format} to ${
             to.Format} refused: ${why}`);
         return D3DERR_INVALIDCALL;
-    };
-
-    /** @param {number} stage @returns {Map<number, number>} */
-    const stageStatesFor = stage=>stageStates[stage] ?? madeStageStates(stage);
-    /** @param {number} stage */
-    const madeStageStates = stage=>{
-        while (stageStates.length <= stage)
-        {
-            stageStates.push(/** @type {any} */ (undefined));
-        }
-        return stageStates[stage] = addDirect3D9StageDefaults(createDefaultStageStates(stage));
     };
 
     /**
@@ -1700,17 +1552,21 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     let depthStencil = autoDepthStencil;
 
-    /** @type {import('../webgpu/contract.js').ViewportState} */
-    let viewport = fullTarget({
-        width: presentParameters.backBufferWidth ?? 640,
-        height: presentParameters.backBufferHeight ?? 480,
+    const states = createStates({
+        caps,
+        present: ()=>presentParameters,
+        marks,
+        extended: services.extendedVertexFloats === true,
+        software: softwareVertexProcessing || mixedVertexProcessing,
+        explicitCount, implicitCount, handOut, report,
+        settle: ()=>owed?.settle(),
+        shaderChanged: ()=>{
+            refusedSoftwareShader = false;
+        },
     });
-    /** @type {Rect} */
-    let scissor = {
-        left: 0, top: 0,
-        right: presentParameters.backBufferWidth ?? 640,
-        bottom: presentParameters.backBufferHeight ?? 480,
-    };
+    const { now } = states;
+    /** The record `stageProcessing` answers with. */
+    const stages = createStageProcessing(now.vertexConstants, now.pixelConstants);
 
     const swapChainCount = implicitCount();
     const swapChain = {
@@ -1780,18 +1636,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     renderTargets[0] = backBuffers[0];
 
-    /** @param {number} index */
-    const stream = index=>{
-        const existing = streams.get(index);
-        if (existing)
-        {
-            return existing;
-        }
-        const record = { buffer: null, offset: 0, stride: 0 };
-        streams.set(index, record);
-        return record;
-    };
-
     /**
      * What its buffers have of the device. @type {import('../d3d8/device-buffer.js').BufferHome}
      */
@@ -1820,14 +1664,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * renderer cannot read.
      */
     const effectiveFvf = ()=>{
-        const declaration = vertexDeclaration.declaration;
+        const declaration = now.vertexDeclaration.declaration;
         if (!declaration)
         {
             return 0;
         }
-        if (vertexDeclaration.fvf)
+        if (now.vertexDeclaration.fvf)
         {
-            return vertexDeclaration.fvf;
+            return now.vertexDeclaration.fvf;
         }
         // Asked on every draw; a declaration never changes, and working the
         // format out makes the elements the format would spell to compare.
@@ -1842,24 +1686,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** @type {WeakMap<object, number>} */
     const declaredFvfs = new WeakMap();
 
-    /**
-     * Whether a matrix a program is setting is the one already there, bit for
-     * bit: a zero's sign is a different matrix to read back.
-     *
-     * @param {Float32Array} held @param {ArrayLike<number>} given
-     */
-    const sameMatrix = (held, given)=>{
-        for (let at = 0; at < 16; at++)
-        {
-            const value = given[at];
-            if (held[at] !== value || (value === 0 && 1 / held[at] !== 1 / value))
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-
     /** @type {WeakMap<object, boolean>} */
     const transformedDeclarations = new WeakMap();
     /**
@@ -1871,10 +1697,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * shader would otherwise run the shader on a position it never feeds.
      */
     const drawnVertexShader = ()=>{
-        const declaration = vertexDeclaration.declaration;
-        if (!vertexShader || !declaration)
+        const declaration = now.vertexDeclaration.declaration;
+        if (!now.vertexShader || !declaration)
         {
-            return vertexShader;
+            return now.vertexShader;
         }
         let transformed = transformedDeclarations.get(declaration);
         if (transformed === undefined)
@@ -1883,7 +1709,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 (/** @type {any} */ element)=>element.Usage === D3DDECLUSAGE.POSITIONT));
             transformedDeclarations.set(declaration, transformed);
         }
-        return transformed ? null : vertexShader;
+        return transformed ? null : now.vertexShader;
     };
 
     /**
@@ -1894,7 +1720,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const fixedFunctionLayouts = new WeakMap();
     const fixedFunctionLayout = ()=>{
-        const declaration = vertexDeclaration.declaration;
+        const declaration = now.vertexDeclaration.declaration;
         if (!declaration || drawnVertexShader() || effectiveFvf() !== 0)
         {
             return null;
@@ -1916,21 +1742,21 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const model = {
         get renderStates(){
-            return renderStates;
+            return now.renderStates;
         },
-        stageStates: stageStatesFor,
-        textures,
+        stageStates: now.stageStates,
+        textures: now.textures,
         // Which streams step by instance, and how many instances a draw has.
-        streamFrequencies,
+        streamFrequencies: now.streamFrequencies,
         get stream(){
-            return stream(0);
+            return now.streamAt(0);
         },
-        streamAt: stream,
+        streamAt: now.streamAt,
         get scissor(){
-            return scissor;
+            return now.scissor;
         },
         get indices(){
-            return indices;
+            return now.indices;
         },
         /** How many vertices of stream zero's offset the draw being made folded into its first. */
         get streamZeroBias(){
@@ -1940,7 +1766,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return baseVertexIndex;
         },
         get viewport(){
-            return viewport;
+            return now.viewport;
         },
         get renderTarget(){
             return renderTargets[0];
@@ -1953,117 +1779,30 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return depthStencil;
         },
         get transforms(){
-            return transforms;
+            return now.transforms;
         },
         get lights(){
-            return lights;
+            return now.lights;
         },
         // The user clip planes, which D3DRS_CLIPPLANEENABLE says are in force.
         get clipPlanes(){
-            return clipPlanes;
+            return now.clipPlanes;
         },
         get lightsVersion(){
-            return lightsVersion;
+            return now.lightsVersion;
         },
         marks,
         get material(){
-            return material;
+            return now.material;
         },
         get materialVersion(){
-            return materialVersion;
+            return now.materialVersion;
         },
         get backBuffer(){
             return backBuffers[0];
         },
         get stageProcessing(){
             return device.stageProcessing;
-        },
-    };
-
-    /**
-     * The device's state as a block reads and writes it.
-     *
-     * @type {import('./stateblock.js').StateView}
-     */
-    const view = {
-        get renderStates(){
-            return renderStates;
-        },
-        stageStates: stageStatesFor,
-        textures,
-        get transforms(){
-            return transforms;
-        },
-        get lights(){
-            return lights;
-        },
-        lightsChanged: ()=>{
-            lightsVersion++;
-        },
-        defaultLight,
-        vertexConstants,
-        pixelConstants,
-        streams,
-        streamFrequencies,
-        get clipPlanes(){
-            return clipPlanes;
-        },
-        maxClipPlanes: caps.maxUserClipPlanes,
-        get material(){
-            return copyMaterial(material);
-        },
-        set material(value){
-            writeMaterial(material, value);
-            materialVersion++;
-        },
-        get viewport(){
-            return viewport;
-        },
-        set viewport(value){
-            viewport = value;
-        },
-        get scissor(){
-            return { ...scissor };
-        },
-        set scissor(value){
-            scissor = { ...value };
-        },
-        get vertexDeclaration(){
-            return vertexDeclaration;
-        },
-        set vertexDeclaration(value){
-            bindDeclaration(value);
-        },
-        get vertexShader(){
-            return vertexShader;
-        },
-        set vertexShader(value){
-            if (vertexShader !== value)
-            {
-                refusedSoftwareShader = false;
-            }
-            bindingMoves++;
-            vertexShader = rebound(vertexShader, value);
-        },
-        get pixelShader(){
-            return pixelShader;
-        },
-        set pixelShader(value){
-            bindingMoves++;
-            pixelShader = rebound(pixelShader, value);
-        },
-        get indices(){
-            return indices;
-        },
-        set indices(value){
-            bindingMoves++;
-            indices = rebound(indices, value);
-        },
-        get nPatchMode(){
-            return nPatchMode;
-        },
-        set nPatchMode(value){
-            nPatchMode = value;
         },
     };
 
@@ -2085,7 +1824,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 + ' primitives) was refused');
             return D3DERR_INVALIDCALL;
         }
-        if (!vertexDeclaration.declaration)
+        if (!now.vertexDeclaration.declaration)
         {
             report('draw-declaration', 'a draw with no vertex declaration or FVF was refused');
             return D3DERR_INVALIDCALL;
@@ -2093,13 +1832,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // A format without one of the three position bits is not a format: a
         // program that set one is refused, where one whose own declaration
         // has no position is drawing something this device reports instead.
-        if (vertexDeclaration.fvf !== 0 && (vertexDeclaration.fvf & 0xe) === 0)
+        if (now.vertexDeclaration.fvf !== 0 && (now.vertexDeclaration.fvf & 0xe) === 0)
         {
-            report('draw-fvf', `a draw through FVF 0x${vertexDeclaration.fvf.toString(16)},`
+            report('draw-fvf', `a draw through FVF 0x${now.vertexDeclaration.fvf.toString(16)},`
                 + ' which has no position, was refused');
             return D3DERR_INVALIDCALL;
         }
-        if (checkMixed && vertexShader?.mixedSoftware && !softwareVertexProcessing
+        if (checkMixed && now.vertexShader?.mixedSoftware && !softwareVertexProcessing
             && !refusedSoftwareShader && drawnVertexShader())
         {
             refusedSoftwareShader = true;
@@ -2117,12 +1856,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * as declined on its own.
      */
     const noteUndrawable = ()=>{
-        if (drawnVertexShader() || pixelShader)
+        if (drawnVertexShader() || now.pixelShader)
         {
             // The renderer builds the program and says what it could not.
             return;
         }
-        if (vertexDeclaration.declaration && effectiveFvf() === 0 && !fixedFunctionLayout())
+        if (now.vertexDeclaration.declaration && effectiveFvf() === 0 && !fixedFunctionLayout())
         {
             report('declaration',
                 'a draw through a vertex declaration the fixed-function stage cannot read'
@@ -2175,12 +1914,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const streamBias = (drawn = true)=>{
         // Read, not made: `stream` keeps an entry for the index it is asked,
         // and a state block of everything captures every entry there is.
-        const source = streams.get(0);
+        const source = now.streams.get(0);
         // A declaration that reads nothing from stream zero -- none of its elements there, as
         // a vertex shader that makes its vertices from constants has it -- draws whatever
         // stream zero holds, nothing included, as Direct3D does.
-        const elements = vertexDeclaration.declaration?.elements ?? NO_ELEMENTS;
-        const reads = vertexDeclaration.fvf === 0 ? streamsOf(elements) : null;
+        const elements = now.vertexDeclaration.declaration?.elements ?? NO_ELEMENTS;
+        const reads = now.vertexDeclaration.fvf === 0 ? streamsOf(elements) : null;
         if (reads !== null && !reads.zero)
         {
             foldedBias = 0;
@@ -2201,7 +1940,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     `a draw with ${source?.buffer ? `stride ${source.stride}` : 'no vertex buffer'}`
                     + ` on stream 0 drew nothing, as vertices read from no buffer do; its`
                     + ` declaration reads streams ${read || 'none'}`
-                    + ` (FVF 0x${(vertexDeclaration.fvf ?? 0).toString(16)})`);
+                    + ` (FVF 0x${(now.vertexDeclaration.fvf ?? 0).toString(16)})`);
             }
             return source?.buffer ? null : DRAWS_NOTHING;
         }
@@ -2215,8 +1954,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         for (let index = 0; index < others.length; index++)
         {
             const number = others[index];
-            const further = streams.get(number);
-            const instanced = ((streamFrequencies.get(number) ?? 1)
+            const further = now.streams.get(number);
+            const instanced = ((now.streamFrequencies.get(number) ?? 1)
                 & STREAMSOURCE_INSTANCEDATA) !== 0;
             if (further?.buffer && further.stride > 0 && !instanced)
             {
@@ -2264,10 +2003,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *     whole: boolean }[]}
      */
     const drawnStreams = ()=>{
-        const elements = vertexDeclaration.declaration?.elements;
+        const elements = now.vertexDeclaration.declaration?.elements;
         /** @type {readonly number[]} */
         let read = STREAM_ZERO;
-        if (elements && vertexDeclaration.fvf === 0)
+        if (elements && now.vertexDeclaration.fvf === 0)
         {
             read = streamsRead.get(elements) ?? [];
             if (read.length === 0)
@@ -2281,7 +2020,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         for (let k = 0; k < read.length; k++)
         {
             const index = read[k];
-            const bound = streams.get(index);
+            const bound = now.streams.get(index);
             if (bound?.buffer)
             {
                 const entry = drawnSlots[filled]
@@ -2291,7 +2030,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 entry.offset = bound.offset;
                 entry.stride = bound.stride;
                 // D3DSTREAMSOURCE_INSTANCEDATA: read once per instance.
-                entry.whole = ((streamFrequencies.get(index) ?? 1) & 0x80000000) !== 0;
+                entry.whole = ((now.streamFrequencies.get(index) ?? 1) & 0x80000000) !== 0;
                 drawn[filled++] = entry;
             }
         }
@@ -2300,43 +2039,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
-     * A user-pointer draw leaves stream zero empty: the data it drew came from
-     * no buffer, and a program that draws from one afterwards binds it again.
-     * Only DrawIndexedPrimitiveUP empties the indices as well
-     * (`unbindIndices`); DrawPrimitiveUP drew none and keeps them.
-     */
-    const unbindStreamZero = ()=>{
-        const zero = stream(0);
-        bindingMoves++;
-        zero.buffer = rebound(zero.buffer, null);
-        // Its offset and stride go too (Wine's d3d9 test_draw_indexed).
-        zero.offset = 0;
-        zero.stride = 0;
-    };
-    /** Bound, and held as the shaders are. @param {{ declaration: any, fvf: number }} next */
-    const bindDeclaration = next=>{
-        bindingMoves++;
-        rebound(vertexDeclaration.declaration, next.declaration);
-        vertexDeclaration = next;
-    };
-    /** The format of what is bound, one the program's own declaration never says it has. */
-    const boundFormat = ()=>vertexDeclaration.fvf
-        || (vertexDeclaration.declaration?.reportedFvf ?? 0);
-    /**
      * What is bound as the program holds it: the recording device's stand-in for it.
      * @param {any} object @param {((object: any) => any) | undefined} proxyOf
      */
     const boundAs = (object, proxyOf)=>(object ? proxyOf?.(object) ?? object : null);
 
-    const unbindShaders = ()=>{
-        bindDeclaration(NO_DECLARATION);
-        bindingMoves++;
-        vertexShader = rebound(vertexShader, null);
-        pixelShader = rebound(pixelShader, null);
-    };
+    /** DrawPrimitiveUP drew with none and keeps them; DrawIndexedPrimitiveUP does not. */
     const unbindIndices = ()=>{
-        bindingMoves++;
-        indices = rebound(indices, null);
+        states.unbindIndices();
         baseVertexIndex = 0;
     };
 
@@ -2694,12 +2404,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         releasePalettes();
         showGamma(true);
         // What it kept bound goes with it.
-        textures.clear();
-        streams.clear();
-        bindingMoves++;
-        indices = rebound(indices, null);
-        unbindShaders();
-        recording?.letGo();
+        states.letGo();
         rebound(renderTargets[0], null);
         unbindExtraTargets();
         renderTargets.fill(null);
@@ -2770,27 +2475,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     /** The state a plain device's reset puts back to what a new device has. */
     const resetState = ()=>{
-        renderStates = createDefaultRenderStates({
-            enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
-            maxPointSize: caps.maxPointSize,
-        });
-        lights = new Map();
-        lightsVersion++;
-        stageStates.length = 0;
-        transforms = new Map();
-        writeMaterial(material, defaultMaterial());
-        materialVersion++;
-        clipPlanes = new Map();
-        nPatchMode = 0;
         refusedSoftwareShader = false;
-        unbindShaders();
-        vertexConstants.clear();
-        pixelConstants.clear();
-        streams.clear();
-        streamFrequencies.clear();
-        textures.clear();
-        bindingMoves++;
-        indices = rebound(indices, null);
+        states.reset();
         baseVertexIndex = 0;
     };
 
@@ -2875,8 +2561,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         },
 
         get recording(){
-            return recording !== null;
+            return now.recording;
         },
+
+        ...states.methods,
 
         TestCooperativeLevel(){
             if (extended)
@@ -3163,7 +2851,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects = [], from, to){
-            textures.begin();
+            now.textures.begin();
             try
             {
                 return runCommands(ringDevice, records, objects,
@@ -3171,7 +2859,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             finally
             {
-                textures.settle();
+                now.textures.settle();
             }
         },
 
@@ -3208,13 +2896,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {(surface: object) => object} [proxyOf]
          */
         ringState(write, proxyOf){
-            const declared = vertexDeclaration.declaration !== null
-                && (vertexDeclaration.fvf === 0 || (vertexDeclaration.fvf & 0xe) !== 0);
+            const declared = now.vertexDeclaration.declaration !== null
+                && (now.vertexDeclaration.fvf === 0 || (now.vertexDeclaration.fvf & 0xe) !== 0);
             const target = renderTargets[0];
             const size = target ? describe(target) : null;
-            const zero = streams.get(0);
+            const zero = now.streams.get(0);
             const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
-                | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
+                | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (now.indices ? 8 : 0)
                 | (zero?.buffer && zero.stride > 0 && (zero.offset % zero.stride) % 4 === 0
                     ? 64 : 0)
                 | (depthStencil ? 16 : 0)
@@ -3222,33 +2910,33 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             write.draw(drawable, size?.Width ?? 0, size?.Height ?? 0, caps.maxUserClipPlanes,
                 device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
                 services.renderedElsewhere === true || services.drawsNothing === true ? 1 : 0);
-            write.validate(0, vertexDeclaration.fvf >>> 0);
-            write.scissor(scissor);
+            write.validate(0, now.vertexDeclaration.fvf >>> 0);
+            write.scissor(now.scissor);
             write.software(softwareVertexProcessing);
             write.targets(proxyOf && target ? proxyOf(target) : target ?? null,
                 proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
-            if (write.rebound(bindingMoves + textures.moves + streams.moves))
+            if (write.rebound(now.moves + now.textures.moves + now.streams.moves))
             {
                 for (let stage = 0; stage < BOUND.STAGE_COUNT; stage++)
                 {
-                    write.bound(BOUND.STAGES + stage, boundAs(textures.get(stage), proxyOf));
+                    write.bound(BOUND.STAGES + stage, boundAs(now.textures.get(stage), proxyOf));
                 }
                 for (let sampler = 0; sampler < BOUND.SAMPLER_COUNT; sampler++)
                 {
                     write.bound(BOUND.SAMPLERS + sampler,
-                        boundAs(textures.get(D3DDMAPSAMPLER + sampler), proxyOf));
+                        boundAs(now.textures.get(D3DDMAPSAMPLER + sampler), proxyOf));
                 }
                 for (let index = 0; index < BOUND.STREAM_COUNT; index++)
                 {
-                    const held = streams.get(index);
+                    const held = now.streams.get(index);
                     write.bound(BOUND.STREAMS + index, boundAs(held?.buffer, proxyOf));
                     write.streamPlace(index, held?.offset ?? 0, held?.stride ?? 0);
                 }
-                write.bound(BOUND.INDICES, boundAs(indices, proxyOf));
-                write.bound(BOUND.DECLARATION, boundAs(vertexDeclaration.declaration, proxyOf));
-                write.bound(BOUND.VERTEX_SHADER, boundAs(vertexShader, proxyOf));
-                write.bound(BOUND.PIXEL_SHADER, boundAs(pixelShader, proxyOf));
-                write.vertexFormat(boundFormat());
+                write.bound(BOUND.INDICES, boundAs(now.indices, proxyOf));
+                write.bound(BOUND.DECLARATION, boundAs(now.vertexDeclaration.declaration, proxyOf));
+                write.bound(BOUND.VERTEX_SHADER, boundAs(now.vertexShader, proxyOf));
+                write.bound(BOUND.PIXEL_SHADER, boundAs(now.pixelShader, proxyOf));
+                write.vertexFormat(now.format);
             }
         },
 
@@ -3330,8 +3018,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 inScene = false;
             }
-            recording?.letGo();
-            recording = null;
+            states.cancel();
             deviceState = DEVICE_STATE.OK;
             if (!extended)
             {
@@ -3346,430 +3033,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             depthStencil = rebound(depthStencil, autoDepthStencil);
             const target = describe(backBuffers[0]);
             // An extended device keeps the depth range it had.
-            viewport = viewportState({
-                x: 0, y: 0, width: target.Width, height: target.Height,
-                ...(extended
-                    ? { minDepth: viewport.rect.minDepth, maxDepth: viewport.rect.maxDepth }
-                    : {}),
-            });
-            scissor = wholeOf(target);
+            states.wholeOf(target.Width, target.Height, extended);
             marks.raiseAll();
             // The ramp outlasts the reset; whether it is shown follows the mode.
             showGamma();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} state
-         * @param {number} value
-         */
-        SetRenderState(state, value){
-            if (!renderStates.has(state))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            // A program sets the value already there constantly; doing nothing
-            // keeps a renderer's preparation of the state it already has.
-            if (!recording && renderStates.get(state) === unsignedOf(value))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                recording.renderStates.set(state, unsignedOf(value));
-                return D3D_OK;
-            }
-            renderStates.set(state, unsignedOf(value));
-            marks.states.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} state
-         * @param {{ value?: number }} out
-         */
-        GetRenderState(state, out){
-            if (!renderStates.has(state))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.value = renderStates.get(state);
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} index
-         * @param {Light} light
-         */
-        SetLight(index, light){
-            if (!light)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            // Set again with what it holds, as a program that sets its lights
-            // before every model does: observably nothing, and a new version
-            // would have every draw after it name its state again.
-            if (recording)
-            {
-                const held = recording.lights.get(index);
-                recording.lights.set(index,
-                    { light: copyLight(light), enabled: held?.enabled ?? false });
-                return D3D_OK;
-            }
-            const existing = lights.get(index);
-            if (existing && sameLight(existing.light, light))
-            {
-                return D3D_OK;
-            }
-            const type = existing?.light.Type;
-            if (existing)
-            {
-                writeLight(existing.light, light);
-            }
-            else
-            {
-                lights.set(index, { light: copyLight(light), enabled: false });
-            }
-            lightsVersion++;
-            // A draw's preparation is shaped by a light's type, and packs its
-            // values into the block for each draw by `lightsVersion`: a light
-            // that moves keeps the preparation it had.
-            if (type !== light.Type)
-            {
-                marks.fixed.raise();
-            }
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} index
-         * @param {{ light?: Light }} out
-         *        Untouched when the index was never written: there is no default
-         *        to report, and inventing one hides the failure.
-         */
-        GetLight(index, out){
-            const record = lights.get(index);
-            if (!record)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.light = copyLight(record.light);
-            return D3D_OK;
-        },
-
-        /**
-         * Enabling an index that was never written brings a light into
-         * existence, so the read that follows succeeds.
-         *
-         * @param {number} index
-         * @param {boolean} enable
-         */
-        LightEnable(index, enable){
-            if (!recording && lights.get(index)?.enabled === (enable === true))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                const held = recording.lights.get(index);
-                recording.lights.set(index,
-                    { light: held?.light ?? null, enabled: enable === true });
-                return D3D_OK;
-            }
-            const record = lights.get(index) ?? { light: defaultLight(), enabled: false };
-            record.enabled = enable === true;
-            lights.set(index, record);
-            lightsVersion++;
-            marks.fixed.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} index
-         * @param {{ enabled?: number }} out
-         */
-        GetLightEnable(index, out){
-            const record = lights.get(index);
-            if (!record)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.enabled = record.enabled ? LIGHT_ENABLED : 0;
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} stage
-         * @param {any} texture
-         */
-        SetTexture(stage, texture){
-            if (stage < 0 || (stage >= STAGE_COUNT && !isSampler(stage)))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (!recording && (textures.get(stage) ?? null) === (texture ?? null))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                recording.textures.set(stage, texture ?? null);
-                return D3D_OK;
-            }
-            if (texture)
-            {
-                textures.set(stage, texture);
-            }
-            else
-            {
-                textures.delete(stage);
-            }
-            marks.textures.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} stage
-         * @param {{ texture?: any }} out
-         */
-        GetTexture(stage, out){
-            if (stage < 0 || (stage >= STAGE_COUNT && !isSampler(stage)))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.texture = handOut(textures.get(stage) ?? null, 'GetTexture');
-            return D3D_OK;
-        },
-
-        /**
-         * A type outside this version's list is accepted and ignored, which is
-         * what the runtime does with one; a stage past the last is refused.
-         *
-         * @param {number} stage
-         * @param {number} type   D3DTSS, as Direct3D 9 numbers them
-         * @param {number} value
-         */
-        SetTextureStageState(stage, type, value){
-            if (stage < 0 || stage >= STAGE_COUNT)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (!STAGE_STATE_TYPES.has(type))
-            {
-                return D3D_OK;
-            }
-            if (!recording && stageStatesFor(stage).get(type) === unsignedOf(value))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                recording.stageStates.set((stage << 8) | type, unsignedOf(value));
-                return D3D_OK;
-            }
-            stageStatesFor(stage).set(type, unsignedOf(value));
-            marks.states.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} stage
-         * @param {number} type   D3DTSS
-         * @param {{ value?: number }} out
-         */
-        GetTextureStageState(stage, type, out){
-            if (stage < 0 || stage >= STAGE_COUNT)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (!STAGE_STATE_TYPES.has(type))
-            {
-                return D3D_OK;
-            }
-            out.value = stageStatesFor(stage).get(type) ?? 0;
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} sampler
-         * @param {number} type   D3DSAMP
-         * @param {number} value
-         */
-        SetSamplerState(sampler, type, value){
-            if (!isSampler(sampler) || !SAMPLER_STATE_TYPES.has(type))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (!recording
-                && stageStatesFor(sampler).get(SAMPLER_STATE_KEY[type]) === unsignedOf(value))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                recording.samplerStates.set((sampler << 8) | type, unsignedOf(value));
-                return D3D_OK;
-            }
-            stageStatesFor(sampler).set(SAMPLER_STATE_KEY[type], unsignedOf(value));
-            marks.states.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} sampler
-         * @param {number} type   D3DSAMP
-         * @param {{ value?: number }} out
-         */
-        GetSamplerState(sampler, type, out){
-            if (!isSampler(sampler) || !SAMPLER_STATE_TYPES.has(type))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.value = stageStatesFor(sampler).get(SAMPLER_STATE_KEY[type]) ?? 0;
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} type      D3DTS
-         * @param {ArrayLike<number>} matrix  Sixteen floats, row-major as D3DMATRIX lays them.
-         */
-        SetTransform(type, matrix){
-            if (!matrix || matrix.length !== 16)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (recording)
-            {
-                recording.transforms.set(type, new Float32Array(matrix));
-                return D3D_OK;
-            }
-            // Setting the matrix already there is nothing, as for every other
-            // state. The world moves before most draws, and the renderer
-            // reads it afresh on every draw rather than by the version; nothing
-            // keeps the matrix the device holds past the call that reads it
-            // -- a state block, GetTransform and the renderer copy it -- so a
-            // new world is written over it rather than made.
-            const held = transforms.get(type);
-            if (held && sameMatrix(held, matrix))
-            {
-                return D3D_OK;
-            }
-            if (type === D3DTS.WORLD && held)
-            {
-                held.set(matrix);
-                return D3D_OK;
-            }
-            transforms.set(type, new Float32Array(matrix));
-            if (type !== D3DTS.WORLD)
-            {
-                marks.fixed.raise();
-            }
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} type
-         * @param {{ matrix?: ArrayLike<number>, borrow?: boolean }} out
-         *        A type never written reads back as the identity, which is what
-         *        an untouched transform is, rather than as a failure.
-         */
-        GetTransform(type, out){
-            // A seam consumes the read-only matrix before returning to the program.
-            const matrix = transforms.get(type) ?? IDENTITY;
-            out.matrix = out.borrow ? matrix : new Float32Array(matrix);
-            return D3D_OK;
-        },
-
-        /**
-         * The given matrix times the current one, as Direct3D documents it
-         * ("pMatrix times" the state) and Wine computes it: the given matrix
-         * is applied first, inside what was there.
-         *
-         * @param {number} type
-         * @param {ArrayLike<number>} matrix
-         */
-        MultiplyTransform(type, matrix){
-            if (!matrix || matrix.length !== 16)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const product = multiplyMatrices(matrix, transforms.get(type) ?? IDENTITY);
-            // It goes into the device's own state even while a block
-            // records, and the block does not hold it (Wine's
-            // test_multiply_transform).
-            transforms.set(type, product);
-            if (type !== D3DTS.WORLD)
-            {
-                marks.fixed.raise();
-            }
-            return D3D_OK;
-        },
-
-        /** @param {Material} value */
-        SetMaterial(value){
-            if (!value)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (recording)
-            {
-                recording.material = copyMaterial(value);
-                return D3D_OK;
-            }
-            if (sameMaterial(material, value))
-            {
-                return D3D_OK;
-            }
-            writeMaterial(material, value);
-            materialVersion++;
-            marks.fixed.raise();
-            return D3D_OK;
-        },
-
-        /** @param {{ material?: Material }} out */
-        GetMaterial(out){
-            out.material = copyMaterial(material);
-            return D3D_OK;
-        },
-
-        /**
-         * A plane past the device's last is the last: any index is taken,
-         * and every one from MaxUserClipPlanes - 1 up is the same plane
-         * (test_clip_planes_limits).
-         *
-         * @param {number} index
-         * @param {ArrayLike<number>} plane  Four floats.
-         */
-        SetClipPlane(index, plane){
-            if (!plane || plane.length !== 4 || caps.maxUserClipPlanes === 0)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const at = clipPlaneAt(index);
-            if (recording)
-            {
-                recording.clipPlanes.set(at, new Float32Array(plane));
-                return D3D_OK;
-            }
-            const held = clipPlanes.get(at);
-            if (held === undefined || !samePlane(held, plane))
-            {
-                clipPlanes.set(at, new Float32Array(plane));
-                marks.fixed.raise();
-            }
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} index
-         * @param {{ plane?: Float32Array }} out
-         */
-        GetClipPlane(index, out){
-            if (caps.maxUserClipPlanes === 0)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.plane = new Float32Array(clipPlanes.get(clipPlaneAt(index)) ?? NO_PLANE);
             return D3D_OK;
         },
 
@@ -3787,36 +3054,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         /** @param {{ status?: { ClipUnion: number, ClipIntersection: number } }} out */
         GetClipStatus(out){
             out.status = { ...clipStatus };
-            return D3D_OK;
-        },
-
-        /**
-         * The rectangle is kept as given: a program sets one larger than the
-         * target and expects it back, and the clip to the target is the
-         * renderer's business at the draw.
-         *
-         * @param {Rect} rect
-         */
-        SetScissorRect(rect){
-            if (!rect)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (recording)
-            {
-                recording.scissor = { ...rect };
-                return D3D_OK;
-            }
-            scissor.left = rect.left;
-            scissor.top = rect.top;
-            scissor.right = rect.right;
-            scissor.bottom = rect.bottom;
-            return D3D_OK;
-        },
-
-        /** @param {{ rect?: Rect }} out */
-        GetScissorRect(out){
-            out.rect = { ...scissor };
             return D3D_OK;
         },
 
@@ -3842,27 +3079,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         /** @returns {boolean} */
         GetSoftwareVertexProcessing(){
             return softwareVertexProcessing;
-        },
-
-        /**
-         * Kept and read back; nothing tessellates. A program that checks the
-         * capability block finds no N-patch support and never sets this.
-         *
-         * @param {number} segments
-         */
-        SetNPatchMode(segments){
-            if (recording)
-            {
-                recording.nPatchMode = segments;
-                return D3D_OK;
-            }
-            nPatchMode = segments;
-            return D3D_OK;
-        },
-
-        /** @returns {number} */
-        GetNPatchMode(){
-            return nPatchMode;
         },
 
         /**
@@ -3951,64 +3167,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         },
 
         /**
-         * The vertex format: in this version a declaration made from it, so
-         * that a program reading the declaration back gets one. Zero is
-         * accepted and does nothing, which is what the runtime does with it.
-         *
-         * @param {number} value
-         */
-        SetFVF(value){
-            const fvf = value >>> 0;
-            // Set again as well: its routine leaves the declaration for the host to say.
-            bindingMoves++;
-            if (fvf === 0)
-            {
-                return D3D_OK;
-            }
-            let declaration = fvfDeclarations.get(fvf);
-            if (!declaration)
-            {
-                const elements = elementsOfFvf(fvf, { asDirect3D9: true });
-                if (!elements)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                // Owned by the device, which holds no reference a program
-                // counts: the same object comes back every time, and its count
-                // is the program's alone, as an implicit surface's is (Wine's
-                // test_fvf_decl_management: three Gets, a count of three).
-                declaration = createVertexDeclaration({
-                    elements, fvf, count: implicitCount(),
-                });
-                fvfDeclarations.set(fvf, declaration);
-            }
-            if (!recording && vertexDeclaration.declaration === declaration)
-            {
-                return D3D_OK;
-            }
-            const next = declaration.asBound;
-            if (recording)
-            {
-                recording.vertexDeclaration = next;
-                return D3D_OK;
-            }
-            bindDeclaration(next);
-            marks.shaders.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * The format the current declaration was made from. A declaration the
-         * program made itself has none, even when its elements describe one.
-         *
-         * @param {{ fvf?: number }} out
-         */
-        GetFVF(out){
-            out.fvf = boundFormat();
-            return D3D_OK;
-        },
-
-        /**
          * @param {readonly import('./declaration.js').VertexElement[] | null} elements
          *        Without the sentinel.
          * @param {{ declaration?: any }} out
@@ -4027,38 +3185,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return D3D_OK;
         },
 
-        /** @param {any} declaration  null unbinds. */
-        SetVertexDeclaration(declaration){
-            // Set again, it changes nothing a draw reads. A program that sets
-            // its declaration before every draw would otherwise move the
-            // state's version every draw, and every preparation keyed to it.
-            bindingMoves++;
-            if (!recording && vertexDeclaration.declaration === (declaration ?? null))
-            {
-                return D3D_OK;
-            }
-            const next = declaration?.asBound ?? NO_DECLARATION;
-            if (recording)
-            {
-                recording.vertexDeclaration = next;
-                return D3D_OK;
-            }
-            bindDeclaration(next);
-            marks.shaders.raise();
-            return D3D_OK;
-        },
-
-        /** @param {{ declaration?: any }} out */
-        GetVertexDeclaration(out){
-            const declaration = vertexDeclaration.declaration;
-            if (declaration)
-            {
-                declaration.addRef();
-            }
-            out.declaration = declaration;
-            return D3D_OK;
-        },
-
         /**
          * A shader is made only when the device advertises its version: a
          * program that checked the capability block has already taken the other
@@ -4072,34 +3198,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return createShaderObject(SHADER_KIND.VERTEX, caps.vertexShaderVersion, tokens, out);
         },
 
-        /** @param {any} shader  null unbinds. */
-        SetVertexShader(shader){
-            if (!recording && vertexShader === (shader ?? null))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                recording.vertexShader = shader ?? null;
-                return D3D_OK;
-            }
-            refusedSoftwareShader = false;
-            bindingMoves++;
-            vertexShader = rebound(vertexShader, shader ?? null);
-            marks.shaders.raise();
-            return D3D_OK;
-        },
-
-        /** @param {{ shader?: any }} out */
-        GetVertexShader(out){
-            if (vertexShader)
-            {
-                vertexShader.addRef();
-            }
-            out.shader = vertexShader;
-            return D3D_OK;
-        },
-
         /**
          * @param {Uint32Array | ArrayLike<number> | null} tokens
          * @param {{ shader?: any }} out
@@ -4107,67 +3205,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         CreatePixelShader(tokens, out){
             return createShaderObject(SHADER_KIND.PIXEL, caps.pixelShaderVersion, tokens, out);
         },
-
-        /** @param {any} shader */
-        SetPixelShader(shader){
-            if (!recording && pixelShader === (shader ?? null))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                recording.pixelShader = shader ?? null;
-                return D3D_OK;
-            }
-            bindingMoves++;
-            pixelShader = rebound(pixelShader, shader ?? null);
-            marks.shaders.raise();
-            return D3D_OK;
-        },
-
-        /** @param {{ shader?: any }} out */
-        GetPixelShader(out){
-            if (pixelShader)
-            {
-                pixelShader.addRef();
-            }
-            out.shader = pixelShader;
-            return D3D_OK;
-        },
-
-        // The six constant setters and their readers. A set while recording
-        // goes into the block one register at a time; a get reads the device.
-
-        /** @param {number} start @param {ArrayLike<number>} values @param {number} n */
-        SetVertexShaderConstantF: (start, values, n)=>setConstants(
-            vertexConstants, 'floats', start, values, n, 'vertexConstantsF'),
-        /** @param {number} start @param {number} n @param {{ values?: Float32Array }} out */
-        GetVertexShaderConstantF: (start, n, out)=>vertexConstants.getF(start, n, out),
-        /** @param {number} start @param {ArrayLike<number>} values @param {number} n */
-        SetVertexShaderConstantI: (start, values, n)=>setConstants(
-            vertexConstants, 'ints', start, values, n, 'vertexConstantsI'),
-        /** @param {number} start @param {number} n @param {{ values?: Int32Array }} out */
-        GetVertexShaderConstantI: (start, n, out)=>vertexConstants.getI(start, n, out),
-        /** @param {number} start @param {ArrayLike<number>} values @param {number} n */
-        SetVertexShaderConstantB: (start, values, n)=>setConstants(
-            vertexConstants, 'bools', start, values, n, 'vertexConstantsB'),
-        /** @param {number} start @param {number} n @param {{ values?: Uint32Array }} out */
-        GetVertexShaderConstantB: (start, n, out)=>vertexConstants.getB(start, n, out),
-        /** @param {number} start @param {ArrayLike<number>} values @param {number} n */
-        SetPixelShaderConstantF: (start, values, n)=>setConstants(
-            pixelConstants, 'floats', start, values, n, 'pixelConstantsF'),
-        /** @param {number} start @param {number} n @param {{ values?: Float32Array }} out */
-        GetPixelShaderConstantF: (start, n, out)=>pixelConstants.getF(start, n, out),
-        /** @param {number} start @param {ArrayLike<number>} values @param {number} n */
-        SetPixelShaderConstantI: (start, values, n)=>setConstants(
-            pixelConstants, 'ints', start, values, n, 'pixelConstantsI'),
-        /** @param {number} start @param {number} n @param {{ values?: Int32Array }} out */
-        GetPixelShaderConstantI: (start, n, out)=>pixelConstants.getI(start, n, out),
-        /** @param {number} start @param {ArrayLike<number>} values @param {number} n */
-        SetPixelShaderConstantB: (start, values, n)=>setConstants(
-            pixelConstants, 'bools', start, values, n, 'pixelConstantsB'),
-        /** @param {number} start @param {number} n @param {{ values?: Uint32Array }} out */
-        GetPixelShaderConstantB: (start, n, out)=>pixelConstants.getB(start, n, out),
 
         /**
          * What the two stages are running: the format a fixed-function draw
@@ -4180,27 +3217,27 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // the declaration it was made from are the ones bound.
             const held = heldProcessing;
             const { answer, program } = stages;
-            if (held.vertexShader === vertexShader && held.pixelShader === pixelShader
-                && held.declaration === vertexDeclaration)
+            if (held.vertexShader === now.vertexShader && held.pixelShader === now.pixelShader
+                && held.declaration === now.vertexDeclaration)
             {
                 return answer;
             }
-            held.vertexShader = vertexShader;
-            held.pixelShader = pixelShader;
-            held.declaration = vertexDeclaration;
+            held.vertexShader = now.vertexShader;
+            held.pixelShader = now.pixelShader;
+            held.declaration = now.vertexDeclaration;
             const vertex = drawnVertexShader();
             answer.vertexShader = vertex ? vertex.id : 0;
             answer.fvf = effectiveFvf();
             answer.fixedFunctionLayout = fixedFunctionLayout();
             answer.fixedFunctionVertex = !vertex;
-            answer.pixelShader = pixelShader ? pixelShader.id : 0;
-            answer.program = vertex || pixelShader ? program : null;
+            answer.pixelShader = now.pixelShader ? now.pixelShader.id : 0;
+            answer.program = vertex || now.pixelShader ? program : null;
             program.vertexShader = vertex ?? null;
             program.vertexId = vertex?.id ?? 0;
-            program.pixelShader = pixelShader ?? null;
-            program.pixelId = pixelShader?.id ?? 0;
-            program.declaration = vertexDeclaration.declaration?.elements ?? null;
-            program.declarationId = vertexDeclaration.declaration?.id ?? 0;
+            program.pixelShader = now.pixelShader ?? null;
+            program.pixelId = now.pixelShader?.id ?? 0;
+            program.declaration = now.vertexDeclaration.declaration?.elements ?? null;
+            program.declarationId = now.vertexDeclaration.declaration?.id ?? 0;
             return answer;
         },
 
@@ -4243,9 +3280,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 drewTargets();
             }
-            const cut = (renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
+            const cut = (now.renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
             renderer?.clear(model, rects, flags, color >>> 0, z, stencil, rectCount,
-                cut ? scissor : undefined);
+                cut ? now.scissor : undefined);
             return D3D_OK;
         },
 
@@ -4297,7 +3334,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // No index buffer is not checked either: the draw answers D3D_OK
             // and, reading indices from nothing, draws nothing (Wine's d3d9
             // test_draw_indexed).
-            if (!indices)
+            if (!now.indices)
             {
                 report('draw-indices', 'an indexed draw with no index buffer drew nothing');
                 return D3D_OK;
@@ -4316,10 +3353,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     indexedRead.base = base;
                 }
                 reportDynamicReads(services.drawsFrom, drawnStreams(), base + minIndex, numVertices,
-                    indices, startIndex, vertexCountOf(type, primitiveCount),
+                    now.indices, startIndex, vertexCountOf(type, primitiveCount),
                     indexedRead);
-                reportProcessorReads(services.drawReads, services.guest, renderStates, type,
-                    model.stream, base + minIndex, numVertices, indices, startIndex,
+                reportProcessorReads(services.drawReads, services.guest, now.renderStates, type,
+                    model.stream, base + minIndex, numVertices, now.indices, startIndex,
                     vertexCountOf(type, primitiveCount));
             }
             renderer?.drawIndexedPrimitive(model, type, startIndex, primitiveCount, minIndex,
@@ -4342,14 +3379,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 // Refused, it has let stream zero's buffer go all the same,
                 // keeping its offset and stride (Wine's d3d9 test_draw_indexed).
-                bindingMoves++;
-                stream(0).buffer = rebound(stream(0).buffer, null);
+                states.unbindStreamZero(true);
                 return D3DERR_INVALIDCALL;
             }
             noteUndrawable();
             drewTargets();
             renderer?.drawPrimitiveUp(model, type, primitiveCount, vertexData, stride);
-            unbindStreamZero();
+            // What it drew came from no buffer: a draw from one binds it again. Its offset and
+            // stride go too (Wine's d3d9 test_draw_indexed).
+            states.unbindStreamZero(false);
             return D3D_OK;
         },
 
@@ -4382,7 +3420,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             drewTargets();
             renderer?.drawIndexedPrimitiveUp(model, type, reach, primitiveCount, indexData,
                 indexFormat, vertexData, stride);
-            unbindStreamZero();
+            states.unbindStreamZero(false);
             unbindIndices();
             return D3D_OK;
         },
@@ -4409,9 +3447,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            if (vertexShader || !services.guest)
+            if (now.vertexShader || !services.guest)
             {
-                report('process', vertexShader
+                report('process', now.vertexShader
                     ? 'ProcessVertices through a vertex shader was refused: no shader runs on'
                         + ' the processor'
                     : 'ProcessVertices was refused: this build cannot write guest memory');
@@ -4435,7 +3473,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 model,
                 attributes,
                 streamAt: index=>{
-                    const source = streams.get(index);
+                    const source = now.streams.get(index);
                     return source?.buffer && source.stride > 0
                         ? {
                             base: source.buffer.base + source.offset,
@@ -4451,139 +3489,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     : destination.fvf ?? 0,
                 renderer,
             });
-        },
-
-        /** @param {any} buffer */
-        SetIndices(buffer){
-            if (!recording && indices === (buffer ?? null))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                recording.indices = buffer ?? null;
-                return D3D_OK;
-            }
-            // Which buffer the indices come from shapes no preparation.
-            bindingMoves++;
-            indices = rebound(indices, buffer ?? null);
-            return D3D_OK;
-        },
-
-        /** @param {{ buffer?: any }} out */
-        GetIndices(out){
-            out.buffer = handOut(indices, 'GetIndices');
-            return D3D_OK;
-        },
-
-        /**
-         * Unbinding leaves the stride and offset where they were. That is not
-         * tidiness lost: a program reads them back after unbinding and expects
-         * the previous values, so clearing the whole record is a defect.
-         *
-         * @param {number} index
-         * @param {any} buffer
-         * @param {number} offset
-         * @param {number} stride
-         */
-        SetStreamSource(index, buffer, offset, stride){
-            if (index < 0 || index >= MAX_STREAMS)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const bound = stream(index);
-            if (!recording && bound.buffer === (buffer ?? null)
-                && (!buffer || (bound.offset === offset && bound.stride === stride)))
-            {
-                return D3D_OK;
-            }
-            if (recording)
-            {
-                const held = recording.streams.get(index) ?? bound;
-                recording.streams.set(index, {
-                    buffer: buffer ?? null,
-                    offset: buffer ? offset : held.offset,
-                    stride: buffer ? stride : held.stride,
-                });
-                return D3D_OK;
-            }
-            // Another buffer at the stride the stream had is a binding: a
-            // preparation reads the stride, never the buffer. A stream with
-            // none is read at a stride of zero, but for the first, whose
-            // stride each draw names.
-            const sameStride = index === 0 ? !buffer || bound.stride === stride
-                : (bound.buffer ? bound.stride : 0) === (buffer ? stride : 0);
-            if (!sameStride)
-            {
-                marks.streams.raise();
-            }
-            bindingMoves++;
-            bound.buffer = rebound(bound.buffer, buffer ?? null);
-            if (buffer)
-            {
-                bound.offset = offset;
-                bound.stride = stride;
-            }
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} index
-         * @param {{ buffer?: any, offset?: number, stride?: number }} out
-         */
-        GetStreamSource(index, out){
-            if (index < 0 || index >= MAX_STREAMS)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const record = stream(index);
-            out.buffer = handOut(record.buffer, 'GetStreamSource');
-            out.offset = record.offset;
-            out.stride = record.stride;
-            return D3D_OK;
-        },
-
-        /**
-         * A frequency is a count, or a count with one of two flags; both flags
-         * at once is nothing, and instance data on stream zero is refused
-         * because that stream carries the geometry.
-         *
-         * @param {number} index
-         * @param {number} frequency
-         */
-        SetStreamSourceFreq(index, frequency){
-            const both = (STREAMSOURCE_INDEXEDDATA | STREAMSOURCE_INSTANCEDATA) >>> 0;
-            const flags = (frequency & both) >>> 0;
-            const divider = (frequency & ~both) >>> 0;
-            // A divider of zero is refused alone and taken with a flag
-            // (Wine's d3d9 stream_test: INDEXEDDATA | 0, INSTANCEDATA | 0).
-            if (index < 0 || index >= MAX_STREAMS || (divider === 0 && flags === 0)
-                || flags === both
-                || (index === 0 && flags === STREAMSOURCE_INSTANCEDATA))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (recording)
-            {
-                recording.streamFrequencies.set(index, frequency >>> 0);
-                return D3D_OK;
-            }
-            streamFrequencies.set(index, frequency >>> 0);
-            marks.streams.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} index
-         * @param {{ frequency?: number }} out
-         */
-        GetStreamSourceFreq(index, out){
-            if (index < 0 || index >= MAX_STREAMS)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.frequency = streamFrequencies.get(index) ?? 1;
-            return D3D_OK;
         },
 
         /**
@@ -4621,63 +3526,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             // A new target resets the viewport and the scissor to all of it,
             // so that one left over from a smaller target cannot stay latched.
-            viewport = wholeTarget(target.Width, target.Height);
-            // The device's own rectangle, written over as SetScissorRect does.
-            scissor.left = scissor.top = 0;
-            scissor.right = target.Width;
-            scissor.bottom = target.Height;
+            states.wholeOf(target.Width, target.Height);
             marks.targets.raise();
-            marks.viewport.raise();
-            return D3D_OK;
-        },
-
-        /**
-         * The viewport, both halves of it, which is the whole reason this
-         * method does not just keep the rectangle.
-         *
-         * A viewport is a hardware rectangle *and* the inverse offset and
-         * extent the fixed-function vertex stage needs, and the two cancel so
-         * that a vertex given in target pixels lands on the pixel it names.
-         * Setting only the rectangle leaves pre-transformed vertices in the
-         * wrong place; feeding only the constants tears the frame apart. So
-         * this device never stores a rectangle: it stores the paired value, and
-         * there is no accessor that hands back one half without the other.
-         *
-         * @param {{ X: number, Y: number, Width: number, Height: number,
-         *           MinZ?: number, MaxZ?: number }} value
-         */
-        SetViewport(value){
-            // A viewport may reach past the target: what falls outside it is
-            // not drawn, and what falls inside keeps the viewport's mapping.
-            // Direct3D 8 refuses the same rectangle; this version takes it.
-            if (!value || !(value.Width > 0) || !(value.Height > 0) || value.X < 0 || value.Y < 0)
-            {
-                // Which rectangle: a program that keeps asking draws nowhere.
-                report(`viewport:${value?.X},${value?.Y},${value?.Width},${value?.Height}`,
-                    `SetViewport refused X=${value?.X} Y=${value?.Y} Width=${value?.Width} Height=${
-                        value?.Height}`);
-                return D3DERR_INVALIDCALL;
-            }
-            // The same rectangle again keeps the object a renderer names the
-            // state by, so the state it names is still the one it has.
-            const next = viewportOf(value);
-            if (recording)
-            {
-                recording.viewport = next;
-                return D3D_OK;
-            }
-            if (sameViewport(viewport, next))
-            {
-                return D3D_OK;
-            }
-            viewport = next;
-            marks.viewport.raise();
-            return D3D_OK;
-        },
-
-        /** @param {{ viewport?: any, depthWords?: [number, number] }} out */
-        GetViewport(out){
-            answerViewport(viewport, out);
             return D3D_OK;
         },
 
@@ -4687,7 +3537,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * a texture's bytes before the first draw that reads them.
          */
         get boundTextures(){
-            return textures;
+            return now.textures;
         },
 
         /**
@@ -4696,7 +3546,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * derive the vertex-stage constants and get them subtly wrong.
          */
         get viewportState(){
-            return viewport;
+            return now.viewport;
         },
 
         /**
@@ -5606,48 +4456,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return D3D_OK;
         },
 
-        // --- state blocks ---
-
-        BeginStateBlock(){
-            if (recording)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            recording = emptyRecord();
-            return D3D_OK;
-        },
-
-        /**
-         * @param {{ block?: any }} out
-         *        Untouched when nothing was being recorded: a program tests
-         *        the pointer it passed, and leaving it alone is what tells it.
-         */
-        EndStateBlock(out){
-            if (!recording || !out)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const record = recording;
-            recording = null;
-            out.block = makeStateBlock(record);
-            return D3D_OK;
-        },
-
-        /**
-         * @param {number} type  D3DSBT
-         * @param {{ block?: any }} out
-         */
-        CreateStateBlock(type, out){
-            if (recording || !out || type < D3DSBT.ALL || type > D3DSBT.VERTEXSTATE)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const record = emptyRecord();
-            fillRecord(record, type, view);
-            out.block = makeStateBlock(record);
-            return D3D_OK;
-        },
-
         // --- queries ---
 
         /**
@@ -5689,8 +4497,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {{ passes?: number }} out  Written only on success.
          */
         ValidateDevice(out){
-            const hr = pixelShader ? D3D_OK
-                : validateStages(stageStatesFor, STAGE_COUNT, { temp: true, constant: true });
+            const hr = now.pixelShader ? D3D_OK
+                : validateStages(now.stageStates, STAGE_COUNT, { temp: true, constant: true });
             if (hr === D3D_OK)
             {
                 out.passes = 1;
@@ -5765,94 +4573,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         return D3D_OK;
     };
-
-    /**
-     * Constants set while a state block records. Apart, as its closures would have every set make
-     * the scope they read.
-     *
-     * @param {Map<number, any>} map @param {'floats' | 'ints' | 'bools'} which
-     * @param {number} start @param {ArrayLike<number>} values @param {number} n
-     */
-    const recordConstants = (map, which, start, values, n)=>{
-        const width = which === 'bools' ? 1 : 4;
-        for (let register = 0; register < n; register++)
-        {
-            const at = register * width;
-            if (which === 'floats')
-            {
-                const floats = new Float32Array(4);
-                copyFloats(floats, 0, values, at, 4);
-                map.set(start + register, floats);
-            }
-            else if (which === 'ints')
-            {
-                map.set(start + register, Int32Array.from({ length: 4 }, (_, i)=>values[at + i]));
-            }
-            else
-            {
-                map.set(start + register, values[at] ? 1 : 0);
-            }
-        }
-    };
-
-    /**
-     * @param {import('./shader.js').ConstantFile} file
-     * @param {'floats' | 'ints' | 'bools'} which
-     * @param {number} start @param {ArrayLike<number>} values @param {number} n
-     * @param {'vertexConstantsF' | 'vertexConstantsI' | 'vertexConstantsB' | 'pixelConstantsF'
-     *     | 'pixelConstantsI' | 'pixelConstantsB'} recorded  the recording's map, by name: a
-     *     function picking it, made per call, was an allocation on every set
-     */
-    const setConstants = (file, which, start, values, n, recorded)=>{
-        const width = which === 'bools' ? 1 : 4;
-        const limit = file[which].length / width;
-        if (!values || start < 0 || n < 0 || start + n > limit)
-        {
-            if (file === vertexConstants && (softwareVertexProcessing || mixedVertexProcessing)
-                && values && start >= 0 && n >= 0)
-            {
-                report('swvp-constants', 'vertex shader constants past the hardware\'s were set'
-                    + ' on a software-processing device, which has 8192 on Windows: refused'
-                    + ' (decision A86)');
-            }
-            return D3DERR_INVALIDCALL;
-        }
-        if (!recording)
-        {
-            return which === 'floats'
-                ? file.setF(start, values, n)
-                : which === 'ints' ? file.setI(start, values, n) : file.setB(start, values, n);
-        }
-        recordConstants(recording[recorded], which, start, values, n);
-        return D3D_OK;
-    };
-
-    /** @param {import('./stateblock.js').StateBlockRecord} record */
-    const makeStateBlock = record=>createStateBlock({
-        record,
-        // cold: with the block and its record, some hundreds of values.
-        count: explicitCount(D3DPOOL.MANAGED, ()=>record.letGo()),
-        // Neither is legal while another block is recording.
-        capture: ()=>{
-            owed?.settle();
-            if (recording)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            captureRecord(record, view, { keepOffsets: true });
-            return D3D_OK;
-        },
-        apply: ()=>{
-            owed?.settle();
-            if (recording)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            applyRecord(record, view);
-            marks.raiseAll();
-            return D3D_OK;
-        },
-    });
 
     /** @param {number} type */
     const createQuery = type=>{
@@ -6030,7 +4750,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     if (services.renderedElsewhere === true)
     {
         ringDevice = settlingFirst(device, ()=>owed?.settle());
-        const files = { Vertex: vertexConstants, Pixel: pixelConstants };
+        const files = { Vertex: now.vertexConstants, Pixel: now.pixelConstants };
         owed = createOwedStates({ commandSlot }, ringDevice, Object.fromEntries(
             Object.entries(files).flatMap(([stage, { floats, ints, bools }])=>[
                 [`Set${stage}ShaderConstantF`, [floats.length / 4, 4, 'floats']],
@@ -6040,7 +4760,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         { room: services.walkRoom, known(of, asks){
             if (!checkMixed && !asks && readsWrittenAlone())
             {
-                return leavesFit(renderStates);
+                return leavesFit(now.renderStates);
             }
             if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
             {
@@ -6048,12 +4768,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             of.afresh();
             const read = drawnStreams();
-            const elements = vertexDeclaration.fvf === 0
-                ? vertexDeclaration.declaration?.elements : undefined;
+            const elements = now.vertexDeclaration.fvf === 0
+                ? now.vertexDeclaration.declaration?.elements : undefined;
             (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
-            return tellKnown(asks ? services.sentFrom : undefined, read, indices, renderStates, of);
+            return tellKnown(asks ? services.sentFrom : undefined, read, now.indices,
+                now.renderStates, of);
         },
-        moves: ()=>bindingMoves + streams.moves });
+        moves: ()=>now.moves + now.streams.moves });
     }
     return device;
 }
@@ -6108,21 +4829,6 @@ function fullMipCount(width, height){
         levels++;
     }
     return levels;
-}
-
-/**
- * GetViewport's answer: the viewport, and the depth range's words beside it
- * for whoever writes it out to the program.
- *
- * @param {import('../webgpu/contract.js').ViewportState} state
- * @param {{ viewport?: any, depthWords?: [number, number] }} out
- */
-export function answerViewport(state, out){
-    const rect = state.rect;
-    out.viewport = { X: rect.x, Y: rect.y, Width: rect.width, Height: rect.height,
-        MinZ: rect.minDepth, MaxZ: rect.maxDepth };
-    out.depthWords = state.depthWords
-        ?? depthWordsOf({ MinZ: rect.minDepth, MaxZ: rect.maxDepth });
 }
 
 /**

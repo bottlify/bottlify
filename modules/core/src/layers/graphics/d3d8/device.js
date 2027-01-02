@@ -57,8 +57,8 @@ import { createStageProcessing } from './stage-processing.js';
 import { createDefaultStageStates } from './stagestates.js';
 import { IDENTITY } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
-import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, samePlane,
-    writeLight, writeMaterial } from './state-values.js';
+import { LIGHT_ENABLED, answerViewport, copyLight, copyMaterial, createViewports, sameLight,
+    sameMaterial, samePlane, writeLight, writeMaterial } from './state-values.js';
 import {
     createIndexRanges, leavesFit, readsWrittenAlone,
     tellKnown, reportDynamicReads, reportProcessorReads,
@@ -84,8 +84,7 @@ import {
 } from '../d3d9/resources.js';
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';
 import {
-    DEVICE_STATE, DISPLAY_MODE_FORMATS, LIGHT_ENABLED, answerViewport, copyGammaRamp,
-    createPalettes,
+    DEVICE_STATE, DISPLAY_MODE_FORMATS, copyGammaRamp, createPalettes,
 } from '../d3d9/device.js';
 import { createAdditionalChain } from '../d3d9/swapchain.js';
 import { fullTarget } from '../webgpu/internal/viewport.js';

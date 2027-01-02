@@ -687,3 +687,7 @@ export const COLORWRITEENABLE_ALPHA = 8;
 
 /** Whether a depth format has a stencil beside it. @param {number} format */
 export const holdsStencil = format=>format === D3DFMT.D24S8 || format === D3DFMT.INTZ;
+
+/** D3DSTREAMSOURCE_INDEXEDDATA and D3DSTREAMSOURCE_INSTANCEDATA. */
+export const STREAMSOURCE_INDEXEDDATA = 0x40000000;
+export const STREAMSOURCE_INSTANCEDATA = 0x80000000;
