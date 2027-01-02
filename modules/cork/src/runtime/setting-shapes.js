@@ -27,6 +27,7 @@ const SHAPE = {
     sharedWholeBytes: 'number',
     sharedModulePart: 'number',
     hotDecay: 'number',
+    manyRead: 'boolean',
     warmCode: 'boolean',
     maxRegionBlocks: 'number',
     hashSlots: 'number',

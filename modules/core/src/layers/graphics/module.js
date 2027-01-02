@@ -886,6 +886,7 @@ export function createGraphicsModule(){
              */
             const rootHere = (play, factory, services)=>{
                 const sharing = sharesRecorded.of(sharers);
+                // cold: once a root.
                 const made = play((/** @type {any} */ recorded)=>factory({ ...recorded, sharing }),
                     services, processHere());
                 state.playedHere.push(made);

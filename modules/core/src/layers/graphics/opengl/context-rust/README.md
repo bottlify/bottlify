@@ -1039,7 +1039,7 @@ positive family still has the argument and execution limits documented here.
 | 120–124 | compare, storesAsked, bufferStore, storeVersion, takeStore |
 | 141–142 | drawCarried, drawElementsCopied |
 | 144–149 | passedOn, ringArrays, ringIndices, ringMarks, keepRing, ringByAddress |
-| 151–152 | numberedDraw, drawTransformFeedback |
+| 151–152 | drawNumber, drawTransformFeedback |
 | 177–179 | clearBufferData, glClearBufferData, glClearBufferSubData |
 | 181–184 | glMapBufferARB, glMapBufferRange, glFlushMappedBufferRange, glUnmapBufferARB |
 | 196–197 | glDispatchCompute, glDispatchComputeIndirect |

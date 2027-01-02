@@ -25,9 +25,11 @@ export const BUILDS = {
  * room for more (`useRecords`), as what it interprets does not fit. And the most one takes. */
 const RECORDS = 1 << 14;
 export const MANY_RECORDS = 1 << 16;
+/** And where it has room for the most always (`manyRead`): what a slow game interprets in a frame. */
+export const MOST_RECORDS = 1 << 18;
 const RECORD_BYTES = 48;
 /** And of where in them an address's is: a word for each of twice as many addresses. */
-const PLACE_BYTES = 4;
+const PLACE_BYTES = 8;
 /** Its data and its stack: a build fails past the first. */
 const DATA_BYTES = 32 << 10;
 const STACK_BYTES = 16 << 10;
@@ -35,6 +37,8 @@ const STACK_BYTES = 16 << 10;
 /** @param {number} count */
 const recordsBytes = count=>(count + 2) * RECORD_BYTES + count * PLACE_BYTES;
 export const MANY_RECORDS_BYTES = recordsBytes(MANY_RECORDS);
+/** Its bytes, past the rest of the tier's. */
+export const MOST_RECORDS_BYTES = recordsBytes(MOST_RECORDS) + 64;
 
 /** Bytes an instance keeps in the tier's area, past the counts. */
 export const OWN_BYTES = recordsBytes(RECORDS) + DATA_BYTES + STACK_BYTES + 64;
