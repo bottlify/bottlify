@@ -4667,6 +4667,7 @@ export function createWin32Module(){
                     ...activation.functions,
                     ...createSystemFunctions({
                         guest,
+                        setThreadPriority: kernel.setThreadPriority,
                         processors,
                         pointerSize,
                         // What the system says of itself, not the volume's view.

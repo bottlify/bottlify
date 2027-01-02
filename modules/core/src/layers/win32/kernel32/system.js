@@ -297,6 +297,7 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  * @property {(handle: number, type?: string) => any} resolveHandle
  * @property {(handle: number) => string | null} [handleType]  what kind of object a handle is
  * @property {() => any} currentThread
+ * @property {(thread: any, relative: number) => void} setThreadPriority
  * @property {import('./cross-process.js').AskHost['askChild']} [askChild]
  *           A call made in a child, for the exit code of one of its threads.
  * @property {(thread: any, code: number) => void} [setLastErrorFor]
@@ -1772,7 +1773,7 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                target.priority = relative;
+                host.setThreadPriority(target, relative);
                 return 1;
             },
         },
