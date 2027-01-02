@@ -276,6 +276,45 @@ test('a buffer mapped between two draws is read by each as it was, and the pass 
         [op, bufferOffset, size]), [['writeBuffer', 0, PAGE], ['writeBuffer', PAGE * 2, PAGE]]);
 });
 
+test('a buffer filled at rising places between its draws sends the frame in no more parts than'
+    + ' JavaScript\'s', async()=>{
+    // A program's buffer of a frame's vertices, and one of indices: no overwrite, a part a draw.
+    const [LENGTH, DRAWS, place, indices] = [3 * 32, 120, 0x10000, 0x20000];
+    const frames = [];
+    for (const make of [inRust, inJavaScript])
+    {
+        const side = make(PLAIN);
+        scene(side);
+        side.mapped(MAPPED, LENGTH * DRAWS, 1, [place]);
+        side.mapped(OTHER, 6 * DRAWS, 2, [indices]);
+        play(side, record('IASetVertexBuffers', 0, 1, MAPPED, 32, 0),
+            record('IASetIndexBuffer', OTHER, DXGI_FORMAT.R16_UINT, 0));
+        const counted = [];
+        for (let frame = 0; frame < 3; frame++)
+        {
+            const before = ['submit', 'beginRenderPass', 'copyBufferToBuffer']
+                .map(op=>side.gpu.count(op));
+            for (let at = 0; at < DRAWS; at++)
+            {
+                // The first of a frame takes the buffer anew, as programs do.
+                side.store(place + at * LENGTH, vertices(at + frame).subarray(0, LENGTH));
+                side.store(indices + at * 6,
+                    new Uint8Array(Uint16Array.of(at * 3, at * 3 + 1, at * 3 + 2).buffer));
+                play(side, record('Buffer.Unmap', MAPPED, place, at === 0 ? 4 : 5),
+                    record('Buffer.Unmap', OTHER, indices, at === 0 ? 4 : 5),
+                    record('DrawIndexed', 3, at * 3, 0));
+            }
+            const drawn = await side.frame();
+            counted.push([drawn.length, ...['submit', 'beginRenderPass', 'copyBufferToBuffer']
+                .map((op, n)=>side.gpu.count(op) - before[n])]);
+        }
+        assert.deepEqual(side.gpu.errors, []);
+        frames.push(counted.at(-1));
+    }
+    const [core, reference] = frames;
+    assert.ok(core.every((count, n)=>count <= reference[n]), `${core} and ${reference}`);
+});
+
 test('of a buffer written in many places no page between them is read', async()=>{
     // One that was not written may be on a disk, and read as zeros.
     const [PAGE, PLACES, place] = [4096, 40, 0x10000];

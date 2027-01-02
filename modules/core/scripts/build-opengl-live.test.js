@@ -400,6 +400,27 @@ test('stencil draw lists restore state across a long pass split', ()=>{
     target.close();
 });
 
+test('a clear of a part among the draws leaves a long pass as long as it was', ()=>{
+    const { play, target, fake } = sink(undefined, true);
+    play(0, record('glBindBuffer', GL.ARRAY_BUFFER, 1),
+        record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
+        record('glVertexPointer', 3, GL.FLOAT, 0, 0),
+        record('glEnableClientState', GL.VERTEX_ARRAY), record('glEnable', GL.STENCIL_TEST),
+        record('glStencilFunc', GL.GEQUAL, 128, 255), record('glEnable', GL.SCISSOR_TEST));
+    // As Doom 3's lights: each clears the stencil where it reaches, and draws.
+    for (let light = 0; light < 30; light++)
+    {
+        play(0, record('glScissor', light, light, 400, 300),
+            record('glClear', GL.STENCIL_BUFFER_BIT), ...Array(20).fill(triangle));
+    }
+    play(0, record(1005));
+    assert.equal(fake.count('drawIndexed'), 600);
+    // Safari loses the reference from a pass's 511th draw on, which the fake device refuses.
+    assert.deepEqual(fake.errors, []);
+    assert.deepEqual([fake.count('beginRenderPass'), fake.count('submit')], [2, 1]);
+    target.close();
+});
+
 function uploadedArenas(fake, usage){
     return fake.of('createBuffer').filter(c=>c.descriptor.usage === usage).map(c=>c.createBuffer);
 }
