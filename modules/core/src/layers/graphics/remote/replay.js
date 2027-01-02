@@ -36,7 +36,7 @@ import { createDrawPlaces } from './draw-places.js';
 import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
-import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
+import { Astray, loseCall, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
 import { createBlockSizes } from '../internal/block-sizes.js';
 import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
@@ -4445,12 +4445,25 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
     };
 
     /** What came of a call later was refused its room: its loss is told, and answered as one. */
+    /** How many of each call were lost. @type {Map<string, number>} */
+    const lostOf = new Map();
+    /** One that fails each time it is made is told at its first, its tenth, its hundredth.
+     * @param {string} name @param {string} detail */
+    const loseOne = (name, detail)=>{
+        const count = (lostOf.get(name) ?? 0) + 1;
+        lostOf.set(name, count);
+        if (Number.isInteger(Math.log10(count)))
+        {
+            lose(count === 1 ? detail : `${detail} (the ${count}th lost so)`);
+        }
+    };
     const lostLater = (/** @type {any} */ e)=>{
-        if (!refusedRoom(e))
+        if (e instanceof Astray)
         {
             throw e;
         }
-        lose(`a call not made: ${e.message}`);
+        loseOne('a call answered later',
+            `a call not made: ${refusedRoom(e) ? e.message : e?.stack ?? e}`);
         return lostAnswer;
     };
     /**
@@ -4601,7 +4614,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
                 remaining = call.allocCount - allocated;
             }
             catch (e){
-                loseToRoom(e);
+                loseCall(e);
                 // The program was answered already, or is told what a full memory answers it.
                 answer = lostAnswer;
                 remaining = 0;
@@ -4611,7 +4624,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
                 const lost = lostCalls();
                 if (lost !== null)
                 {
-                    lose(`${playing} of object ${call.t}: ${lost}`);
+                    loseOne(playing, `${playing} of object ${call.t}: ${lost}`);
                 }
                 active = outer;
                 allocated = outerAllocated;
@@ -4681,7 +4694,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             }
             if (!active || allocated >= active.allocCount)
             {
-                throw new Error('remote: the played device allocated more than the recorded one'
+                throw new Astray('remote: the played device allocated more than the recorded one'
                     + ` in ${active?.m}`);
             }
             return allocationAt(active, allocated++);

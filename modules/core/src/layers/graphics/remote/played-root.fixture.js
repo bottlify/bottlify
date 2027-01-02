@@ -114,15 +114,16 @@ export const nextRoot = ()=>++rootsMade;
  * port -- over rings of its own, and the sender that records for it.
  *
  * @param {(data: any) => void} send @param {Record<string, any>} data
+ * @param {import('./channel.js').SenderEvents} [on]
  */
-export function rootOn(send, data){
+export function rootOn(send, data, on = {}){
     const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
         replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
     // Every root lends what it hands over: from the run here, unless the test names its own.
     const lending = data.lending ?? { lending: rootLending(), frames: -1 };
     const memory = data.memory ?? runBytes;
     send({ ...data, type: 'root', id: nextRoot(), rings, memory, lending });
-    const sender = createSender({ rings, framesAhead: 100,
+    const sender = createSender({ rings, on, framesAhead: 100,
         lending: { lending: lending.lending, identity: lent.run.identity,
             ramAt: data.lending ? memory.byteOffset : 0, ramBytes: memory.length,
             frames: lending.frames } });
