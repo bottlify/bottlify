@@ -33,6 +33,7 @@
 
 import { viewsTo } from '@bottlify/cellar/advanced';
 import { wholeAddress } from '../../../system/address.js';
+import { createSpanSets } from '../../../system/byte-spans.js';
 import { rustModule } from '../../../system/rust-module.js';
 import { WRITE_CLOCK_32, WRITE_CLOCK_64 } from './write-clock.bytes.js';
 
@@ -55,14 +56,14 @@ const CLOCK_BYTES = (PAGES + 2 * BLOCK_PAGES + 64 * EXECUTORS) * 4;
 const LAST_TICK = 2 ** 30 - 1;
 
 /**
- * A watch over a range: the pages of it that may differ from what the caller
- * last looked at.
+ * A watch over a range: its pages that may differ from what the caller last looked at.
  *
  * @typedef {Object} WriteWatch
  * @property {(address: number, length: number) => number[]} take  the pages of
  *     `[address, address + length)` (clipped to the watched range) written since
  *     this watch last took them, or since it began; looked at from now. The list is
  *     the clock's, filled again by the next take of any of its watches: read it first.
+ * @property {import('../../../system/byte-spans.js').SpanSets} sets  for what its caller keeps
  */
 
 /**
@@ -70,7 +71,7 @@ const LAST_TICK = 2 ** 30 - 1;
  * no room. Of a block with none every page is answered as written at every look.
  *
  * @typedef {{ memory: { readonly buffer: ArrayBufferLike },
- *     place: (bytes: number, options: { wait: boolean }) => number }} ClockRoom
+ *     place: (bytes: number, options: { wait: boolean, name: string }) => number }} ClockRoom
  */
 
 /**
@@ -252,6 +253,8 @@ export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
 
     const clock = { look, pages: /** @type {number[]} */ ([]),
         ticks: /** @type {number[]} */ ([]),
+        /** Where what is known of a watched range is kept (graphics' `changed.js`). */
+        sets: createSpanSets(run),
         /** What `take` answers, by its length (`listOf`). @type {(number[] | null)[]} */
         lists: new Array(LISTED + 1).fill(null),
         /** How often the ticks began again. */
@@ -365,7 +368,7 @@ class Watch {
     /**
      * @param {{ look: (first: number, last: number, since: number) => number,
      *     step: () => number, pages: number[], ticks: number[], lists: (number[] | null)[],
-     *     round: number }} clock
+     *     round: number, sets: import('../../../system/byte-spans.js').SpanSets }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
      */
@@ -383,6 +386,10 @@ class Watch {
          * @type {number | Int32Array}
          */
         this.seen = first === last ? at : new Int32Array(last - first + 1).fill(at);
+    }
+
+    get sets(){
+        return this.clock.sets;
     }
 
     /** The clock's ticks began again: all it knew of are before the first of them. */

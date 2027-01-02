@@ -25,6 +25,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { shownOf, watchDraws } from './drawn.fixture.js';
 import { COMPUTE, HOLDS_COUNTS, OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 const MODULE = new WebAssembly.Module(readFileSync(new URL('./drawing.wasm', import.meta.url)));
 
@@ -126,6 +127,7 @@ function guestMemory(){
             free: ()=>{},
             memory: portOver(memory),
             watchWrites: ()=>({
+                sets: testSpanSets,
                 take: (/** @type {number} */ address, /** @type {number} */ length)=>{
                     const pages = [...written].filter(page=>page >= address >>> 12
                         && page <= address + length - 1 >>> 12);

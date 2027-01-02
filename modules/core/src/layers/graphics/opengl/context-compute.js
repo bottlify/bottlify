@@ -39,21 +39,13 @@ export const COMPUTE_CALLS_NOT_COMPILED = Object.freeze([
     'glBindImageTexture', 'glGetActiveAtomicCounterBufferiv',
 ]);
 
-/**
- * @param {any} context
- * @param {import('./kernel.js').ContextKernel} kernel
- * @param {{ dispatchCompute?: (context: object, request: any, sceneOf: () => any)
- *     => boolean, readBuffer?: (context: object, buffer: any)
- *     => Promise<Uint8Array | null> | null } | null} gpu  the device that runs them
- */
-export function installComputeCalls(context, kernel, gpu){
-    const { enter, setError, record } = kernel;
-
-    const queries = kernel.side.queries ??= new Map();
-    const indexed = /** @type {Map<number, (index: number) => ({ kind: string,
-     *     values: number[] } | null)>} */ (kernel.side.indexed ??= new Map());
+/** What a query of compute, storage, counters and images answers, whatever a program does: the
+ * core in Rust is built with them too (`build-opengl-live.mjs`). */
+export function computeAnswers(){
+    /** @type {[number, number][]} */
+    const answers = [];
     /** @param {number} query @param {number} value */
-    const answer = (query, value)=>queries.set(query, ()=>({ kind: 'int', values: [value] }));
+    const answer = (query, value)=>answers.push([query, value]);
     answer(GL.MAX_COMPUTE_WORK_GROUP_INVOCATIONS, COMPUTE_LIMITS.invocations);
     answer(GL.MAX_COMPUTE_SHARED_MEMORY_SIZE, COMPUTE_LIMITS.sharedBytes);
     answer(GL.MAX_COMPUTE_UNIFORM_BLOCKS, BLOCK_LIMITS.perStage);
@@ -94,12 +86,6 @@ export function installComputeCalls(context, kernel, gpu){
     }
     answer(GL.MAX_ATOMIC_COUNTER_BUFFER_BINDINGS, COUNTER_LIMITS.bindings);
     answer(GL.MAX_ATOMIC_COUNTER_BUFFER_SIZE, COUNTER_LIMITS.bufferBytes);
-    // What glBindBuffersBase and glBindBuffersRange check a first point and a
-    // count against (`context-later.js`).
-    (kernel.side.bufferBindingLimits ??= new Map())
-        .set(GL.SHADER_STORAGE_BUFFER, GL.MAX_SHADER_STORAGE_BUFFER_BINDINGS)
-        .set(GL.ATOMIC_COUNTER_BUFFER, GL.MAX_ATOMIC_COUNTER_BUFFER_BINDINGS);
-
     // Images: units GL's 8, but WebGPU's 4 storage textures a stage.
     answer(GL.MAX_IMAGE_UNITS, IMAGE_LIMITS.units);
     answer(GL.MAX_IMAGE_SAMPLES, 0);
@@ -113,6 +99,30 @@ export function installComputeCalls(context, kernel, gpu){
     {
         answer(query, IMAGE_LIMITS.perStage);
     }
+    return answers;
+}
+
+/**
+ * @param {any} context
+ * @param {import('./kernel.js').ContextKernel} kernel
+ * @param {{ dispatchCompute?: (context: object, request: any, sceneOf: () => any)
+ *     => boolean, readBuffer?: (context: object, buffer: any)
+ *     => Promise<Uint8Array | null> | null } | null} gpu  the device that runs them
+ */
+export function installComputeCalls(context, kernel, gpu){
+    const { enter, setError, record } = kernel;
+
+    const queries = kernel.side.queries ??= new Map();
+    const indexed = /** @type {Map<number, (index: number) => ({ kind: string,
+     *     values: number[] } | null)>} */ (kernel.side.indexed ??= new Map());
+    /** @param {number} query @param {number} value */
+    const answer = (query, value)=>queries.set(query, ()=>({ kind: 'int', values: [value] }));
+    for (const [query, value] of computeAnswers()) answer(query, value);
+    // What glBindBuffersBase and glBindBuffersRange check a first point and a
+    // count against (`context-later.js`).
+    (kernel.side.bufferBindingLimits ??= new Map())
+        .set(GL.SHADER_STORAGE_BUFFER, GL.MAX_SHADER_STORAGE_BUFFER_BINDINGS)
+        .set(GL.ATOMIC_COUNTER_BUFFER, GL.MAX_ATOMIC_COUNTER_BUFFER_BINDINGS);
 
     /**
      * What each image unit binds (glBindImageTexture): the context's, as the

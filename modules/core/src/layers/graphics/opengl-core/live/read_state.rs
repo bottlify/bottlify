@@ -248,11 +248,17 @@ pub unsafe extern "C" fn read_typed(state: *mut State, key: u32, kind: u32) -> i
             }
         }
         _ => {
+            let before = s[GL_ERROR];
             let v = scalar(s, key);
-            if v == i32::MIN {
+            if v != i32::MIN {
+                values[0] = v as f64;
+            } else if let Ok(at) = LIMITS.binary_search_by_key(&(key as i32), |row| row[0]) {
+                s[GL_ERROR] = before;
+                count = LIMITS[at][1] as usize;
+                for i in 0..count { values[i] = LIMITS[at][2 + i] as f64; }
+            } else {
                 return -1;
             }
-            values[0] = v as f64;
         }
     }
     if let Some((at, len)) = floats {

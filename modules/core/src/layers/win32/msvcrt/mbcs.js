@@ -589,6 +589,11 @@ export function createMultiByteHandlers(host, page){
 
         /** @param {number[]} args */
         _ismbslead: ([start, at])=>{
+            if (!page.doubleByte())
+            {
+                // Nothing leads in it: the string is not read.
+                return 0;
+            }
             for (let walk = start; walk <= at;)
             {
                 const c = u8(walk);
@@ -620,6 +625,11 @@ export function createMultiByteHandlers(host, page){
 
         /** @param {number[]} args */
         _ismbstrail: ([start, at])=>{
+            if (!page.doubleByte())
+            {
+                // Nothing leads in it: the string is not read.
+                return 0;
+            }
             for (let walk = start; walk < at;)
             {
                 const c = u8(walk);

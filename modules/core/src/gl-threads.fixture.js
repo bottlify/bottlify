@@ -11,6 +11,7 @@
  * a run of one on both with what differed (`play`).
  */
 
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -32,6 +33,8 @@ import { roomy, testScratch } from './layers/cache/testing.fixture.js';
 import { testAccount, testRun } from './layers/cpu/testing.fixture.js';
 import { portThrough } from './layers/memory/pointers.fixture.js';
 import { createGpuRenderer } from './layers/graphics/opengl/gpu.js';
+import { createRustRoot, rustPlayer } from './layers/graphics/opengl-core/live/bridge.mjs';
+import { createDevice } from './layers/graphics/opengl-core/live/device.mjs';
 import { glRun } from './layers/graphics/opengl/run.fixture.js';
 
 const ENTRY = 0x7000;
@@ -447,6 +450,46 @@ async function idle(gpu){
  */
 
 /**
+ * The core in Rust as the engine's side of a worker's contexts. 'engine': in the ring's library
+ * alone, JavaScript drawing both, so that Rust is held against JavaScript to the GPU's every read;
+ * JavaScript's player keeps lists in another way, so no list is named by its address. 'both': Rust
+ * on both sides of both libraries, lists named; its packing is not what `gpuReads` reads. 'player':
+ * Rust draws what JavaScript answers.
+ */
+const MODELS = process.env.BOTTLIFY_GL_MODELS;
+const RUST_DRAWS = MODELS === 'both' || MODELS === 'player';
+/** Each context's rotations are made by its own sines. @param {any} a @param {any} b @returns {boolean} */
+const near = (a, b)=>(Array.isArray(a) && Array.isArray(b)
+    ? a.length === b.length && a.every((value, k)=>near(value, b[k]))
+    : Object.is(a, b) || (typeof a === 'number' && typeof b === 'number'
+        && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a))));
+/** What JavaScript's side of a worker says otherwise, neither being what a program is told: an
+ * empty list for none, a store's bytes it has not asked for, the depth nobody reads back here. */
+const OTHERWISE = /^(depth|surface|buffer \d bytes|float 34815|enabled 3122)$/;
+/** Whether two answers are alike. @param {any} a @param {any} b */
+const same = (a, b)=>isDeepStrictEqual(a, b) || (MODELS === 'engine' && near(a, b));
+/** A matrix a getter wrote, as its numbers. @param {any} answer */
+const floatsOf = answer=>(Array.isArray(answer) && Array.isArray(answer[1]) ? [answer[0],
+    [...new Float32Array(Uint8Array.from(answer[1]).buffer)]] : answer);
+/** @type {WebAssembly.Module | null} */
+let core = null;
+const coreOf = ()=>core ??= new WebAssembly.Module(readFileSync(new URL(
+    './layers/graphics/opengl-core/live/renderer.wasm', import.meta.url)));
+/** A run's memory for it, apart from the program's. */
+const roomOf = ()=>{
+    const memory = new WebAssembly.Memory({ initial: 256, maximum: 32768, shared: true });
+    let next = 1 << 17;
+    return { memory, give(){},
+        place(/** @type {number} */ size){
+            const at = next;
+            next += (size + 15) & ~15;
+            const lacks = next - memory.buffer.byteLength;
+            lacks > 0 && memory.grow((lacks + 65535) >>> 16);
+            return at;
+        } };
+};
+
+/**
  * The two libraries over one machine's memory: `direct` with no TEB, so every
  * call is its handler's, and `ring` whose contexts the routines write.
  * `calling.thread` is the calling thread on both.
@@ -488,6 +531,11 @@ export const pair = (processor, mode)=>{
         /** What each swap presented. @type {string[]} */
         const presented = [];
         const gpu = mode === 'processor' ? null : createFakeDevice();
+        if (gpu && RUST_DRAWS)
+        {
+            Object.assign(gpu.device, { queue: gpu.queue, removeEventListener(){},
+                createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
+        }
         const reads = gpu ? gpuReads(gpu) : [];
         const backend = gpu ? createBackend({ scratches: testScratch,
             device: gpu.device, queue: gpu.queue,
@@ -541,7 +589,12 @@ export const pair = (processor, mode)=>{
                 remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
                     /** The engine's own root, its contexts kept in the order made. @param {any} given */
                     const own = given=>{
-                        const root = factory(given);
+                        const inRust = MODELS === 'both' || (MODELS === 'engine' && routines);
+                        const root = inRust ? createRustRoot({ ...given, run: roomOf(),
+                            keep: MODELS === 'both' || !given.keep ? given.keep
+                                : Object.assign(given.keep.bind(null), given.keep,
+                                    { stillAt: ()=>null }) }, coreOf(),
+                        ()=>assert.fail('a model made a device')) : factory(given);
                         const create = root.CreateContext.bind(root);
                         root.CreateContext = (/** @type {any[]} */ ...args)=>{
                             const context = create(...args);
@@ -552,9 +605,13 @@ export const pair = (processor, mode)=>{
                     };
                     const lent = spaceLending(/** @type {any} */ (processor.space),
                         host.framesAt(), (address, bytes)=>host.writePhysical(address, bytes));
-                    return recordedOpengl(own, services, playedAtOnce(/** @type {any} */ (
-                        playedOpengl(factory, { ...services, borrower: lent.borrower,
-                            writeBack: lent.raw.setBytes })), lent), lent.holdPages);
+                    const reading = { ...services, borrower: lent.borrower,
+                        writeBack: lent.raw.setBytes };
+                    const played = RUST_DRAWS ? rustPlayer({ ...reading, run: roomOf(),
+                        backend: ()=>backend, gpuDevice: gpu?.device }, coreOf(), createDevice)
+                        : playedOpengl(factory, reading);
+                    return recordedOpengl(own, services, playedAtOnce(/** @type {any} */ (played),
+                        lent), lent.holdPages);
                 },
             } : {}),
         });
@@ -645,7 +702,8 @@ export function snapshot(context){
     }
     keep('colour', context.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE));
     keep('depth', context.glReadPixels(0, 0, SIDE, SIDE, GL.DEPTH_COMPONENT, GL.FLOAT));
-    keep('surface', context.framebuffer.bytes);
+    // None in Rust, and JavaScript's is empty beside a worker: the twin's frames are compared.
+    MODELS || keep('surface', context.framebuffer.bytes);
     for (const [mode, query] of [[GL.MODELVIEW, GL.MODELVIEW_MATRIX],
         [GL.PROJECTION, GL.PROJECTION_MATRIX]])
     {
@@ -1471,7 +1529,8 @@ async function play(engine, steps, shared, mode, turn = null, { held = false, st
             }
             return out ? [answer, [...processor.host.readPhysical(OUT[side], out)]] : answer;
         });
-        if (!isDeepStrictEqual(answers[0], answers[1]))
+        if (!isDeepStrictEqual(answers[0], answers[1]) && !(host === 'glGetFloatv'
+            && same(floatsOf(answers[0]), floatsOf(answers[1]))))
         {
             wrong.push(`${where}: ${JSON.stringify(answers[0])} made at once, `
                 + `${JSON.stringify(answers[1])} through the ring`);
@@ -1490,8 +1549,8 @@ async function play(engine, steps, shared, mode, turn = null, { held = false, st
         calling.thread = thread;
         const states = await Promise.all(sides.map(side=>settled(
             side.opengl.withContext(snapshot))));
-        const differs = states[0]?.findIndex((entry, i)=>!isDeepStrictEqual(entry,
-            states[1]?.[i])) ?? -1;
+        const differs = states[0]?.findIndex((entry, i)=>!same(entry, states[1]?.[i])
+            && !(MODELS === 'engine' && OTHERWISE.test(String(/** @type {any} */ (entry)[0])))) ?? -1;
         if (differs >= 0 || (states[0] === null) !== (states[1] === null))
         {
             wrong.push(`thread ${thread}'s context differs at `
@@ -1511,7 +1570,20 @@ async function play(engine, steps, shared, mode, turn = null, { held = false, st
             await idle(side.gpu);
         }
     }
-    for (const what of /** @type {const} */ (['presented', 'divergences', 'reads']))
+    if (RUST_DRAWS)
+    {
+        // What a call refused for the getters above is said of their side alone, once a process.
+        wrong.push(...[...direct.divergences, ...ring.divergences].filter(line=>
+            /handed over nor kept|command ring/.test(line)));
+    }
+    if (MODELS === 'engine')
+    {
+        // JavaScript's player asks for the last row's whole stride, which may lie past the array.
+        ring.divergences = ring.divergences.filter(line=>
+            !/a draw's vertices .* were neither handed over nor kept/.test(line));
+    }
+    for (const what of RUST_DRAWS ? /** @type {const} */ (['presented'])
+        : /** @type {const} */ (['presented', 'divergences', 'reads']))
     {
         if (!isDeepStrictEqual(direct[what], ring[what]))
         {

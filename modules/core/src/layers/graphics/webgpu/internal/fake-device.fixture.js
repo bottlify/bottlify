@@ -1236,10 +1236,17 @@ export function createFakeDevice(options = {}){
         // A part asked for is that part alone, as a device gives it; only one read is ever a part.
         buffer.getMappedRange = (/** @type {number} */ from = 0, /** @type {number} */ bytes = 0)=>
             (bytes === 0 ? buffer.bytes.buffer : buffer.bytes.buffer.slice(from, from + bytes));
+        // A range handed out is detached, as a browser does: its memory goes at once or on to what
+        // the buffer keeps. Only let go of, it would wait for a collection no browser needs.
+        const detach = (/** @type {boolean} */ keeps)=>{
+            const bytes = buffer.bytes?.buffer.transfer(keeps ? undefined : 0);
+            buffer.bytes = keeps && bytes ? new Uint8Array(bytes) : null;
+        };
         let initial = descriptor.mappedAtCreation;
         buffer.mapped = Boolean(initial);
         buffer.unmap = ()=>{
             buffer.mapped = false;
+            detach(!empty || mappable);
             if (initial)
             {
                 initial = false;
@@ -1250,16 +1257,17 @@ export function createFakeDevice(options = {}){
                     // Initial staging bytes stay unchanged until submission.
                     calls.push({ op: 'unmap', buffer, size: descriptor.size, bytes: buffer.bytes });
                 }
-                if (empty && !mappable)
-                {
-                    buffer.bytes = null;
-                }
             }
         };
         // A destroyed buffer's memory goes at once, as a device's does.
         buffer.destroy = ()=>{
             calls.push({ op: 'destroy', buffer });
             buffer.destroyed = true;
+            // Bytes the log was told of stay readable there.
+            if (quiet || initial)
+            {
+                detach(false);
+            }
             buffer.bytes = null;
         };
         calls.push({ op: 'createBuffer', createBuffer: buffer, descriptor });

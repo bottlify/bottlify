@@ -224,6 +224,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
     // Only the queues it stood in are searched: a thread remembers them when
     // it is queued, and a scan of every object for every expiry was a cost
     // paid tens of thousands of times a second by a program that polls.
+    /** @param {any} owner */
+    const heldBy = owner=>(owner ? `held by ${owner.name}` : 'free');
     /** What a wait on an object is said to be, made once for each. @param {any} object */
     const labelOf = object=>(object.label ??= `${object.kind} "${object.name}"`);
     /** @param {any} thread */
@@ -348,7 +350,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
     const disown = object=>{
         const { owner } = object;
         hold(object, null, 0);
-        for (let one = owner.held, after = null; one; after = one, one = one.heldBefore)
+        // Given up by another executor since it was asked whose it is (`calls.rs`).
+        for (let one = owner?.held, after = null; one; after = one, one = one.heldBefore)
         {
             if (one === object)
             {
@@ -395,7 +398,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         {
             object[HANDLE_CHANGE]?.(object, 0);
         }
-        if (object.kind === SyncKind.MUTEX && object.owner && ours(object.owner))
+        const owner = object.kind === SyncKind.MUTEX ? object.owner : null;
+        if (owner && ours(owner))
         {
             abandon(object);
         }
@@ -990,9 +994,9 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             }
 
             countWait(object.kind, 'blocked');
-            if (object.kind === SyncKind.MUTEX && object.owner !== null)
+            if (object.kind === SyncKind.MUTEX)
             {
-                contention.met(object, thread);
+                contention.met(object, thread, object.owner);
             }
             thread.waitSet = null;
             thread.queuedOn = object;
@@ -1333,8 +1337,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
                 kind: object.kind,
                 name: object.name,
                 waiters: object.waiters.count,
-                state: object.kind === SyncKind.MUTEX
-                    ? (object.owner ? `held by ${object.owner.name}` : 'free')
+                state: object.kind === SyncKind.MUTEX ? heldBy(object.owner)
                     : object.kind === SyncKind.SEMAPHORE
                         ? `${object.count}/${object.maximum}`
                         : (object.signalled ? 'signalled' : 'unsignalled'),

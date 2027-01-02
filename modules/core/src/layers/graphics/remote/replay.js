@@ -28,7 +28,7 @@ import {
     OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend, isCounted,
 } from './wire.js';
 import {
-    SENT, WRITTEN_SPANS, pageMarksOf, sentFrom, writtenSpans,
+    SENT, WRITTEN_SPANS, pagesAsked, sentFrom, unsentOf, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
 import { createDrawCheck } from './draw-check.js';
@@ -189,20 +189,20 @@ function partOf(args){
  *     loose?: boolean }} Locked
  */
 
-/** @typedef {import('../webgpu/internal/changed.js').PageMarks} Pages */
+/** @typedef {import('../webgpu/internal/changed.js').Unsent} Unsent */
+/** @typedef {ReturnType<typeof pagesAsked>} Asked */
 /** The longest piece joined of a run's draws: a lend is copied into one room. */
 const JOINED_MOST = 64 << 10;
 
-/** @typedef {import('../webgpu/internal/changed.js').SentParts} Parts */
 /**
  * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
- * its address and length then, the engine's watch over its writes, the pages not lent whole
- * since (`dirty`, what was lent of them in `parts`), those a move left the played side without
- * (`stale`), those asked about in run `askedRun`, and its last piece in `drawn` (`joinLast`).
+ * its address and length then, the engine's watch over its writes, the bytes written and not
+ * lent since (`dirty`), those a move left the played side without (`stale`), the pages asked
+ * about in run `askedRun`, and its last piece in `drawn` (`joinLast`).
  *
- * @typedef {{ base: number, length: number, dirty: Pages, parts?: Parts,
- *     stale?: Pages, watch: { take: (address: number, length: number) => number[] },
- *     asked?: Pages, askedRun?: number, drawnIn?: number, drawnAt?: number }} Sent
+ * @typedef {{ base: number, length: number, dirty: Unsent,
+ *     stale?: Unsent, watch: import('../webgpu/internal/changed.js').Watch,
+ *     asked?: Asked, askedRun?: number, drawnIn?: number, drawnAt?: number }} Sent
  */
 
 /**
@@ -633,8 +633,7 @@ const ORIGIN = performance.timeOrigin;
  *     have (`COPIES`): for a copy back the program is answered before it is made
  * @param {import('../../../system/port.js').Port} options.guest
  *     the program's memory, accessed by address even across physical frames
- * @param {(address: number, length: number) => ({ take: (address: number, length: number)
- *     => number[] } | null)} [options.watchWrites]
+ * @param {(address: number, length: number) => (import('../webgpu/internal/changed.js').Watch | null)} [options.watchWrites]
  *     a watch over a range, the program's writes and the host's, whose `take`
  *     answers the pages that may differ since its last look; null, or absent,
  *     where the engine cannot say, and every byte is looked at
@@ -1025,14 +1024,13 @@ export function createRecording(options){
         }
         if (moved.delete(buffer))
         {
-            sent.parts?.clear();
             if (sent.stale)
             {
-                sent.stale.reset(true);
+                sent.stale.whole(true);
             }
             else
             {
-                sent.stale = pageMarksOf(sent.base, sent.length, true);
+                sent.stale = unsentOf(sent.watch, sent.base, sent.length, true);
             }
         }
         return sent;
@@ -1072,7 +1070,7 @@ export function createRecording(options){
         {
             return null;
         }
-        const asked = sent.asked ??= pageMarksOf(sent.base, sent.length);
+        const asked = sent.asked ??= pagesAsked(sent.watch);
         if (sent.askedRun !== runNow)
         {
             sent.askedRun = runNow;
@@ -1091,10 +1089,10 @@ export function createRecording(options){
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
      * @param {NumberList} into
-     * @param {import('../webgpu/internal/changed.js').PageMarks | null} [asked]
+     * @param {Asked | null} [asked]
      */
     const changedIn = (sent, from, to, into, asked = null)=>{
-        const count = writtenSpans(/** @type {any} */ (sent), sent.length, from, to, asked);
+        const count = writtenSpans(/** @type {any} */ (sent), from, to, asked);
         for (let index = 0; index < count; index += 2)
         {
             into.push(sent.base + WRITTEN_SPANS[index]);
@@ -2031,7 +2029,7 @@ export function createRecording(options){
             if (watch)
             {
                 sentOf.set(storageOf(target), { base, length, watch,
-                    dirty: pageMarksOf(base, length) });
+                    dirty: unsentOf(watch, base, length) });
             }
         }
     };
@@ -3766,7 +3764,7 @@ export function createRecording(options){
                 if (watch)
                 {
                     sentOf.set(storageOf(buffer), { base, length: buffer.length, watch,
-                        dirty: pageMarksOf(base, buffer.length) });
+                        dirty: unsentOf(watch, base, buffer.length) });
                 }
                 drawn.push(address);
                 drawn.push(length);
@@ -3782,8 +3780,7 @@ export function createRecording(options){
             const before = drawn.length;
             if (sent.stale !== undefined && sent.stale.size > 0)
             {
-                sent.stale.take(Math.floor((base + from) / 4096),
-                    Math.floor((base + to - 1) / 4096), sent.dirty);
+                sent.stale.giveAround(sent.dirty, from, Math.min(to, sent.length));
             }
             changedIn(sent, from, to, drawn, askedIn(sent));
             const now = checking();
@@ -3815,7 +3812,7 @@ export function createRecording(options){
             {
                 return null;
             }
-            sentFrom(/** @type {any} */ (sent), sent.length, at, asked);
+            sentFrom(/** @type {any} */ (sent), at, asked);
             return SENT;
         },
         moved(buffer){
@@ -4510,8 +4507,8 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  * @typedef {Object} PlayedMemory
  * @property {import('../../../system/port.js').Port} guest  the guest memory port, at
  *     the process's width
- * @property {(address: number, length: number) => { take: (from: number, bytes: number)
- *     => number[] }} watch
+ * @property {(address: number, length: number)
+ *     => import('../webgpu/internal/changed.js').Watch} watch
  * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
  *     readHanded  what of a range is, zeros between
  * @property {(base: number, length: number) => number} handed  how much of a range is there to

@@ -340,7 +340,7 @@ export function createD3dxFunctions(host, options = {}){
         {
             return latinAt(at).slice(0, 31);
         }
-        return guest.wstr(at, 64).slice(0, 31);
+        return guest.wstr(at, 32 * 2).slice(0, 31);
     };
 
     /**
@@ -491,7 +491,7 @@ export function createD3dxFunctions(host, options = {}){
          * @returns {ShaderSource}
          */
         file: (api, file, wide, include)=>{
-            const path = wide ? guest.wstr(file, 2048) : latinAt(file);
+            const path = wide ? guest.wstr(file, 1024 * 2) : latinAt(file);
             return { text: fileText(api, path),
                 include: (include >>> 0) === 0 ? besides(api, path) : includer(include >>> 0) };
         },
@@ -504,7 +504,7 @@ export function createD3dxFunctions(host, options = {}){
          */
         resource: (api, module, name, wide, include)=>{
             const key = (name >>> 0) < 0x10000 ? name >>> 0
-                : wide ? guest.wstr(name, 2048) : latinAt(name);
+                : wide ? guest.wstr(name, 1024 * 2) : latinAt(name);
             const read = async()=>{
                 if (!host.resource)
                 {
