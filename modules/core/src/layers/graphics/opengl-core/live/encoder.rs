@@ -55,6 +55,9 @@ pub struct Encoder {
     buffer_reads: [u32; VERTICES / 32], // as the state's (`BUFFER_READS`)
     elements: [u32; 512], // the buffers of indices whose names a draw's word has no room for
     far_elements: usize,
+    /// Its number among the contexts that keep lists of indices, and how often its index room was
+    /// begun again: a list's copy says so where it lies.
+    place: [u32; 2],
     pub(super) reads: reads::Watched,
     pub(super) pipelines: pipelines::More,
     vertices: [Buffer; 16],
@@ -122,6 +125,20 @@ pub unsafe extern "C" fn attach_model(s: &mut State, e: *mut Encoder) {
     encoder_init(e, false);
     (*e).models = true;
     buffer::attach_buffers(s, e as u32);
+}
+
+/// Which context this is and which round of its index room, `contexts` counting those there were.
+pub(super) fn place_of(s: &State, contexts: &mut u32) -> [u32; 2] {
+    let Some(e) = (unsafe { (s[buffer::PLAN] as *mut Encoder).as_mut() }) else { return [0; 2] };
+    if e.place[0] == 0 {
+        *contexts += 1;
+        e.place[0] = *contexts;
+    }
+    e.place
+}
+
+pub(super) fn another_round(s: &State) {
+    if let Some(e) = unsafe { (s[buffer::PLAN] as *mut Encoder).as_mut() } { e.place[1] += 1; }
 }
 
 /// Whether nothing draws this context here: a draw ends once it is checked, as it has no room

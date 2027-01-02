@@ -2927,7 +2927,7 @@ export async function game(options){
                 {
                     const direct = code.replace(': createOpenglRoot(rootServices);',
                         ': directRoot(rootServices, services.gpuDevice);')
-                        .replace('playRing(context, records, entry.since, ringIndices, left)',
+                        .replace('playRing(context, records, entry.since, left)',
                             'context.takeRing(records)');
                     if (!direct.includes('context.takeRing(records)')
                         || !direct.includes('directRoot(rootServices'))

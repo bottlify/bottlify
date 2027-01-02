@@ -95,7 +95,7 @@ async function run(seed, base, by){
     const queued = [];
     const { table } = createOpengl(/** @type {any} */ ({
         run: glRun, guest: shared.guest, holds: roomy.api.hold,
-        watchWrites: shared.watchWrites,
+        watchWrites: shared.lastWrite,
         scratch: { allocate: (/** @type {number} */ size)=>{
             const at = heap;
             heap += size + 15 & ~15;

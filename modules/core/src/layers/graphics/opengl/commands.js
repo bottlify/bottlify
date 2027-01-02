@@ -859,18 +859,17 @@ const RUN = { marks: [new RunMarks()], playing: 0 };
  * Plays a run of a context's ring as one `commands` call, which a remote context sends whole, its
  * long lists of indices marked as it is played here (`RunMarks`).
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records  whole
- * @param {number} since  `keptLooks` before the ring was last read: every record is newer
- * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
+ * @param {number} since  the context's `looks` before the ring was last read: every record is newer
  * @param {Uint8Array | Uint8Array[] | null} [passed]  one of `PASSED`, for the twin alone
  * @returns {number}  the calls made
  */
-export function playRing(context, records, since, named, passed = null){
+export function playRing(context, records, since, passed = null){
     // A direct WASM context has no twin to be told.
     if ('takeRing' in context)
     {
         return context.takeRing(records);
     }
-    context.leaves(passed, since, named);
+    context.leaves(passed, since);
     const marks = RUN.marks[RUN.playing++] ??= new RunMarks();
     marks.count = 0;
     try

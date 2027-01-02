@@ -85,7 +85,7 @@ Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.fixture.js'), 
     await new Promise(resolve=>parentPort.once('message', resolve));
     let sender = null;
     const { table } = createOpengl({ run: glRun, guest: shared.guest,
-        watchWrites: shared.watchWrites, holds: roomy.api.hold,
+        watchWrites: shared.lastWrite, holds: roomy.api.hold,
         screen: ()=>({ width: 8, height: 8 }), present: ()=>{},
         remote: (factory, services)=>{
             sender = createSender({ rings, lending: lent, run: shared.run,

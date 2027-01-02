@@ -21,6 +21,7 @@ import { createGlContext } from './context.js';
 import { createModelRenderer } from './gpu-model.js';
 import { createProcessorLevels } from './processor-levels.js';
 import { forgetRgba } from './objects.js';
+import { keepOf } from './kept-ranges.js';
 
 /** Swaps between two looks for texels no draw has needed (`spill`): about a second at 60. */
 const SPILL_SWAPS = 60;
@@ -59,8 +60,8 @@ const swapped = ()=>1;
  * @property {boolean} [astcTextures]
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]
  * @property {typeof import('./mark-run.fixture.js').markRun} [markRun]  a test's (context.js)
- * @property {import('./kept-ranges.js').Keep} [keep]  the client ranges a remote
- *     root's side keeps (`GlContextOptions.keep`)
+ * @property {import('./kept-ranges.js').Lists} [lists]  what the client ranges this
+ *     side keeps are kept by (`GlContextOptions.keep`)
  * @property {import('./kept-ranges.js').WatchWrites} [watchWrites]  the engine's write
  *     watch, which a recorded root lends client ranges by
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
@@ -87,6 +88,9 @@ export function createOpenglRoot(services){
         ? { guest: services.guest, allocate: services.allocate, free: services.free,
             fillMap: services.fillMap }
         : undefined;
+
+    const keep = keepOf(services.lists);
+    const named = { kept: 0, handed: 0, written: 0 };
 
     /**
      * The renderer, made when the first context is: a program that never
@@ -212,7 +216,8 @@ export function createOpenglRoot(services){
                 raster: services.raster,
                 keepPrimitives: services.keepPrimitives,
                 holds: services.holds,
-                keep: services.keep,
+                keep,
+                named,
                 markRun: services.markRun,
                 run,
                 groupGone,
@@ -236,7 +241,7 @@ export function createOpenglRoot(services){
             // The texture given levels last goes to the device with the frame.
             gpu?.uploadGiven?.();
             const shown = renderer()?.present(context) ?? false;
-            services.keep?.frame();
+            keep?.frame();
             // Now and then, what the contexts' textures hold that no draw has
             // needed goes to the run's cache (`spill`).
             if (++swaps % SPILL_SWAPS === 0)
@@ -285,6 +290,10 @@ export function createOpenglRoot(services){
             }
         },
 
+        /** How the lists named by a run's records came out (`RunMarks`). */
+        namedLists: ()=>({ ...named }),
+        // The other side lacks one of the lists.
+        unkept: ()=>keep?.doubt(),
         diagnostics: ()=>{
             const figures = renderer()?.diagnostics() ?? null;
             if (figures === null && processorLevels)
@@ -299,7 +308,7 @@ export function createOpenglRoot(services){
             const heldTexels = gpu.heldTexels(alive);
             return { ...figures, heldTexels,
                 // By their age, and the device buffers waiting for another range.
-                keptRanges: { ...services.keep?.figures(), spares: figures.keptSpares } };
+                keptRanges: { ...keep?.figures(), spares: figures.keptSpares } };
         },
     };
 }

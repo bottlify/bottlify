@@ -12,6 +12,7 @@
 extern crate alloc;
 include!("slots.rs");
 mod heap;
+mod kept_ranges;
 extern crate shader_language;
 
 #[panic_handler]
@@ -801,6 +802,7 @@ unsafe fn reserve(s: &mut State, count: u32) -> Option<()> {
     if s[FIRST] + count > INDEX_CAPACITY || s[BATCH] > 8388608-2048 {
         drain(s);
         emit(16, s.as_ptr(), 0, 0);
+        encoder::another_round(s);
         s[FIRST] = 0;
         s[KEPT_INDICES..=REUSED_INDICES].fill(0);
         s[BATCH] = 0;
@@ -836,9 +838,9 @@ unsafe fn client_indices(s: &mut State, p: &[u32], mode: u32, width: u32) -> Opt
         }
     }
     if mode == 4 {
-        emit(18,p.as_ptr(),first,bytes as u32);
+        kept_ranges::retained(s, p, first, mode, true);
     } else if !matches!(mode, 0 | HERE) {
-        first = emit(17,p.as_ptr(),first,mode) as u32;
+        first = kept_ranges::retained(s, p, first, mode, false);
         if first == LACKED { return Some(first); }
         if first > s[FIRST] { return None; }
     }
@@ -874,7 +876,7 @@ unsafe fn elements(s: &mut State, primitive: u32, p: &[u32], mode: u32) -> bool 
 unsafe fn leave_elements(s: &State, p: &[u32], mode: u32) {
     let width = instances::index_size(p[2]);
     if !matches!(mode, 0 | HERE) && s[ELEMENT] == 0 && width != 0 && (p[1] as i32) > 0 {
-        emit(62, p.as_ptr(), p[1] * width, mode);
+        kept_ranges::left(s, p, p[1] * width, mode);
     }
 }
 
@@ -2347,6 +2349,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
                 && s[REUSED_INDICES] == 0;
             drain(s);
             emit(11, p.as_ptr(), p.len() as u32, recycle as u32);
+            if recycle { encoder::another_round(s); }
             s[BATCH] = 0;
             encoder::fit_some(s);
             immediate::present(s);
