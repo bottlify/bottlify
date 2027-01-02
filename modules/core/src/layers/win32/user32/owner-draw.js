@@ -21,12 +21,11 @@ export const DRAWITEMSTRUCT = struct([['CtlType', 'u32'], ['CtlID', 'u32'], ['it
 export const MEASUREITEMSTRUCT = struct([['CtlType', 'u32'], ['CtlID', 'u32'], ['itemID', 'i32'],
     ['itemWidth', 'u32'], ['itemHeight', 'u32'], ['itemData', 'iptr']]);
 
+/** @typedef {Parameters<typeof goOn>[0] & DrawingParts} DrawingHost */
 /**
  * What sending an item needs of the window manager.
  *
- * @typedef {Object} DrawingHost
- * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
- * @property {<T>(thread: any, work: () => T) => T} [answering]
+ * @typedef {Object} DrawingParts
  * @property {import('../../../system/port.js').Port} guest
  * @property {(size: number) => number} [allocate]
  * @property {(address: number) => void} [release]

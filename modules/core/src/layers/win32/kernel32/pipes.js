@@ -2885,6 +2885,7 @@ export function createNamedPipes(host){
                 // already waits on this call, and only a call's own thread
                 // in flight may be parked.
                 if (await step('GetLastError', []) !== ERROR_PIPE_BUSY
+                    // cold: after a wait
                     || await settled(tell=>as(()=>/** @type {number | typeof WAITING} */ (
                         waitForInstance(name, timeout, wide, tell)))) === 0)
                 {
@@ -2903,6 +2904,7 @@ export function createNamedPipes(host){
             }
             const ok = mode !== 0
                 && await step('SetNamedPipeHandleState', [handle, mode, 0, 0]) !== 0
+                // cold: after a wait
                 && await settled(tell=>as(()=>transact(
                     [handle, input, inputSize, output, outputSize, count, 0], tell))) !== 0;
             const error = ok ? 0 : await step('GetLastError', []);

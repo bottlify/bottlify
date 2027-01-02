@@ -43,10 +43,9 @@ const SECURITY_DIRECTORY = 4;
  * @property {boolean} [write]
  */
 
+/** @typedef {Parameters<typeof afterWait>[0] & ImageCertificatesParts} ImageCertificatesHost */
 /**
- * @typedef {Object} ImageCertificatesHost
- * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
- * @property {<T>(thread: any, work: () => T) => T} [answering]
+ * @typedef {Object} ImageCertificatesParts
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(handle: number) => ImageFile | null} fileOf  A kernel32 file handle's file.

@@ -39,7 +39,7 @@ test('nor what is handed to then, through the functions it calls', ()=>{
     };`), ['3 look (handler)']);
 });
 
-test('each call after a wait is a place, whatever they share; what a parameter is given is none', ()=>{
+test('each call after a wait is a place, whatever they share; what a parameter is given none', ()=>{
     assert.deepEqual(places(`const make = host=>{
         const fail = code=>{ host.setLastError(code); return 0; };
         const wait = (at, tell)=>{ fail(at); void host.read(at).then(tell); };

@@ -361,6 +361,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 const at = host.allocate?.((text.length(name) + 1) * text.unit) ?? 0;
                 if (at === 0)
                 {
+                    // cold: after a wait
                     return as(()=>fail(ERROR_NOT_ENOUGH_MEMORY));
                 }
                 try

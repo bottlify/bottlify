@@ -6143,6 +6143,7 @@ export function createFileFunctions(host){
         }
         if (kind === null)
         {
+            // cold: after a wait
             return as(()=>fail(ERROR_BAD_EXE_FORMAT));
         }
         writeDwordIf(wholeAddress(out), kind);

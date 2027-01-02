@@ -219,8 +219,7 @@ export function serveCall(request, host){
  * @param {CrossAnswer} answer
  * @param {(number | null)[]} into  The parent's address for each argument's
  *        bytes, null where none goes back.
- * @param {{ guest: import('../../../system/port.js').Port,
- *     failed: (code: number) => void }} host  `failed`: the last error set, on its caller's thread
+ * @param {{ guest: import('../../../system/port.js').Port, failed: (code: number) => void }} host
  */
 export function takeAnswer(answer, into, host){
     answer.outs.forEach((bytes, index)=>{

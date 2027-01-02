@@ -149,9 +149,11 @@ export function createCxxFileFunctions(crt, host, named){
                 const as = asCaller(host);
                 for (const name of names)
                 {
+                    // cold: after a wait
                     const handle = await as(()=>ask('CreateFile', name, 0, SHARE_ALL, 0,
                         OPEN_EXISTING, 0, 0)) >>> 0;
                     found.push(handle === INVALID_HANDLE ? null
+                        // cold: after a wait
                         : as(()=>borrowing(FILE_INFORMATION_SIZE, at=>{
                             const told = kernel32().GetFileInformationByHandle.handler(
                                 [handle, at]);

@@ -107,9 +107,7 @@ export function layOutPopup(items, measure, sizeOf, most){
 }
 
 /**
- * Draws the items, the edge excepted.
- *
- * @param {Parameters<typeof goOn>[0]} host
+ * Draws the items, the edge excepted. @param {Parameters<typeof goOn>[0]} host
  * @param {{ color: (index: number) => number, fill: (rect: Rect, color: number) => unknown,
  *     label: (text: string, rect: Rect, color: number, right?: boolean) => unknown,
  *     bitmap: (bitmap: number, rect: Rect) => unknown,
