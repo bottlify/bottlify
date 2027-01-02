@@ -807,7 +807,7 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function buildPipeline(kept, vs, ps, variantInfo, sampled, targets, at, cache, prior){
         const [key, stride, stencil, stencilReadMask, stencilWriteMask, ccw, , bias, separate,
-            masks, operation, alphaTest, , clamp] = kept;
+            masks, operation, alphaTest, , , clamp] = kept;
         const [slope] = new Float32Array(kept.buffer, KEPT.SLOPE * 4);
         // Or a device of Direct3D 7 has colour keys.
         const tested = Boolean(options.readDepth || alphaTest);
