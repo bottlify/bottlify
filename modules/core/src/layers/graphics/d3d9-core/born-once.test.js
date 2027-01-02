@@ -197,8 +197,9 @@ test('a depth bias is a pipeline by the steps it comes to, whichever number says
             record('EndScene')]);
         probe.flush();
         const made = gpu.of('createRenderPipeline').slice(before);
-        // A great many of steps, held to so much: what a bias alone is told the GPU as.
-        return made.map((/** @type {any} */ one)=>one.descriptor.depthStencil.depthBiasClamp / STEP);
+        // Steps, or a great many of them held to so much.
+        return made.map((/** @type {any} */ { descriptor: { depthStencil: one } })=>
+            (one.depthBiasClamp ? one.depthBiasClamp / STEP : one.depthBias));
     };
     assert.deepEqual(drawn(0), [0]);
     // The first is asked for with what finds out whether the GPU holds a bias to a number.
