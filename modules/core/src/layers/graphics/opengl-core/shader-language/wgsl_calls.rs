@@ -321,7 +321,9 @@ impl Writer<'_> {
             "greaterThan" => return compared(">"),
             "greaterThanEqual" => return compared(">="),
             "equal" => return compared("=="),
-            "notEqual" => return compared("!="),
+            // The opposite of equal, which a number that is none is to nothing: on Vulkan a browser's
+            // `!=` says the opposite.
+            "notEqual" => format!("(!({first} == {}))", all[1]),
             "not" => format!("(!{first})"),
             "noise1" | "noise2" | "noise3" | "noise4" => {
                 self.drop_value(&first, out);

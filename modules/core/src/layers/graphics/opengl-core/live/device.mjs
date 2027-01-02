@@ -224,7 +224,7 @@ export function createDevice(services, s, f, wasm, holder){
     /** @param {string} name */
     const can = name=>gpu.features?.has(name) ?? false;
     wasm.device_can(['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable',
-        'dual-source-blending', 'texture-compression-bc']
+        'dual-source-blending', 'texture-compression-bc', 'primitive-index']
         .reduce((bits, name, k)=>bits | Number(can(name)) << k, 0),
     gpu.limits?.maxTextureDimension2D ?? 8192);
     wasm.attach_buffers(s.byteOffset, plan);

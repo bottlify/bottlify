@@ -119,6 +119,8 @@ const POINTED: usize = TESSELLATION + 8;
 const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
 /// The viewport and the layer a repeated draw is for, as whole numbers; negative for any.
 const ROUTE: usize = LEAVES + 4; // the last of its four words is `assembly::WRONG_AT`
+/// What the triangles of a draw being made are of: `raster::QUADS`, `raster::POLYGON` or 0.
+pub const MADE_OF: usize = ROUTE + 2;
 const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
 const _: () = assert!(WORDS * 4 == 1041 * 1024 + 240); // as bridge.mjs places it
 const _: () = assert!(HIGH_MATRICES + 512 < assembly::WORDS_END);
@@ -1028,6 +1030,7 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     if s[PIPE+4]==u32::MAX || s[PIPE+15]==u32::MAX { return None; }
     s[PIPE+7] = (if (s[WINDING]==0x900)!=framebuffer::offscreen(s) { 4 } else { 0 })
         | match primitive { 0 => 1, 1 => 2, _ => 0 } | if !through { 0 } else if glsl::made_by_tessellator(s) { raster::THROUGH_TESSELLATED } else { raster::THROUGH };
+    if s[MADE_OF] != 0 && glsl::counts_primitives(s) { s[PIPE+7] |= s[MADE_OF]; }
     if primitive>=4 && s[PIPE+3]==0x408 { return Some(()); }
     if through {
         let times = core::mem::take(&mut s[instances::COUNT]);

@@ -377,18 +377,11 @@ pub(super) unsafe fn sequence(
         }
     }
     s[FIRST] += n;
-    draw(
-        s,
-        if matches!(mode, 1..=3 | 10 | 11) {
-            1
-        } else {
-            4
-        },
-        start,
-        n,
-        0,
-    )
-    .is_some()
+    s[MADE_OF] = match mode { 7 | 8 => raster::QUADS, 9 => raster::POLYGON, _ => 0 };
+    let list = if matches!(mode, 1..=3 | 10 | 11) { 1 } else { 4 };
+    let drawn = draw(s, list, start, n, 0).is_some();
+    s[MADE_OF] = 0;
+    drawn
 }
 
 // A large point is one WebGPU instance. Instance-rate vertex fetch ignores
