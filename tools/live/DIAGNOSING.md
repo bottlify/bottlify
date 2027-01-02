@@ -34,6 +34,8 @@ What froze is in the report after the run: `slowFrames` of the `log` layer's met
 longest frames, each with the second it began at, the program's share, and what was waited for:
 `main waited: event "#48" x1 ended by thread-3 261ms` is the thread that shows the frames, and
 `executors waited on` and `executors asleep in` are the calls of every thread on another executor.
+`code of the last run without room: 40 regions` is code the program came to that was on the list of
+its last run and not translated for it, as `knownHeld` had no room.
 What they do not add up to is work, the program's or ours.
 
 `live.mjs modules` says of each executor how many wasm modules were made and let go by the half

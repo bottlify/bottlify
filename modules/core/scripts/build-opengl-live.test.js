@@ -8141,7 +8141,8 @@ test('VAO switching, deletion, reservation and named calls preserve the bound st
     for (let k = 0; k<1000; k++) gl.glBindVertexArray(k%2 ? 1 : 3);
     assert.equal(allocated(), cursor);
     assert.deepEqual([...owned], before);
-    assert.throws(()=>gl.namedVertexArray('notACall', 3, []), TypeError);
+    // What is no call is that one's loss, and the context goes on.
+    assert.equal(gl.namedVertexArray('notACall', 3, []), 0);
     assert.deepEqual(call('glGetIntegerv', 0x85b5), [[1], 0]);
     call('glDeleteVertexArrays', [1, 0, 7, 1]);
     call('glIsVertexArray', 1);

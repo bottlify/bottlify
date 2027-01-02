@@ -1409,12 +1409,12 @@ export function vsprintf_s({ u8, u16, u32, ptr, setU8, setU32, teb, host, pointe
  * int __stdio_common_vsprintf(unsigned __int64 options, char *buffer,
  * size_t count, const char *format, _locale_t locale, va_list args): every
  * narrow sprintf, snprintf and _vsnprintf of a program built since 2015. The
- * options' STANDARD_SNPRINTF_BEHAVIOR (2) is C99's snprintf -- what fits of
- * `count` and a terminator, the whole text's length; without it _vsnprintf's
- * -- `count` bytes, a terminator only when the text is shorter, -1 when it
- * did not fit -- the last byte made the terminator under
- * LEGACY_VSPRINTF_NULL_TERMINATION (1). No buffer and no count asks for the
- * length; no buffer with a count, or no format, is EINVAL, the host's.
+ * options say which: STANDARD_SNPRINTF_BEHAVIOR (2) is C99's snprintf -- what
+ * fits of `count` and a terminator, the whole text's length;
+ * LEGACY_VSPRINTF_NULL_TERMINATION (1) is _vsnprintf -- `count` bytes, a
+ * terminator only where there is room, -1 when it did not fit; neither is
+ * swprintf's -- terminated as C99's, -2 when it was cut. No buffer and no
+ * count asks for the length; no buffer with a count, or no format, is the host's.
  *
  * @guestCode cdecl
  * @param {Guest} guest @param {i64} options @param {ptr} buffer @param {u32} count
@@ -1435,19 +1435,20 @@ export function __stdio_common_vsprintf({ u8, u16, u32, ptr, setU8, setU32, teb,
         return host();
     }
     // The length alone is a text rendered all the same: %n stores its count.
-    if (buffer === 0 || count === 0 && (low64(options) & 2) !== 0)
+    if (buffer === 0 || count === 0 && (low64(options) & 3) !== 1)
     {
-        return printInto({ u8, u16, u32, ptr, setU8, setU32, pointerBytes }, 0, 0, format, list,
-            1, numbers, style) | 0;
+        const length = printInto({ u8, u16, u32, ptr, setU8, setU32, pointerBytes }, 0, 0,
+            format, list, 1, numbers, style);
+        return buffer === 0 || (low64(options) & 2) !== 0 ? length | 0 : -1;
     }
-    if ((low64(options) & 2) !== 0)
+    if ((low64(options) & 3) !== 1)
     {
         const room = (count - 1) >>> 0;
         const whole = printInto({ u8, u16, u32, ptr, setU8, setU32, pointerBytes }, buffer, room,
             format,
             list, 1, numbers, style);
         setU8(buffer + (whole < room ? whole : room), 0);
-        return whole | 0;
+        return (low64(options) & 2) !== 0 || whole < count ? whole | 0 : -2;
     }
     const total = printInto({ u8, u16, u32, ptr, setU8, setU32, pointerBytes }, buffer, count,
         format,
@@ -1456,15 +1457,7 @@ export function __stdio_common_vsprintf({ u8, u16, u32, ptr, setU8, setU32, teb,
     {
         setU8(buffer + total, 0);
     }
-    if (total <= count)
-    {
-        return total | 0;
-    }
-    if ((low64(options) & 1) !== 0 && count !== 0)
-    {
-        setU8(buffer + count - 1, 0);
-    }
-    return -1;
+    return total <= count ? total | 0 : -1;
 }
 
 /**
@@ -2403,20 +2396,20 @@ export function __stdio_common_vswprintf({ u8, u16, u32, ptr, setU8, setU16, set
         return host();
     }
     // The length alone is a text rendered all the same: %n stores its count.
-    if (buffer === 0 || count === 0 && (low64(options) & 2) !== 0)
+    if (buffer === 0 || count === 0 && (low64(options) & 3) !== 1)
     {
-        return printIntoWide({ u8, u16, u32, ptr, setU8, setU16, setU32, pointerBytes }, 0, 0,
-            format, list, 1, numbers, style)
-            | 0;
+        const length = printIntoWide({ u8, u16, u32, ptr, setU8, setU16, setU32, pointerBytes },
+            0, 0, format, list, 1, numbers, style);
+        return buffer === 0 || (low64(options) & 2) !== 0 ? length | 0 : -1;
     }
-    if ((low64(options) & 2) !== 0)
+    if ((low64(options) & 3) !== 1)
     {
         const room = (count - 1) >>> 0;
         const whole = printIntoWide({ u8, u16, u32, ptr, setU8, setU16, setU32, pointerBytes },
             buffer, room,
             format, list, 1, numbers, style);
         setU16(buffer + (whole < room ? whole : room) * 2, 0);
-        return whole | 0;
+        return (low64(options) & 2) !== 0 || whole < count ? whole | 0 : -2;
     }
     const total = printIntoWide({ u8, u16, u32, ptr, setU8, setU16, setU32, pointerBytes },
         buffer, count,
@@ -2425,15 +2418,7 @@ export function __stdio_common_vswprintf({ u8, u16, u32, ptr, setU8, setU16, set
     {
         setU16(buffer + total * 2, 0);
     }
-    if (total <= count)
-    {
-        return total | 0;
-    }
-    if ((low64(options) & 1) !== 0 && count !== 0)
-    {
-        setU16(buffer + count * 2 - 2, 0);
-    }
-    return -1;
+    return total <= count ? total | 0 : -1;
 }
 
 /**

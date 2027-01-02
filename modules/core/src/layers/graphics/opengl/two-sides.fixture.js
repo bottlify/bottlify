@@ -63,11 +63,13 @@ const heldIn = held=>{
  * One side: OPENGL32 over a memory of its own, `remote` with its calls played across rings.
  *
  * @param {boolean} remote
- * @param {{ tebs?: boolean, told?: boolean, room?: { most: number } }} [how]  whether threads
+ * @param {{ tebs?: boolean, told?: boolean, room?: { most: number },
+ *     bitmap?: { hdc: number, bitmap: number, surface: any } }} [how]  whether threads
  *     have TEBs, and contexts so command rings; whether the device keeps what it is told
- *     (`gpu.calls`); the player's room, where that is Rust (`roomOf`)
+ *     (`gpu.calls`); the player's room, where that is Rust (`roomOf`);
+ *     the bitmap a memory DC has selected (`wgl-bitmap.js` BitmapSurface)
  */
-export async function side(remote, { tebs = false, told: logged = false, room } = {}){
+export async function side(remote, { tebs = false, told: logged = false, room, bitmap } = {}){
     // The rings of contexts need more than the rest.
     const ramBytes = tebs ? 0x400000 : 0x80000;
     const shared = await sharedGuest({ ramBytes });
@@ -124,9 +126,12 @@ export async function side(remote, { tebs = false, told: logged = false, room } 
         currentThread: ()=>calling.thread + 1,
         ...tebs ? { currentTeb: ()=>tebOf(calling.thread + 1) } : {},
         onThreadEnd: listener=>enders.push(listener),
+        bitmapSurface: hdc=>(bitmap && hdc === bitmap.hdc ? bitmap : null),
         describeDrawable: hdc=>(hdc >>> 0 === 0 || destroyed.has(hdc >>> 0) ? null
-            : { key: `window:${hdc >>> 0}`, window: hdc >>> 0, width: 16, height: 16,
-                memory: false }),
+            : bitmap && hdc === bitmap.hdc ? { key: `dc:${hdc}`, memory: true,
+                width: bitmap.surface.width, height: bitmap.surface.height }
+                : { key: `window:${hdc >>> 0}`, window: hdc >>> 0, width: 16, height: 16,
+                    memory: false }),
         windowLives: window=>!destroyed.has(window),
         remote: !remote ? undefined : (factory, services)=>{
             const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
@@ -156,6 +161,8 @@ export async function side(remote, { tebs = false, told: logged = false, room } 
                 };
                 return root;
             };
+            // As `openglModel` has it: a bitmap's contexts are not the core's.
+            Object.assign(own, { onBitmaps: factory });
             return recordedOpengl(MODELS ? own : factory,
                 { ...services, holds: heldIn(held) }, sender,
                 shared.holdPages);

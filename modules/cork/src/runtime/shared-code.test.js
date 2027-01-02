@@ -93,6 +93,17 @@ const holds = (who, first, last)=>{
     }
 };
 
+test('each executor is told how much code the others have waiting, none of one that ended', ()=>{
+    const m = memory();
+    const [a, b, c] = [0, 1, 2].map(index=>executor(m, index));
+    assert.deepEqual([a.hasAhead(10), b.hasAhead(20), c.hasAhead(5), a.hasAhead(1)],
+        [0, 10, 30, 25]);
+    a.executorGone(1);
+    assert.equal(a.hasAhead(1), 5);
+    assert.equal(executor(m, 1).hasAhead(0), 6);
+    assert.deepEqual([a.noRoom(2), b.noRoom(1), c.noRoom(0)], [2, 3, 3]);
+});
+
 test('each executor finds the pages the others wrote, once however often, and not its own', ()=>{
     const m = memory();
     const [a, b, c] = [0, 1, 2].map(index=>executor(m, index));
