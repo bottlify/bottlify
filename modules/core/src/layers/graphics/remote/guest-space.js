@@ -18,11 +18,9 @@ const ROOM_MS = 50;
 
 /**
  * @typedef {Object} GuestSpace
- * @property {number} told  where Rust is told of it: a byte of the run's memory, for `Space::at`
- * @property {(address: number, length: number, withinMs?: number) => boolean} bring  every frame of
- *     the range held once more, those on the disk read back first, and let go of by `letGo` or by
- *     Rust; false, none held, where one cannot be had in the time or is no memory of the
- *     program's
+ * @property {number} told  where Rust is told of it, a byte of the run's memory (`Space::at`)
+ * @property {(address: number, length: number, withinMs?: number) => boolean} bring  the range's
+ *     frames held once more, those on the disk read back; false, none held, where one cannot be
  * @property {(address: number) => number} where  the byte of the run's memory a held one lies at
  * @property {(address: number, length: number) => boolean} letGo
  * @property {() => void} close  with nothing held: a space does not end under a hold
@@ -50,6 +48,7 @@ export function openGuestSpace(run, place, pageFile){
         frames.close();
         throw e;
     }
+    // cold: once a root
     return {
         told,
         bring(address, length, withinMs = 1000){

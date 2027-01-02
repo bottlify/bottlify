@@ -512,6 +512,7 @@ export async function openRunCache(opened = {}){
         const writer = keeper.newWriter();
         const one = serveChannel(server, answerKeeper({ keeper: remote, writer,
             // A graphics worker brings back the program's frames it reads in place.
+            // cold: once a channel
             ...memory ? { pages: keeper.shared.memory, pageFile } : {}, owners: {
             // One channel is one owner's, given no names past its own.
                 own: ()=>null,
