@@ -189,6 +189,11 @@ async function played(seed, { gpu, device, later, turn, coming }){
     ];
     for (let step = 0; step < 60; step++)
     {
+        for (let full = later?.room(); full; full = later?.room())
+        {
+            // cold: its answer comes with the pipelines.
+            await Promise.race([full, turn()]);
+        }
         steps[pick([0, 0, 0, 1, 1, 2, 3, 4, 5, 6])]();
         // The device lives by its own clock: how long it takes is no part of the program.
         later && seeded(seed * 100 + step)(3) === 0 && await turn();
@@ -227,16 +232,22 @@ test('two hundred programs draw with pipelines that come late as with those made
         assert.ok(late > 2000 && kept > 200, `${late} came late, ${kept} times something was kept`);
     });
 
-test('the same where little may be kept, and where all is settled in the middle', async()=>{
+test('the same where the program waits for room, and where all is settled in the middle', async()=>{
+    let most = 0;
     for (let seed = 1; seed <= 60; seed++)
     {
         const plain = await played(seed, deviceOf(/** @type {any} */ (null)));
         const little = deviceOf(seeded(seed + 7000), { most: 100 });
         assert.deepEqual(await played(seed, little), plain, `seed ${seed}`);
+        const { mostBytes, settled } = /** @type {any} */ (little.later).figures();
+        most = Math.max(most, mostBytes);
+        assert.equal(settled, 0, 'nothing is compiled there and then');
         const shut = deviceOf(seeded(seed + 7000));
         setImmediate(()=>shut.later?.close());
         assert.deepEqual(await played(seed, shut), plain, `seed ${seed}, closed`);
     }
+    // One write past it at the most: asked before each, as the worker does between its batches.
+    assert.ok(most > 100 && most <= 100 + 4 * 256, `${most} bytes`);
 });
 
 test('a picture taken off a canvas has its copy on the queue, whatever is kept', async()=>{

@@ -13,7 +13,7 @@
  */
 
 const MAP_READ = 1, MAP_WRITE = 2, COPY_SRC = 4;
-/** Bytes written behind a submit that waits. Past it the rest is compiled at once, as it was. */
+/** Bytes written behind a submit that waits: past it the program waits too (`room`). */
 const MOST_BYTES = 64 << 20;
 /** An answer later than this is not waited for: an engine may never give it. */
 const LATE_MS = 10_000;
@@ -26,8 +26,8 @@ const DESTROY = Symbol('destroy'), MAP = Symbol('mapAsync');
  * @typedef {{ made: any, asked: any, ready: (made: any, before: any) => void }} StandIn */
 /** What is kept for the queue: what it waits for, and how it is done.
  * @typedef {{ needs: Set<StandIn> | null, run: (() => void) | null, copy: Copy | null }} Kept */
-/** A write kept: its bytes' buffer, and the command that puts them where they go.
- * @typedef {{ piece: Piece, into: (encoder: any, from: any) => void }} Copy */
+/** A write kept: its bytes' buffer, how many, and the command that puts them where they go.
+ * @typedef {{ piece: Piece, bytes: number, into: (encoder: any, from: any) => void }} Copy */
 /** @typedef {{ buffer: any, bytes: Uint8Array, used: number, writes: number }} Piece */
 
 /** @param {any} place  a side of a copy, whose maker fills it again */
@@ -146,6 +146,8 @@ export function latePipelines(device, options = NOTHING_ASKED){
     /** @type {Piece | null} */
     let piece = null;
     let bytesKept = 0;
+    /** Who waits for room. @type {{ come: Promise<void>, go: () => void } | null} */
+    let full = null;
     let since = 0;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
@@ -187,9 +189,6 @@ export function latePipelines(device, options = NOTHING_ASKED){
         figures.mostBytes = Math.max(figures.mostBytes, bytesKept);
         return { into, at, room: into.bytes.subarray(at, at + bytes) };
     };
-    /** What waits is made as it always was where too much is kept behind it. */
-    const afterWrite = ()=>void (bytesKept > most && settle());
-
     /** Does what is kept, as far as the first submit that still waits. */
     const go = ()=>{
         if (doing)
@@ -229,6 +228,7 @@ export function latePipelines(device, options = NOTHING_ASKED){
                     copier ??= own.createCommandEncoder({ label: 'late writes' });
                     copy.into(copier, from.buffer);
                     --from.writes === 0 && gone.push(from.buffer);
+                    bytesKept -= copy.bytes;
                 }
                 else
                 {
@@ -247,9 +247,13 @@ export function latePipelines(device, options = NOTHING_ASKED){
             const ms = now() - since;
             figures.keptMs += ms;
             figures.longestMs = Math.max(figures.longestMs, ms);
-            bytesKept = 0;
         }
         doing = false;
+        if (full && bytesKept <= most)
+        {
+            full.go();
+            full = null;
+        }
     };
     /** @param {StandIn} one @param {any} made  null for one refused: asked for again, it says why */
     const come = (one, made)=>{
@@ -391,9 +395,8 @@ export function latePipelines(device, options = NOTHING_ASKED){
         }
         const { into, at: lies, room } = roomFor(length);
         room.set(new Uint8Array(data.buffer ?? data, (data.byteOffset ?? 0) + from * unit, length));
-        keep({ copy: { piece: into, into: (encoder, held)=>
+        keep({ copy: { piece: into, bytes: length, into: (encoder, held)=>
             encoder.copyBufferToBuffer(held, lies, buffer, at, length) } });
-        afterWrite();
     };
     const writeTexture = queue.writeTexture?.bind(queue);
     queue.writeTexture = (/** @type {any} */ to, /** @type {any} */ data, /** @type {any} */ layout,
@@ -422,10 +425,9 @@ export function latePipelines(device, options = NOTHING_ASKED){
             }
         }
         const [place, whole] = [placeOf(to), sizeOf(size)];
-        keep({ copy: { piece: into, into: (encoder, held)=>encoder.copyBufferToTexture(
-            { buffer: held, offset: lies, bytesPerRow: wide, rowsPerImage: rows }, place,
-            whole) } });
-        afterWrite();
+        keep({ copy: { piece: into, bytes: room.length, into: (encoder, held)=>
+            encoder.copyBufferToTexture({ buffer: held, offset: lies, bytesPerRow: wide,
+                rowsPerImage: rows }, place, whole) } });
     };
     const external = queue.copyExternalImageToTexture?.bind(queue);
     if (external)
@@ -451,6 +453,23 @@ export function latePipelines(device, options = NOTHING_ASKED){
         inOrder,
         /** Whether what is asked of the queue now is kept. */
         behind,
+        /** Null, or what settles once so few bytes are kept that more may be written. */
+        room(){
+            if (bytesKept <= most)
+            {
+                return null;
+            }
+            if (full === null)
+            {
+                let heard = ()=>{};
+                full = { come: new Promise(resolve=>{
+                    heard = ()=>resolve(undefined);
+                }), go: ()=>heard() };
+            }
+            return full.come;
+        },
+        /** Pipelines a draw waits for: what is made ahead of any goes after them. */
+        waiting: ()=>waiting.size,
         /** Whether a submit may be kept yet, though none is. */
         waits: ()=>waiting.size > 0 || behind(),
         figures: ()=>({ ...figures, waiting: waiting.size }),

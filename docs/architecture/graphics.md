@@ -726,8 +726,8 @@ flowchart TB
   compiles several side by side, and from the first submit that needs one everything for the GPU's
   queue is kept in its order until it comes - submits, writes with their bytes, what is destroyed,
   read back or shown. No draw is left out; the program is held as by a GPU that is behind, three
-  frames on. Past 64 MB of writes kept, or ten seconds, the rest is made there and then
-  (`latePipelines` in the report). The core of Direct3D 10 and 11 keeps its own frames so. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  frames on, and where 64 MB of writes are kept its calls are read no further. What has not come in
+  ten seconds is made there and then (`latePipelines` in the report). The core of Direct3D 10 and 11 keeps its own frames so. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
   not copied to be kept: the surface it was drawn into is that picture until the backend says it is
   about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
   is a copy made (`kept` in the report's `screen`).

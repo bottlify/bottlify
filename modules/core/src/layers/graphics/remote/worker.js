@@ -1310,7 +1310,8 @@ export function serveGraphics(scope, deps){
         }
         receiver = createReceiver({ played, rings, serve: !driven, run: here,
             doing, did: (name, kind)=>watch?.did(name, kind),
-            whileFull: driven?.drain, order: group.order, room: backend.uploadRoom,
+            whileFull: driven?.drain, order: group.order,
+            room: ()=>late?.room() ?? backend.uploadRoom(),
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 // cold: for a report.
