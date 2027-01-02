@@ -108,6 +108,19 @@ export function createSpanSets(run){
             return at;
         },
         giveBack,
+        /** `count` words of any use for as long as `its` lives, of what lay there before.
+         * @param {object} its @param {number} count @returns {Place | null}  null with no room */
+        wordsOf(its, count){
+            const order = Math.max(0, 29 - Math.clz32(count - 1));
+            const at = free[order]?.pop() ?? wordsFor(LEAST_WORDS << order);
+            if (at < 0)
+            {
+                return null;
+            }
+            const place = { at, order };
+            leavers.register(its, place);
+            return place;
+        },
         /** @param {object} set @param {Place} place */
         until: (set, place)=>leavers.register(set, place),
         /** No set of it is asked of again. */
