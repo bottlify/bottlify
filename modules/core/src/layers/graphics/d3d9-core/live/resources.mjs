@@ -47,15 +47,6 @@ export const refusedShader = ({ id, pixel, code, word, opcode })=>
         word}, opcode ${opcode})`;
 
 /**
- * What is said of a call, or an operation of one, that was not carried out.
- *
- * @param {(slot: number) => string} nameOf @param {number | string} call  its slot, or what it was
- * @param {string} why
- */
-export const refusedCall = (nameOf, call, why)=>
-    `${typeof call === 'number' ? nameOf(call) : call} was not carried out: ${why}`;
-
-/**
  * Wrap successful creation and lifetime calls on the COM side of the worker.
  *
  * @param {any} obj @param {string} name @param {any} done
@@ -724,10 +715,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 const r = rects[first+j];
                 words.set([r.x1, r.y1, r.x2, r.y2], 8 + 4*j);
             }
-            if (probe.replay(words[1]) !== 1)
-            {
-                throw new Error('Expected one direct D3D9 Clear');
-            }
+            probe.replay(words[1]);
         }
     });
     if (eight)
@@ -803,10 +791,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             writeRect(words, 7, area);
             writeRect(words, 11, region);
         }
-        if (probe.replay(words[1]) !== 1)
-        {
-            throw new Error('Expected one direct D3D9 StretchRect');
-        }
+        probe.replay(words[1]);
     }
     /**
      * @param {number} w @param {number} h @param {any} autoDepth @param {any} [autoDepthFormat]

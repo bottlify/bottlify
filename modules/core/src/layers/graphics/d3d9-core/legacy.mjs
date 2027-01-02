@@ -15,8 +15,8 @@ import { D3DERR_INVALIDCALL } from '../d3d9/constants.js';
 import { legacyBlocks } from './live/legacy-blocks.mjs';
 import { bindings } from './live/bindings.mjs';
 import { packets, individual } from './live/packets.mjs';
-import { after, declaration, endsWithRoot, refusedCall, refusedShader,
-    resources } from './live/resources.mjs';
+import { after, declaration, endsWithRoot, refusedShader, resources } from './live/resources.mjs';
+import { refusedCall } from '../internal/core-refusals.js';
 import { storageReads } from './live/memory.mjs';
 
 /** @type {readonly never[]} */

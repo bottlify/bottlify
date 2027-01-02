@@ -933,7 +933,7 @@ test('resolve object IDs into the current Wasm view across real memory growth', 
     assert.deepEqual(ids, [11, 12]);
     assert.notEqual(input.buffer, rust.input.buffer);
     assert.throws(()=>rust.replay(packet.length, [1], ()=>-1), RangeError);
-    assert.throws(()=>rust.replay(packet.length, { length: 65537 }, ()=>1), RangeError);
+    assert.throws(()=>rust.replay(packet.length, { length: 65537 }, ()=>1), /D3D9 error -1/);
     rust.input.set(packet);
     assert.equal(rust.replay(packet.length, [11, 12, 0]), 3);
     rust.destroy();

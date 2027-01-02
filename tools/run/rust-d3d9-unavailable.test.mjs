@@ -162,7 +162,7 @@ for (const stage of ['Pixel', 'Vertex'])
         assert.equal(d.commands(packet, [out.shader]), 2);
         ok(d[get](current));
         assert.equal(current.shader, out.shader);
-        assert.equal(stats(d).refused, 1);
+        assert.equal(stats(d).refusedShaderDraws, 1);
         assert.equal(stats(d).draws, 0);
         assert.equal(d.commands(commands(commandSlot(set), 12, 1, commandSlot(set), 12, 0),
             [out.shader, null]), 2);

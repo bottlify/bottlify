@@ -247,8 +247,7 @@ export function packets(probe, identify, legacy){
             }
         }
         dst[1] = count*4;
-        return probe.replayDirect ? probe.replayDirect(count * 4, refs, old ? legacy.api : 9)
-            : probe.replay(count * 4, refs, undefined, old ? legacy.api : 9);
+        return probe.replayDirect(count * 4, refs, old ? legacy.api : 9);
     }
     return { send, single, objects: direct };
 }

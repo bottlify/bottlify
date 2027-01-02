@@ -40,6 +40,8 @@ function bridge(){
             const words = new Uint32Array(this.input.buffer, this.input.byteOffset, n/4);
             return [[...words], [...ids]];
         },
+        /** @param {number} n @param {any} refs */
+        replayDirect(n, refs){ return this.replay(n, refs, undefined); },
     };
     return packets(probe, (/** @type {any} */ obj)=>{
         probe.input = probe.input.slice();
