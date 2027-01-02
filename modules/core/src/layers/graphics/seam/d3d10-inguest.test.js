@@ -106,7 +106,7 @@ test('the offsets and slots the guest code reads are the block\'s and the device
                 name);
         }
     }
-    assert.equal(checked, 29, 'every routine has its slot');
+    assert.equal(checked, 31, 'every routine has its slot');
     assert.equal(literal('BUFFER_UNMAP'), D3D10_COMMANDS.commandSlot('Buffer.Unmap'));
     for (const [name, offset] of Object.entries({ B_FLAGS: BUFFER10.FLAGS,
         B_DEVICE: BUFFER10.DEVICE, B_CURRENT: BUFFER10.CURRENT, B_LENGTH: BUFFER10.LENGTH,
@@ -150,6 +150,9 @@ const SHAPES = /** @type {Record<string, (next: () => number) => number[]>} */ (
     DrawIndexedInstanced: next=>[next() % 4096, next() % 64, next() % 4096, next(), next() % 64],
     ClearRenderTargetView: next=>[next(), next() % 8 === 0 ? 0 : ARRAYS],
     ClearDepthStencilView: next=>[next(), next() % 4, next(), next()],
+    CopyResource: next=>[next(), next()],
+    CopySubresourceRegion: next=>[next(), next() % 16, next(), next(), next(), next(),
+        next() % 16, array(next)],
 });
 
 /** Who holds the device's lock: nobody most often, the host, now and then a routine for good.
