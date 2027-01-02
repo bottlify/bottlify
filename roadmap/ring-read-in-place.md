@@ -101,8 +101,12 @@ So neither side guesses, and a record written after `CreateTexture` returned is 
 ## Reading, sleeping, and what is out on the disk
 
 - The worker reads the ring where it is pinned, and a buffer's bytes by `Space::hold` of the crate, a frame at
-  a time, let go of as the draw has copied them. A frame out on the disk is not held: JavaScript's `pin`
-  brings it back. For that **the worker opens the program's space**, which it does not today.
+  a time, let go of as the draw has copied them. A frame out on the disk is not held: JavaScript brings it
+  back. For that the worker opens the program's space by its place (`remote/guest-space.js`, built 2027-01-02,
+  nothing calls it yet), and reaches the run's page file by the channel its root has to the cache. A frame that
+  is a file's, not read yet, is the program's thread's to bring. The run's thread answers the worker in any
+  wait of its own, so neither waits for the other; and a process lets go of its roots before its memory,
+  one that was killed too, so nothing is held in a space that ended.
 - No store in a routine rings a bell. The engine looks at the head between slices, as it does now
   (`drainRings`), and rings the worker's. A worker that found records looks again before it sleeps.
 - A program waits only for `READ`: the ring full, no storage free, the bound reached. Each is counted apart.
