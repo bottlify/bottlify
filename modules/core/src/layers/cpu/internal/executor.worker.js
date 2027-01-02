@@ -31,17 +31,12 @@ import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
-import { Posted, openPosts } from './posts.js';
-import { SLEEPS_32, SLEEPS_64 } from './sleeps.bytes.js';
-import { rustModule } from '../../../system/rust-module.js';
+import { openPosts } from './posts.js';
+import { linkedTo } from '../../../system/rust-module.js';
 import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
-
-/** @typedef {{ sleep_on: (woken: number, tables: number, sleeper: number,
- *         handle: number) => number, sleeps_on: (sleeper: number) => number,
- *     sleep_over: (woken: number, sleeper: number) => number }} SleepsKernel  `sleeps-rust` */
 
 /**
  * What the process hands the executor as it attaches it (Cellar's `attach`, `extra`):
@@ -59,6 +54,7 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     slice ends inside
  * @property {import('../../../system/placed-words.js').PlacedWords} [posts]  the calls it makes
  *     and does not wait for (`posts.js`)
+ * @property {WebAssembly.Module | null} [calls]  what answers them (`calls.rs`)
  * @property {import('../../../system/placed-words.js').PlacedWords} [awaitedAnswers]  the
  *     process's table of what was waited long for
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
@@ -136,6 +132,9 @@ const SLEEP_MS = 20;
 const INFINITE = 0xffffffff;
 const WAIT_TIMEOUT = 0x102;
 
+/** What `answers` says where the call's answer is in its record, and where its thread is to sleep
+ * (`calls.rs`). */
+const [ANSWERED, SLEEPS] = [1, 2];
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
 const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8']);
 
@@ -315,7 +314,8 @@ function framesAcross(link){
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken,
-    awaitedAnswers: awaitedPlaced, posts: postsPlaced, store, paged, cache, records,
+    awaitedAnswers: awaitedPlaced, posts: postsPlaced, calls: callsModule = null, store, paged,
+    cache, records,
     interpreter, known = null }, here)
 {
     const link = side.open(here.parent);
@@ -478,38 +478,31 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const posts = postsPlaced === undefined ? null : openPosts(postsPlaced);
     const processBell = openDoorbell({ index: bell.at / 4 + Bell.RUNG,
         buffer: /** @type {SharedArrayBuffer} */ (bellWords.view.buffer) });
-    const guestWord = (/** @type {number} */ at)=>host.readU32(at);
-    const writeGuestWord = (/** @type {number} */ at, /** @type {number} */ value)=>
-        host.writeU32Data(at, value);
-    /** An argument of the call being made, by its place: a dword. @param {number} at */
-    const argument = at=>(host.bits() === 64
-        ? host.readRegHalf(LONG_ARGUMENTS[at], false) >>> 0
-        : host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4) >>> 0);
-    /** The call of trap `value` posted, its answer 1; false where it is to be asked.
-     * @param {number} value */
-    const posted = value=>{
-        const kind = posts?.kindOf(value) ?? Posted.NOTHING;
-        // A semaphore's count before the call is the host's to say.
-        if (kind === Posted.NOTHING || kind === Posted.WAIT
-            || kind === Posted.SEMAPHORE && !noPrevious()
-            || !posts?.post(kind, argument(0), kind === Posted.SEMAPHORE ? argument(1) | 0 : 0,
-                guestWord, writeGuestWord))
+    const ring = (postsPlaced?.at ?? 0) / 4;
+    const call = stateBuffer.at / 4 + Word.THREAD;
+    /** Answers the call in the record by the table beside the ring, or has the process asked; the
+     * sleep of a thread it put in a queue.
+     * @type {Record<'answers' | 'sleeps_on' | 'sleep_ends', (...at: number[]) => number>} */
+    const { answers, sleeps_on: sleepsOn, sleep_ends: sleepEnds } = callsModule === null
+        ? { answers: ()=>0, sleeps_on: ()=>0, sleep_ends: ()=>0 }
+        : /** @type {any} */ (linkedTo(here.memory, callsModule));
+    /** A dword of the call being made, whole at 64 bits. @param {number} at  which argument
+     * @param {number} to  where its two words go */
+    const putArgument = (at, to)=>{
+        const { view } = words;
+        if (host.bits() === 64)
         {
-            return false;
+            view[to] = host.readRegHalf(LONG_ARGUMENTS[at], false);
+            view[to + 1] = host.readRegHalf(LONG_ARGUMENTS[at], true);
+            return;
         }
-        host.bits() === 64 ? host.writeRegHalves('rax', 1, 0) : host.writeReg32('eax', 1);
-        processBell.ring();
-        calls.interrupt();
-        spent.posted++;
-        return true;
+        view[to] = host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4);
+        view[to + 1] = 0;
     };
     /** The sleep under way: until when, and since. */
     const sleep = new Float64Array(2);
-    const kernel = posts === null ? null : /** @type {SleepsKernel} */ (/** @type {unknown} */ (
-        rustModule(here.memory, SLEEPS_32, SLEEPS_64)));
     const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
-    const isOver = ()=>isWanted() || /** @type {SleepsKernel} */ (kernel).sleeps_on(
-        words.load(Word.SLEEPER)) === 0;
+    const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0;
     /** Asleep till its row says otherwise, its thread is wanted back or its time is over, serving
      * the process's asks as any wait does. */
     const sleepHere = ()=>{
@@ -533,24 +526,12 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     /** @type {Float64Array | null} */
     let clockAt = null;
     /**
-     * A wait on one object slept through here: its answer is its caller's. False where the process
-     * is to be asked, for as long as is left of it.
-     * @param {number} value  the trap
+     * A wait on one object, in whose queue its thread is, slept through here: its answer is its
+     * caller's. False where the process is to be asked, for as long as is left of it.
      */
-    const sleeps = value=>{
+    const sleeps = ()=>{
         const sleeper = words.load(Word.SLEEPER);
-        if (kernel === null || sleeper === 0 || posts?.kindOf(value) !== Posted.WAIT
-            || isWanted() || posts.waiting())
-        {
-            return false;
-        }
-        const ms = argument(1);
-        const woken = words.load(Word.WOKEN);
-        if (ms === 0 || kernel.sleep_on(woken, words.load(Word.TABLES), sleeper,
-            argument(0)) === 0)
-        {
-            return false;
-        }
+        const ms = words.view[Word.ARGUMENTS + 2] >>> 0;
         sleep[1] = performance.now();
         const lasts = ms === INFINITE ? Infinity : lastsFor(ms);
         sleep[0] = sleep[1] + Math.min(lasts, SLEEP_MS);
@@ -561,7 +542,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         bellWords.add(Bell.RUNNING, 1);
         words.add(Word.EPOCH, 1);
         words.store(Word.ASLEEP, 0);
-        const handed = kernel.sleep_over(woken, sleeper) === 1;
+        const handed = sleepEnds(ring, sleeper) === 1;
         const slept = performance.now() - sleep[1];
         words.add(Word.SLEPT, Math.round(slept * 1000));
         spent.sleeps++;
@@ -582,10 +563,38 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         return false;
     };
-    const noPrevious = ()=>argument(2) === 0
-        && (host.bits() === 32 || host.readRegHalf('r8', true) === 0);
+    /** Whether the call of trap `value` was answered here, by the table of those that are
+     * (`calls.rs`); else the process is asked. @param {number} value */
+    const answered = value=>{
+        const count = posts === null ? -1 : posts.argumentsOf(value);
+        if (count < 0)
+        {
+            return false;
+        }
+        const { view } = words;
+        view[Word.TRAP] = value;
+        for (let at = 0; at < count; at++)
+        {
+            putArgument(at, Word.ARGUMENTS + at * 2);
+        }
+        const said = answers(ring, call);
+        if (said !== ANSWERED)
+        {
+            return said === SLEEPS && sleeps();
+        }
+        host.bits() === 64
+            ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])
+            : host.writeReg32('eax', view[Word.ANSWER]);
+        if (/** @type {NonNullable<typeof posts>} */ (posts).waiting())
+        {
+            processBell.ring();
+            calls.interrupt();
+        }
+        spent.posted++;
+        return true;
+    };
     host.onTrap((/** @type {number} */ value)=>{
-        if (posted(value) || sleeps(value))
+        if (answered(value))
         {
             return;
         }

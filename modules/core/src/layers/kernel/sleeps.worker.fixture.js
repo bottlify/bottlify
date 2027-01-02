@@ -10,12 +10,22 @@
  */
 
 import { parentPort, workerData } from 'node:worker_threads';
+import { Word } from '../cpu/internal/executor-channel.js';
 import { schedKernelOf } from './internal/sched-kernel.js';
 import { EVENT_WORD, SEMAPHORE_WORD } from './internal/sync-words.js';
 
-const { memory, woken, tables, sleeper, bell, objects, seed, waits, last } = workerData;
+const { memory, ring, record, sleeper, bell, objects, seed, waits, last } = workerData;
 const kernel = schedKernelOf(memory);
 const words = new Int32Array(memory.buffer);
+const ASLEEP = 2;
+words[record + Word.TRAP] = 1;
+words[record + Word.ARGUMENTS + 2] = 1;
+words[record + Word.SLEEPER] = sleeper;
+/** @param {number} handle */
+const falls = handle=>{
+    words[record + Word.ARGUMENTS] = handle;
+    return kernel.answers(ring, record + Word.THREAD) === ASLEEP;
+};
 let drawn = seed * 7919;
 /** From 0 to 1, by the seed. */
 const next = ()=>{
@@ -45,12 +55,12 @@ const wait = (which, ms)=>{
             return true;
         }
         const seen = Atomics.load(words, bell);
-        if (kernel.sleep_on(woken, tables, sleeper, objects[which].handle) === 1)
+        if (falls(objects[which].handle))
         {
             told.slept++;
             const left = until - performance.now();
             left > 0 && Atomics.wait(words, bell, seen, left);
-            if (kernel.sleep_over(woken, sleeper) === 1)
+            if (kernel.sleep_ends(ring, sleeper) === 1)
             {
                 told.handed++;
                 told.given[which]++;

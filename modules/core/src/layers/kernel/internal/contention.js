@@ -32,12 +32,12 @@ export function createContention(now){
     /** Waits for mutexes past `KEPT`. */
     let uncounted = 0;
     return {
-        /** `thread` queues on a mutex another holds. @param {any} mutex @param {any} thread */
-        met(mutex, thread){
-            const { owner } = mutex;
+        /** `thread` queues on a mutex. @param {any} mutex @param {any} thread
+         * @param {any} owner  who had it a moment ago, or null: on another executor it may be
+         *     given up between any two looks, and who waits then is queued all the same */
+        met(mutex, thread, owner){
             if (owner === null)
             {
-                // Let go of on another executor since the caller looked.
                 return;
             }
             if (mutex.meetings === undefined)

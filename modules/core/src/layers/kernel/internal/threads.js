@@ -359,8 +359,7 @@ const isOpen = (remotes, index)=>remoteAt(remotes, index) !== null;
  * @param {number} [options.boostMs]  Host ms of the processor such a thread stays raised for,
  *        until it waits; one at a time. Unset, the one turn.
  * @param {() => number} [options.now]  The guest's clock, for timed waits and starvation.
- * @param {(thread: any, remote: any) => { place: number, woken: number, tables: number,
- *        clock: number } | null}
+ * @param {(thread: any, remote: any) => { place: number, clock: number } | null}
  *        [options.sleeperOf]  by what a thread placed on `remote` may sleep there by itself
  * @param {(thread: any) => void} [options.sleeperGone]  told as one that ended is off it
  * @param {(deadline: number) => boolean} [options.skipTo]
@@ -1811,7 +1810,7 @@ export function createScheduler(options){
         {
             noteWoken(next, wakes.elsewhere, began);
         }
-        remote.start(quantum, options.sleeperOf?.(next, remote) ?? null);
+        remote.start(quantum, next.seat?.place ?? 0, options.sleeperOf?.(next, remote) ?? null);
         executorSlices++;
         mostAtOnce = Math.max(mostAtOnce, placed.length + (inSlice ? 1 : 0));
     };

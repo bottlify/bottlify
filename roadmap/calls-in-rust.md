@@ -2,7 +2,8 @@
 
 Status: agreed between the calls' side and the scheduler's, 2027-01-01. In the product since 2027-01-02: the
 table with three rows, `SetEvent`, `ReleaseSemaphore` and `ReleaseMutex` of an object somebody waits for
-(`kernel/internal/sched-rust/calls.rs`). The sleep and the call from a region are not written.
+(`kernel/internal/sched-rust/calls.rs`). Since the same day a fourth,
+`WaitForSingleObject`, which its executor sleeps through (below). The call from a region is not written.
 
 **What for.** A call of a program's on another executor than the process's stands until the process's
 thread answers. Call of Duty 4, 125 s, two runs of the stand (dfaa4e869d): some 95,000 such calls took the
@@ -53,6 +54,10 @@ The process's own thread answers as now, and may ask the same functions.
   Cellar's owned lock. No lock is held over a sleep, a ring or a call up.
 - **Order.** An executor's own `SetEvent` may still be posted and not done. While the word of posted calls
   stands (`POSTED_AT`), a function says 0 of an object the host keeps.
+- **The process reads once.** What a row may change on an executor - who owns a mutex - may change between any
+  two looks of the process's thread: it is read once and handed on. Who waits is queued first, and what is
+  posted is done by the same thread after that, so no wake is lost. `posted-steps.test.js` gives the object
+  at every step of the process and from a thread of its own; a new row takes its cases there.
 - **Pointers.** A guest's address becomes a place by one piece of code for all of them. A page that is away,
   closed or held is 0, before anything is written.
 - **Both widths** from one source: an argument and an answer are read as two words, and a handle by its low
@@ -61,8 +66,8 @@ The process's own thread answers as now, and may ask the same functions.
 
 ## Sleeping on the executor
 
-In the product since 2027-01-02, for `WaitForSingleObject` of an event or a semaphore (`sched-rust/sleeps.rs`,
-linked by each executor as a small module of its own, `cpu/internal/sleeps-rust`):
+In the product since 2027-01-02, a row of the table that says 2 (`sched-rust/sleeps.rs`): `WaitForSingleObject`
+of an event or a semaphore.
 
 1. **Who queues the thread.** The executor, under the lock on the queues, the threads' rows and the list of the
    words the host keeps (`lock.rs`). An object is slept on once somebody waited for it by the process's doing:
@@ -80,7 +85,9 @@ thread's joining the queue, so the rule is one for every object: who waits joins
 
 *Gates:* `kernel/sleeps.itest.js`, 1, 2 and 4 workers beside the process's own waits; `sleeps-elsewhere.itest.js`,
 whole programs, both ways. *In node*, a turn handed to and fro 400 times: the process asked 34 and 16 times (32 and
-64 bits) where it was 403 and 368. Not measured in a game.
+64 bits) where it was 403 and 368. Not measured in a game. A program's clock left behind by its start
+is brought up, never past the machine's, where the process finds everybody idle; one asleep by itself waits as
+long as the machine's clock says, so such a start is not made up for: 0.6 s once in that program.
 
 ## Order
 
@@ -89,5 +96,5 @@ whole programs, both ways. *In node*, a turn handed to and fro 400 times: the pr
    3,000 seeded programs of three threads whose calls are the guest's, the table's or the host's, played
    again with the host alone; `posted-wakes.itest.js`, programs on two executors. It found one loss as it was
    written: a mutex given up hands on an event waited for with it, so that word is out of date too.
-3. The sleep, by the scheduler: done for one object, beside the table.
+3. The sleep, by the scheduler: done for one object.
 4. Cork calls the table from the region.

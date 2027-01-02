@@ -20,17 +20,21 @@ import { doorbellBytes } from '@bottlify/cellar';
 /**
  * An executor's state, Cellar words (`openWords`) both threads open. `EPOCH` counts its runs of
  * guest code, odd while one is on - a slice, not a trap's wait in it - which the write watch reads
- * (`write-clock.js`). `RETIRED` is what the slice out has retired so far. `PLAYS` is the processor
- * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
- * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
- * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
- * (`stampUs`). Those of its thread's sleep: `SLEEPER`, by which row (`sleeps.rs`), 0 for none,
- * with the queues (`WOKEN`), the objects (`TABLES`) and the clock it goes by; `ASLEEP`, `SLEPT` us.
+ * (`write-clock.js`). `RETIRED`: what the slice out has retired so far. `PLAYS`: the processor it
+ * plays, one more than its number, while not its own (the kernel trades them), else zero.
+ * `EMITTED`: the ms its translator emitted here, by which a pool lends it a worker. `GIVEN`: when
+ * the process gave it the slice (`stampUs`). `SLEEPER`: the row by which its thread sleeps here
+ * (`sleeps.rs`), 0 for none, `ASLEEP` whether it does, `SLEPT` the us it did, by the `CLOCK`.
  */
+/* `THREAD`, the place of the thread it runs, begins the record of a call it answers by itself
+ * (`kernel/internal/sched-rust/calls.rs`): its trap, the answer, and the arguments, two words each. */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
-    GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9, SLEEPER: 11, WOKEN: 12,
-    TABLES: 13, ASLEEP: 14, SLEPT: 15, CLOCK: 16 });
-export const STATE_WORDS = 17;
+    GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9,
+    THREAD: 10, TRAP: 11, ANSWER: 12, ARGUMENTS: 14, SLEEPER: 20, ASLEEP: 21, SLEPT: 22,
+    CLOCK: 23 });
+/** As many arguments as a call answered so has. */
+export const MOST_ARGUMENTS = 3;
+export const STATE_WORDS = 24;
 
 /**
  * The words that say what an executor's own interpreters and translator did since it opened, each

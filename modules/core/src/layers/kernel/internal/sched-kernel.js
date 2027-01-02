@@ -85,17 +85,17 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     place_free: (woken: number, object: number, named: number) => number,
  *     released: (woken: number, object: number) => number,
  *     woken_next: (woken: number) => number,
- *     posts_take: (ring: number, tables: number, woken: number) => number }} OfWaits
+ *     posts_take: (ring: number, tables: number, woken: number) => number,
+ *     answers: (ring: number, call: number) => number }} OfWaits
  */
 /** Whether what it waits for is there now: handed to it, or only said.
  * @typedef {Record<'wait_again' | 'wait_missed',
  *     (woken: number, thread: number) => number>} OfLooks
  */
 /**
- * @typedef {{ sleep_on: (woken: number, tables: number, sleeper: number,
- *         handle: number) => number,
- *     sleeps_on: (sleeper: number) => number,
- *     sleep_over: (woken: number, sleeper: number) => number }} OfSleeps
+ * @typedef {{ sleeps_on: (sleeper: number) => number,
+ *     sleep_over: (woken: number, sleeper: number) => number,
+ *     sleep_ends: (ring: number, sleeper: number) => number }} OfSleeps
  */
 /**
  * @typedef {{ word_take: (row: number, index: number) => number,
@@ -129,6 +129,15 @@ export const closedKernel = kernel=>/** @type {any} */ (
 
 /** @type {WeakMap<object, SchedKernel>} */
 const kernels = new WeakMap();
+/** Of each memory, the module it was made of. @type {WeakMap<object, WebAssembly.Module>} */
+const modules = new WeakMap();
+
+/** The same module for another thread over the memory, which links it itself.
+ * @param {WebAssembly.Memory} memory */
+export const schedModuleOf = memory=>{
+    schedKernelOf(memory);
+    return /** @type {WebAssembly.Module} */ (modules.get(memory));
+};
 
 /** @param {WebAssembly.Memory} memory  shared, of either width @returns {SchedKernel} */
 export function schedKernelOf(memory){
@@ -153,9 +162,10 @@ export function schedKernelOf(memory){
 function linked(bytes, memory, zero){
     try
     {
-        const { exports } = new WebAssembly.Instance(new WebAssembly.Module(
-            /** @type {BufferSource} */ (bytes)), { env: { memory, __memory_base: zero,
+        const module = new WebAssembly.Module(/** @type {BufferSource} */ (bytes));
+        const { exports } = new WebAssembly.Instance(module, { env: { memory, __memory_base: zero,
             __table_base: zero } });
+        modules.set(memory, module);
         return /** @type {SchedKernel} */ (/** @type {unknown} */ (exports));
     }
     catch (e){

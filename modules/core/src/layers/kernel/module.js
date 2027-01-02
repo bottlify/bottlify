@@ -8,6 +8,7 @@ import { NEED_RULE } from './internal/executor-need.js';
 import { roomDenied } from '../../system/byte-range.js';
 import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
     from './internal/handle-words.js';
+import { schedModuleOf } from './internal/sched-kernel.js';
 import { createSyncWords, pinWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
@@ -284,7 +285,7 @@ export function createKernelModule(){
              *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
              *          unwake: (() => void) | null, unpin: (() => void) | null,
-             *          sleeps: { woken: number, tables: number } | null, needLook: any }}
+             *          sleeps: boolean, needLook: any }}
              */
             const state = {
                 stacks,
@@ -298,7 +299,8 @@ export function createKernelModule(){
                 // Stops this machine hearing the link's wakes (`onWake`).
                 unwake: null,
                 unpin: null,
-                sleeps: null,
+                // Whether an executor may put its thread to sleep by itself (`sleeps.rs`).
+                sleeps: false,
                 needLook: null,
                 refreshClock: undefined,
                 othersRunning: undefined,
@@ -396,8 +398,7 @@ export function createKernelModule(){
                 ()=>state.refreshClock?.());
             // cold: as a thread is first placed on another executor.
             const makeSleeper = (/** @type {any} */ thread)=>{
-                const one = { place: 0, woken: 0, tables: 0, clock: 0, remote: /** @type {any} */ (null),
-                    row: /** @type {any} */ (null) };
+                const one = { place: 0, clock: 0, remote: /** @type {any} */ (null), row: /** @type {any} */ (null) };
                 // cold: the same.
                 one.row = state.sync.sleeper(thread, ()=>one.remote.rouse());
                 one.place = one.row.place;
@@ -408,14 +409,12 @@ export function createKernelModule(){
                 run: config?.run,
                 // By what its thread may sleep on `remote` with nobody asked; null: it may not.
                 sleeperOf: (/** @type {any} */ thread, /** @type {any} */ remote)=>{
-                    if (state.sleeps === null || hostClock.virtual)
+                    if (!state.sleeps || hostClock.virtual)
                     {
                         return null;
                     }
                     const one = thread.sleeper ?? makeSleeper(thread);
                     one.remote = remote;
-                    one.woken = state.sleeps.woken;
-                    one.tables = state.sleeps.tables;
                     one.clock = state.clock.reading().byteOffset / 4;
                     return one;
                 },
@@ -495,6 +494,8 @@ export function createKernelModule(){
             const words = createSyncWords(/** @type {any} */ (memory),
                 state.scheduler.liveThread, config?.run, ()=>cpu.posts());
             state.words = words;
+            // The calls an executor answers by itself are in the scheduler's Rust.
+            config?.run && cpu.posts()?.answeredBy(schedModuleOf(config.run.memory));
             /**
              * Where the tables of handles and of objects' words lie in the run's memory, for the
              * scheduler's Rust; where they lie in no one piece nothing is posted, and every call
@@ -513,7 +514,8 @@ export function createKernelModule(){
                 {
                     return;
                 }
-                const pieces = [[handles.at, handles.count * 4],
+                // And the word past the handles' that says something is posted.
+                const pieces = [[handles.at, handles.count * 4 + 4],
                     [events.at, (events.count + semaphores.count * 2) * 4],
                     [mutexes.at, mutexes.count * 4]];
                 // cold: once a process.
@@ -538,10 +540,10 @@ export function createKernelModule(){
                         kinds: [[SyncKind.MUTEX, mutexes.count]] }], state.sync.queues());
                 // cold: once a process.
                 posts?.takenBy((/** @type {number} */ ring)=>
-                    state.sync.takePosts(ring, placed.tables));
-                state.sleeps = { woken: state.sync.queues(), tables: placed.tables };
+                    state.sync.takePosts(ring, placed.tables), placed.tables);
+                state.sleeps = true;
                 state.unpin = ()=>{
-                    state.sleeps = null;
+                    state.sleeps = false;
                     run.give(placed.at);
                     unpin();
                 };

@@ -16,6 +16,8 @@ import { Worker } from 'node:worker_threads';
 import { random } from '../../../../cork/src/testing/sequences.js';
 import { testRun } from '../../system/byte-run.fixture.js';
 import { placeWords, runWords, wordsAt } from '../../system/placed-words.js';
+import { Word } from '../cpu/internal/executor-channel.js';
+import { POST_WORDS, openPosts } from '../cpu/internal/posts.js';
 import { SyncKind, createSyncObjects } from './internal/sync.js';
 import { createSyncWords, pinWords } from './internal/sync-words.js';
 
@@ -76,6 +78,13 @@ for (const count of [1, 2, 4])
             own.state = 'ready';
         });
         words.settle();
+        // An executor's calls come by the table; nothing is posted here.
+        const ring = placeWords(testRun, POST_WORDS, 'posts');
+        const posts = openPosts(ring);
+        posts.takenBy(()=>0, pinned.tables);
+        posts.serves(1, 'wait', HANDLES, memory.writeU32);
+        const records = placeWords(testRun, count * Word.CLOCK, 'records');
+        wordsAt(records).fill(0);
         const bells = placeWords(testRun, count * 16, 'bells');
         wordsAt(bells).fill(0);
         const sleepers = Array.from({ length: count }, (_, which)=>sync.sleeper(own, ()=>{
@@ -87,7 +96,8 @@ for (const count of [1, 2, 4])
         const told = [];
         const workers = sleepers.map((sleeper, which)=>{
             const worker = new Worker(new URL('sleeps.worker.fixture.js', import.meta.url), {
-                workerData: { memory: testRun.memory, woken, tables: pinned.tables,
+                workerData: { memory: testRun.memory, ring: ring.at / 4,
+                    record: records.at / 4 + which * Word.CLOCK,
                     sleeper: sleeper.place, bell: bells.at / 4 + which * 16, seed: which + 1,
                     waits: WAITS, last: LAST, objects: objects.map((object, one)=>({
                         at: at(object.word), event: object.kind === SyncKind.EVENT,
@@ -170,6 +180,7 @@ for (const count of [1, 2, 4])
             reach(woken)[woken + BROKEN]], [0, 0, 0, 0], 'nobody on the list, the lock given back');
         sleepers.forEach(sleeper=>sync.unsleeper(sleeper));
         sync.settleAll(()=>true, [own]);
-        [pinned.at, seats.at, bells.at, ram.at].forEach(one=>testRun.give(one));
+        [pinned.at, ring.at, records.at, seats.at, bells.at, ram.at]
+            .forEach(one=>testRun.give(one));
     });
 }
