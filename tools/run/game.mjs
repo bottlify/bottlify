@@ -108,7 +108,7 @@ import {
     describeOnHomes, describeFootprint,
     describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAccounts, describeAwaitedAnswers, describeLongCalls, describePageWaits,
+    describeAccounts, describeAwaitedAnswers, describeHanded, describeLongCalls, describePageWaits,
     describeReadSwitches,
     liveWriteWatch,
     parseWriteWatches,
@@ -2354,6 +2354,11 @@ function describe(result, context, calls, symbols){
     {
         say(`  ${line}`);
     }
+    for (const line of describeHanded((result.layers ?? [])
+        .find((/** @type {any} */ layer)=>layer.name === 'win32')?.metrics))
+    {
+        say(`  ${line}`);
+    }
     if ((result.bridge?.byFunction ?? []).length > 0)
     {
         say('  host functions since the start, by host time (name, calls, ms):');
@@ -2927,7 +2932,7 @@ export async function game(options){
                 {
                     const direct = code.replace(': createOpenglRoot(rootServices);',
                         ': directRoot(rootServices, services.gpuDevice);')
-                        .replace('playRing(context, records, entry.since, ringIndices, left)',
+                        .replace('playRing(context, records, entry.since, left)',
                             'context.takeRing(records)');
                     if (!direct.includes('context.takeRing(records)')
                         || !direct.includes('directRoot(rootServices'))

@@ -6,7 +6,6 @@
 
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
-import { createIndexCopies } from '../../opengl/index-copies.js';
 import { partOf } from '../../../../system/buffer-now.js';
 import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
@@ -207,30 +206,30 @@ export function createRustRoot(given, module, createDevice, local){
             group.buffers.clear();
         }
     }
-    // Index spans belong to this root, not to whichever context last drew them. Each has its
-    // place among them: a set made room anew as they came and went.
-    /** @type {any[]} */
-    const spans = [];
-    const copies = createIndexCopies(run);
-    /** @param {any} range */
-    const release = range=>{
-        copies.rest(range.buffer);
-        // The last of them in its place.
-        const last = spans.pop();
-        last.spot = range.spot;
-        last === range || (spans[range.spot] = last);
-        range.buffer = range.drop = null;
-    };
-    given.retainIndices = (/** @type {any} */ range)=>{
-        range.buffer = copies.take(range.length);
-        range.drop = release;
-        range.spot = spans.push(range) - 1;
-        return range.buffer;
+    // The lists of indices kept (kept_ranges.rs) are this root's, not a context's: whichever drew
+    // them last, until the last context goes.
+    let lists = 0;
+    const namedLists = { kept: 0, handed: 0, written: 0 };
+    /** What an instance says of them: how many there are, their bytes, and those gone by their age.
+     * @param {any} wasm */
+    const figures = wasm=>{
+        const at = lists ? run.place(44, ROOM) : 0;
+        if (!at)
+        {
+            return null;
+        }
+        wasm.kept_figures(lists, at);
+        const [ranges, bytes, aged, agedBytes, , , , , ...how]
+            = new Uint32Array(run.memory.buffer, at, 11).slice();
+        run.give(at);
+        [namedLists.kept, namedLists.handed, namedLists.written] = how;
+        return { ranges, bytes, aged, agedBytes };
     };
     /** @type {any} */
     let failure = null;
     /** The newest context's figures, of those there are: one gone has given its memory back. */
-    const report = ()=>({ rust: [...contexts].at(-1)?.stats(), failure }); // cold: a report
+    const report = ()=>({ rust: [...contexts].at(-1)?.stats(), failure, // cold: a report
+        keptRanges: [...contexts].at(-1)?.listed() });
     given.liveDump?.devices.add(report);
     /** @param {any} e */
     const abort = e=>{
@@ -361,8 +360,7 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     returned = answer;
                 }
-                return op === 13 || op === 17 || op === 35 || op === 99 || op === 102
-                    ? answer : 0;
+                return op === 13 || op === 35 || op === 99 ? answer : 0;
             },
         };
         const top = new WebAssembly.Global({ value: 'i32', mutable: true }, state);
@@ -381,6 +379,11 @@ export function createRustRoot(given, module, createDevice, local){
             new Uint8Array(memory.buffer, heapState, wasm.heap_bytes()).fill(0);
         }
         wasm.heap_share(heapState);
+        if (!lists && given.lists)
+        {
+            lists = wasm.kept_open(given.lists.side);
+            wasm.kept_share(lists);
+        }
         /**
          * A call that walks a shader, in a stack for it: the language refuses one nested deeper
          * than this holds (shader-language/mod.rs STACK).
@@ -1064,7 +1067,14 @@ export function createRustRoot(given, module, createDevice, local){
                     abort(e);
                 }
             },
-            swap(){ return direct(1005, noArgs); },
+            swap(){
+                const made = direct(1005, noArgs);
+                lists && wasm.kept_frame(lists);
+                return made;
+            },
+            looks: ()=>(lists ? wasm.kept_looks(lists) : 0),
+            doubt(){ lists && wasm.kept_doubt(lists); },
+            listed: ()=>figures(wasm),
             get shareGroup(){ return holder.group; },
             /** @param {any} source */
             shareLists(source){
@@ -1751,9 +1761,9 @@ export function createRustRoot(given, module, createDevice, local){
                 wasm.take_bound(state, from, BOUND_AT, POINTERS_AT);
             },
             /** @param {any} table  the calls a run leaves to the twin, by slot
-             * @param {number} since @param {any} named */
-            leaves(table, since, named){
-                given.keep?.asks(since, named);
+             * @param {number} since  `looks` before the ring was last read */
+            leaves(table, since){
+                lists && wasm.kept_asks(lists, since);
                 wasm.leaves(state, tables.get(table) ?? keepTable(table), RING_WALK.length,
                     Array.isArray(table) ? RING_WALK.length : 0, KEPT_RECORD_WORDS);
             },
@@ -1790,6 +1800,12 @@ export function createRustRoot(given, module, createDevice, local){
                         wasm.release_context(state);
                     }
                     leave(holder);
+                    if (lists && !contexts.size)
+                    {
+                        figures(wasm);
+                        wasm.kept_close(lists);
+                        wasm.kept_share(lists = 0);
+                    }
                     resources.delete(context);
                     scratch && run.give(scratch);
                     run.give(marked.byteOffset);
@@ -2518,7 +2534,6 @@ export function createRustRoot(given, module, createDevice, local){
         Swap(context){
             context.swap();
             leaveStack();
-            given.keep?.frame();
             return true;
         },
         Present(){
@@ -2528,6 +2543,13 @@ export function createRustRoot(given, module, createDevice, local){
             return held ? held.then(swapped) : 1;
         },
         ForgetDrawable: forget,
+        /** How the lists named by a run's records came out. */
+        namedLists(){
+            [...contexts].at(-1)?.listed();
+            return { ...namedLists };
+        },
+        // The other side lacks one of the lists.
+        unkept(){ [...contexts].at(-1)?.doubt(); },
         diagnostics: report,
         close(){
             given.liveDump?.devices.delete(report);
@@ -2535,8 +2557,6 @@ export function createRustRoot(given, module, createDevice, local){
             {
                 context.destroy();
             }
-            while (spans.length > 0) release(spans[spans.length - 1]);
-            copies.close();
             for (const key of drawables.keys()) forget(key);
             leaveStack();
             for (const at of tables.values()) run.give(at);

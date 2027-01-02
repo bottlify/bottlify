@@ -63,6 +63,6 @@ export const roomOf = (room = { most: Infinity })=>{
  *     lists of indices in another way, so none is named to it by its address
  */
 export const modelRoot = (given, run = roomOf(), named = MODELS === 'both')=>createRustRoot({
-    ...given, run, keep: named || !given.keep ? given.keep
-        : Object.assign(given.keep.bind(null), given.keep, { stillAt: ()=>null }) },
+    ...given, run, lists: named || !given.lists ? given.lists
+        : { ...given.lists, wrote: undefined } },
 coreOf(), ()=>assert.fail('a model made a device'));

@@ -278,7 +278,10 @@ pub(super) unsafe fn lend_elements(s: &mut State, p: &[u32], mode: u32, width: u
         buffer::read_current(s, s[ELEMENT] as usize, p[3], bytes)
     };
     if list == 0 { return false; }
-    if here { emit(66, p.as_ptr(), bytes, list); }
+    if here {
+        kept_ranges::left(s, p, bytes, mode);
+        read_guest(s[FAR], p[3], bytes, list);
+    }
     let marker = match s[instances::RESTART] {
         0 => None,
         on if on & 2 != 0 => Some(u32::MAX >> (32 - 8 * width)),

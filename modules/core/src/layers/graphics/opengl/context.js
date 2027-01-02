@@ -91,6 +91,7 @@ import {
 } from './context-legacy.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { playMarked } from './commands.js';
+import { keptLooks } from './kept-ranges.js';
 
 /** The words of `GL_BOUND` by their places among them, the first at 0. */
 const BOUND = /** @type {typeof GL_BOUND} */ (Object.freeze(Object.fromEntries(
@@ -334,6 +335,7 @@ const EMPTY_BYTES = new Uint8Array(0);
  *           store (`processor-levels.js`), shared by the root's contexts; absent,
  *           nothing moves.
  * @property {typeof import('./mark-run.fixture.js').markRun} [markRun]  a test's (`commands`)
+ * @property {import('./kept-ranges.js').NamedDraws} [named]  draws counted by mark
  * @property {import('./kept-ranges.js').Keep} [keep]
  *           The client ranges the side that draws keeps by their range, where its
  *           twin elsewhere draws (`kept-ranges.js`).
@@ -878,8 +880,6 @@ export function createGlContext(options = {}){
     let passed = /** @type {Uint8Array | Uint8Array[] | null} */ (null);
     /** And how that run's lists of indices are looked at (`playRing`). */
     let keptSince = 0;
-    /** @type {any} */
-    let keptNamed = null;
     const boundWords = ()=>{
         const { matrices, side } = kernel;
         bound[BOUND.ACTIVE_UNIT] = side.activeUnit();
@@ -924,13 +924,13 @@ export function createGlContext(options = {}){
          * Which calls the next runs leave to the twin that draws: none here without one.
          *
          * @param {Uint8Array | Uint8Array[] | null} slots  by what a run writes into, if several
-         * @param {number} since @param {any} named  as `playRing` has them
+         * @param {number} since  as `playRing` has it
          */
-        leaves(slots, since, named){
+        leaves(slots, since){
             passed = drawsElsewhere ? slots : null;
             keptSince = since;
-            keptNamed = named;
         },
+        looks: keptLooks,
         /**
          * Takes over what the block says is bound and where the arrays are: a run was played
          * without those calls. Each object is there, its first bind having been played.
@@ -1105,7 +1105,8 @@ export function createGlContext(options = {}){
             // What only a test's context finds, for a run that leaves a bind to its twin only if it
             // writes into nothing of the kind.
             const writes = drawsElsewhere && marks && options.markRun
-                ? options.markRun(records, keptSince, kernel.keep, marks, keptNamed)
+                ? options.markRun(records, keptSince, kernel.keep, marks,
+                    /** @type {import('./kept-ranges.js').NamedDraws} */ (options.named))
                 : ALL_WRITTEN;
             return playMarked(context, records, marks, refusedRun,
                 Array.isArray(passed) ? passed[writes] : passed, from, to);

@@ -308,14 +308,13 @@ test('a ring run\'s marks are its own while it is played, a run inside it includ
         /** @param {Uint8Array} records @param {import('../internal/guest-span.js').RunMarks} marks */
         commands(records, marks){
             marks.take(Uint32Array.of(1, records[0], RING_HANDED));
-            inner-- > 0 && playRing(context, Uint8Array.of(records[0] + 1), 0,
-                { kept: 0, handed: 0, written: 0 });
+            inner-- > 0 && playRing(context, Uint8Array.of(records[0] + 1), 0);
             told.push(marks.words[marks.at]);
             return 1;
         },
     };
-    playRing(context, Uint8Array.of(7), 0, { kept: 0, handed: 0, written: 0 });
-    playRing(context, Uint8Array.of(20), 0, { kept: 0, handed: 0, written: 0 });
+    playRing(context, Uint8Array.of(7), 0);
+    playRing(context, Uint8Array.of(20), 0);
     assert.deepEqual(told, [9, 8, 7, 20]);
 });
 
@@ -818,7 +817,7 @@ test('a run with a long draw named by its address makes every call after it, how
                         return playMarked(context, run, marks, call=>void refused.push(call));
                     },
                 });
-                const made = playRing(context, records(), 0, { kept: 0, handed: 0, written: 0 });
+                const made = playRing(context, records(), 0);
                 const drawn = ['draw', GL.TRIANGLES, 600, GL.UNSIGNED_INT];
                 assert.deepEqual([made, refused, log], [5, [], [[GL.ARRAY_BUFFER, 3],
                     drawn, [GL.ARRAY_BUFFER, 4], drawn,

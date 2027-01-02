@@ -120,7 +120,7 @@ flowchart TB
   as it is, the call's record carrying its address, length and lend slot (the wire's `LENT`
   section), read by the worker in place for the call and then marked done. A draw's client
   indices and vertex ranges are kept by the renderer in buffers of its own, by their range
-  (`opengl/kept-ranges.js`): the recording lends one again only where the engine's write watch
+  (`kept_ranges.rs` of the core, `opengl/kept-ranges.js` in JavaScript): the recording lends one again only where the engine's write watch
   finds it written since its last lend, and the worker binds its copy otherwise; both sides keep
   the same ranges, walking one list in the order the draws read them, and let go of what no draw
   read for 60 frames at the same swap (`KEPT_FRAMES`), or past 32 MB. What the engine counts
@@ -533,7 +533,7 @@ flowchart TB
   nowhere and stands inside no routine, where one waits that met a page not there. A doubtful
   run is played whole, so an error, a new name and its object are found as they always were. A
   draw whose copied indices the engine's write watch finds unwritten since before the ring was
-  last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
+  last read names them by their address instead (`play_ring`, `kept_ranges.rs` `still`): the
   renderer keeps that range, so a graphics worker takes the copy once and is told the address after,
   until the program writes the indices again.
   A program parameter given the four words it holds makes no record: the routine keeps in the
