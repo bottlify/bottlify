@@ -366,6 +366,23 @@ O main(float4 p : POSITION, int4 which : BLENDINDICES)
     o.c += sum;
     return o;
 }`],
+    ['texture buffers: a register known, computed, of integers, beside a texture', 'vs_4_0', `
+Buffer<float4> before : register(t0);
+tbuffer Instances { float4x4 worlds[3]; row_major float3x4 rows[2]; int4 whole; bool on; }
+tbuffer Named : register(t4) { float2 pad; float2 tail; }
+cbuffer C { float4 tint; int base; }
+struct O { float4 pos : SV_Position; float4 c : COLOR0; nointerpolation int4 i : TEXCOORD0; };
+O main(float4 p : POSITION, int4 which : BLENDINDICES)
+{
+    O o;
+    o.pos = mul(p, worlds[which.x & 1]);
+    o.pos.xyz += mul(rows[1], p);
+    o.c = -abs(worlds[2][1]) * tint + before.Load(which.y & 7) + float4(tail, pad);
+    for (int i = 0; i < 3; i++)
+        o.c += worlds[i][i & 3].wzyx;
+    o.i = on ? whole : whole.yxwz + base;
+    return o;
+}`],
     ['texture methods', 'ps_4_1', `
 Texture2D t0; Texture2DArray t1 : register(t3); Texture3D t2; TextureCube t3;
 Texture2D<float> depth; Buffer<float4> buf;

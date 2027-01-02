@@ -28,6 +28,7 @@ import { writeContainer, writeResourceDefinitions, writeSignature } from './dxbc
 /** @typedef {import('./sm4-ir.js').Src} Src */
 /** @typedef {import('./sm4-ir.js').Dest} Dest */
 /** @typedef {import('./sm4-ir.js').VReg} VReg */
+/** @typedef {import('./sm4-ir.js').Resource} Resource */
 
 /** The opcodes of model 5 that this compiler writes, by the numbers that model gives them. */
 const OPCODE5 = Object.freeze({ F32TOF16: 130, F16TOF32: 131, COUNTBITS: 134, FIRSTBIT_HI: 135,
@@ -73,6 +74,9 @@ const DIMENSIONS = /** @type {Record<string, [number, number]>} */ ({
     buffer: [1, 1], '1d': [2, 2], '2d': [3, 4], '2dms': [4, 6], '3d': [5, 8], cube: [6, 9],
     '1darray': [7, 3], '2darray': [8, 5], '2dmsarray': [9, 7], cubearray: [10, 10],
 });
+
+/** D3D10_RESOURCE_RETURN_TYPE of what a resource's texel holds. @param {Resource} resource */
+const returnTypeOf = ({ kind, tbuffer })=>(tbuffer ? 6 : kind === 'f' ? 5 : kind === 'i' ? 3 : 4);
 
 /** D3D_NAME_PRIMITIVE_ID. */
 const PRIMITIVE_ID = 7;
@@ -220,6 +224,61 @@ function liveInstructions(instrs){
 }
 
 /**
+ * A tbuffer's registers are the elements of a buffer bound as a texture, so each read of one
+ * becomes an `ld` into a register of its own before the instruction that reads it.
+ *
+ * @param {Instr[]} instrs
+ * @param {number} vregs   The virtual registers taken so far.
+ * @returns {{ instrs: Instr[], resources: Resource[] }}  the tbuffers read, as resources
+ */
+function loadTextureBuffers(instrs, vregs){
+    /** @type {Map<import('./sm4-ir.js').ConstantBuffer, Resource>} */
+    const resources = new Map();
+    /** @type {Instr[]} */
+    const out = [];
+    /** @param {string} op @param {number} width @param {Src[]} srcs @returns {VReg} */
+    const made = (op, width, srcs)=>{
+        const reg = { id: vregs++, width };
+        out.push({ op, dests: [{ kind: 'reg', reg, mask: (1 << width) - 1 }], srcs });
+        return reg;
+    };
+    /** @param {Src} src @returns {Src} */
+    const loaded = src=>{
+        if (src.kind !== 'cb' || src.buffer.kind !== 1)
+        {
+            return src;
+        }
+        const { buffer, variable, row, rel } = src;
+        buffer.used = true;
+        if (variable)
+        {
+            variable.used = true;
+        }
+        let resource = resources.get(buffer);
+        if (!resource)
+        {
+            resource = { name: buffer.name, slot: -1, explicit: buffer.explicit, count: 1,
+                dim: 'buffer', kind: 'f', tbuffer: true, components: 4, samples: 0, used: true,
+                order: buffer.order };
+            resources.set(buffer, resource);
+        }
+        /** @type {Src} */
+        const known = { kind: 'imm', values: [row], t: 'i' };
+        /** @type {Src} */
+        const at = !rel ? known : row === 0 ? rel
+            : { kind: 'reg', reg: made('iadd', 1, [rel, known]), swz: [0] };
+        return { kind: 'reg', reg: made('ld', 4, [at, { kind: 'resource', resource, element: 0 }]),
+            swz: src.swz, neg: src.neg, abs: src.abs };
+    };
+    for (const instr of instrs)
+    {
+        const srcs = instr.srcs.map(loaded);
+        out.push({ ...instr, srcs });
+    }
+    return { instrs: out, resources: [...resources.values()] };
+}
+
+/**
  * Gives every virtual register a temporary.
  *
  * @param {Instr[]} instrs
@@ -268,7 +327,8 @@ function swizzleField(swz){
  */
 export function writeProgram(program, options){
     const { profile } = program;
-    const instrs = liveInstructions(program.instrs);
+    const { instrs, resources: textureBuffers } = loadTextureBuffers(
+        liveInstructions(program.instrs), program.vregCount);
     const model5 = profile.major >= 5;
     const { home, count: temps } = allocate(instrs);
     if (temps > 4096)
@@ -328,8 +388,9 @@ export function writeProgram(program, options){
     }
     // A cbuffer is bound when anything in it is read; a variable read through a relative
     // index of its array counts as used, as a whole.
-    const buffers = program.buffers.filter(b=>b.used).sort((a, b)=>a.order - b.order);
-    const resources = program.resources.filter(r=>r.used);
+    const declared = program.buffers.filter(b=>b.used).sort((a, b)=>a.order - b.order);
+    const buffers = declared.filter(b=>b.kind === 0);
+    const resources = [...program.resources.filter(r=>r.used), ...textureBuffers];
     const samplers = program.samplers.filter(s=>s.used);
     /**
      * Slots: those named first, then the lowest free in declaration order.
@@ -583,7 +644,7 @@ export function writeProgram(program, options){
     for (const resource of resources)
     {
         const [dimension] = DIMENSIONS[resource.dim] ?? [3, 4];
-        const returnType = resource.kind === 'f' ? 5 : resource.kind === 'i' ? 3 : 4;
+        const returnType = returnTypeOf(resource);
         for (let i = 0; i < resource.count; i++)
         {
             put(OPCODE.DCL_RESOURCE, [operand(OPERAND.RESOURCE, [resource.slot + i],
@@ -807,17 +868,17 @@ export function writeProgram(program, options){
         ...samplers.map(s=>({ name: s.name, type: 3, returnType: 0, dimension: 0, samples: 0,
             bindPoint: s.slot, bindCount: s.count, flags: (s.explicit !== null ? 1 : 0)
                 | (s.comparison ? 2 : 0) })),
-        ...resources.map(r=>({ name: r.name, type: 2,
-            returnType: r.kind === 'f' ? 5 : r.kind === 'i' ? 3 : 4,
+        ...resources.map(r=>({ name: r.name, type: r.tbuffer ? 1 : 2,
+            returnType: returnTypeOf(r),
             dimension: (DIMENSIONS[r.dim] ?? [3, 4])[1],
             samples: r.dim === '2dms' || r.dim === '2dmsarray' ? r.samples : 0xffffffff,
             bindPoint: r.slot, bindCount: r.count,
             flags: (r.explicit !== null ? 1 : 0) | ((r.components - 1) << 2) })),
-        ...buffers.map(b=>({ name: b.name, type: b.kind, returnType: 0, dimension: 0, samples: 0,
+        ...buffers.map(b=>({ name: b.name, type: 0, returnType: 0, dimension: 0, samples: 0,
             bindPoint: b.slot, bindCount: 1, flags: b.explicit !== null ? 1 : 0 })),
     ];
     const rdef = writeResourceDefinitions({
-        buffers: buffers.map(b=>({ name: b.name, size: b.size, flags: 0, type: b.kind,
+        buffers: declared.map(b=>({ name: b.name, size: b.size, flags: 0, type: b.kind,
             variables: b.variables.map(v=>({ name: v.name, offset: v.offset, size: v.size,
                 flags: v.used ? 2 : 0, type: v.type, defaults: v.defaults })) })),
         bindings,

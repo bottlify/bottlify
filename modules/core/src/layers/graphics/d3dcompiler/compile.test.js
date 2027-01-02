@@ -66,6 +66,29 @@ test('the program fxc wrote for the same source, token for token', async()=>{
     assert.deepEqual(ours.inputs, theirs.inputs);
 });
 
+test('a tbuffer is a buffer bound as a texture, and its registers are loaded', async()=>{
+    // D3D_SIT_TBUFFER and D3D_CT_TBUFFER are both 1. It takes a t# beside the textures, and no b#.
+    const bytes = await compiled(`Buffer<float4> first : register(t0);
+tbuffer instances { float4x4 worlds[8]; }
+tbuffer named : register(t5) { float4 shift; }
+cbuffer view { float4x4 project; }
+float4 main(float4 p : POSITION, uint id : SV_InstanceID) : SV_Position
+{
+    return mul(mul(p, worlds[id]), project) + shift + first.Load(0);
+}`, 'vs_4_0');
+    const reflection = /** @type {any} */ (reflectShader(bytes));
+    assert.deepEqual(reflection.bindings.map((/** @type {any} */ b)=>[b.name, b.type,
+        b.bindPoint, b.flags & 1]), [['first', 2, 0, 1], ['instances', 1, 1, 0],
+        ['named', 1, 5, 1], ['view', 0, 0, 0]]);
+    assert.deepEqual(reflection.constantBuffers.map((/** @type {any} */ b)=>[b.name, b.type,
+        b.size]), [['instances', 1, 512], ['named', 1, 16], ['view', 0, 64]]);
+    const { tokens } = /** @type {any} */ (parseDxbc(bytes)).shader;
+    const count = (/** @type {number} */ opcode)=>decodeSm4(tokens)
+        .filter(one=>one.opcode === opcode).length;
+    assert.deepEqual([count(OPCODE.DCL_CONSTANT_BUFFER), count(OPCODE.DCL_RESOURCE),
+        count(OPCODE.LD)], [1, 3, 6]);
+});
+
 test('constant buffers are laid out as fxc lays them out', async()=>{
     // Wine's reflection test: c1's variables at 0, 16, 36 and 48, 64 bytes in all.
     const bytes = await compiled(`cbuffer c1

@@ -36,7 +36,9 @@
 
 import { putBytes } from '../internal/guest-span.js';
 import { attachCom } from './com.js';
-import { D3D10_BIND, D3D10_USAGE, E_FAIL, E_INVALIDARG, IID, S_OK } from './constants.js';
+import {
+    D3D10_BIND, D3D10_SRV_DIMENSION, D3D10_USAGE, DXGI_FORMAT, E_FAIL, E_INVALIDARG, IID, S_OK,
+} from './constants.js';
 import { ASSIGNMENT, CONSTANT_TYPE, D3D10_SVC, D3D10_SVT } from './effect.js';
 import { NotAnExpression, parseExpression, runExpression } from './effect-expression.js';
 import { SAMPLER_TEXTURE, sameDesc, stateDesc } from './effect-states.js';
@@ -86,12 +88,15 @@ const MASK_OF_STATE = Object.freeze({
 const MASK_OF_BINDING = Object.freeze({
     VS: { [SHADER_INPUT.CBUFFER]: D3D10_DST.VS_CONSTANT_BUFFERS,
         [SHADER_INPUT.TEXTURE]: D3D10_DST.VS_SHADER_RESOURCES,
+        [SHADER_INPUT.TBUFFER]: D3D10_DST.VS_SHADER_RESOURCES,
         [SHADER_INPUT.SAMPLER]: D3D10_DST.VS_SAMPLERS },
     GS: { [SHADER_INPUT.CBUFFER]: D3D10_DST.GS_CONSTANT_BUFFERS,
         [SHADER_INPUT.TEXTURE]: D3D10_DST.GS_SHADER_RESOURCES,
+        [SHADER_INPUT.TBUFFER]: D3D10_DST.GS_SHADER_RESOURCES,
         [SHADER_INPUT.SAMPLER]: D3D10_DST.GS_SAMPLERS },
     PS: { [SHADER_INPUT.CBUFFER]: D3D10_DST.PS_CONSTANT_BUFFERS,
         [SHADER_INPUT.TEXTURE]: D3D10_DST.PS_SHADER_RESOURCES,
+        [SHADER_INPUT.TBUFFER]: D3D10_DST.PS_SHADER_RESOURCES,
         [SHADER_INPUT.SAMPLER]: D3D10_DST.PS_SAMPLERS },
 });
 
@@ -1021,12 +1026,29 @@ export function createEffect(data, services){
         const out = {};
         const hr = device.CreateBuffer({
             ByteWidth: buffer.bytes.length, Usage: D3D10_USAGE.DEFAULT,
-            BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0,
+            BindFlags: buffer.fx.textureBuffer ? D3D10_BIND.SHADER_RESOURCE
+                : D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0,
         }, null, out);
         buffer.gpu = hr === S_OK ? out.resource : null;
         if (buffer.gpu)
         {
             owned.push(buffer.gpu);
+        }
+        /** What a shader reads a texture buffer through: a register an element. */
+        buffer.view = null;
+        if (buffer.gpu && buffer.fx.textureBuffer)
+        {
+            /** @type {{ view?: any }} */
+            const viewOut = {};
+            device.CreateShaderResourceView(buffer.gpu, {
+                Format: DXGI_FORMAT.R32G32B32A32_FLOAT,
+                ViewDimension: D3D10_SRV_DIMENSION.BUFFER, ElementOffset: 0,
+                ElementWidth: buffer.bytes.length / 16 }, viewOut);
+            buffer.view = viewOut.view ?? null;
+            if (buffer.view)
+            {
+                owned.push(buffer.view);
+            }
         }
         buffer.dirty = true;
         // What a shader that reads it is bound to, uploaded first if it
@@ -1702,12 +1724,16 @@ export function createEffect(data, services){
             };
             for (const binding of bindingsOf(shader))
             {
-                if (binding.type === SHADER_INPUT.CBUFFER)
+                if (binding.type === SHADER_INPUT.CBUFFER || binding.type === SHADER_INPUT.TBUFFER)
                 {
                     const buffer = [...buffers, ...sharedBuffers]
                         .find(entry=>entry.shape.memberName === binding.name);
                     const bound = buffer?.uploaded?.();
-                    if (bound)
+                    if (bound && binding.type === SHADER_INPUT.TBUFFER)
+                    {
+                        device[`${stage}SetShaderResources`](binding.bindPoint, [buffer.view]);
+                    }
+                    else if (bound)
                     {
                         device[`${stage}SetConstantBuffers`](binding.bindPoint, [bound]);
                     }
@@ -1736,10 +1762,6 @@ export function createEffect(data, services){
                 {
                     device[`${stage}SetSamplers`](binding.bindPoint,
                         Array.from({ length: count }, (_, index)=>slots[index]?.made ?? null));
-                }
-                else if (binding.type === SHADER_INPUT.TBUFFER)
-                {
-                    report('a texture buffer an effect\'s shader reads is not bound');
                 }
             }
         };
