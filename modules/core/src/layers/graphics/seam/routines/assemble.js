@@ -12,7 +12,9 @@
  */
 
 import { D3DERR_INVALIDCALL } from '../../d3d8/constants.js';
-import { COMMAND, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, SHADOW, TEXTURE } from '../block.js';
+import {
+    COMMAND, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW, TEXTURE,
+} from '../block.js';
 import { relaid } from './volatile.js';
 import { assemble, imm32 } from '../../../../system/x86.js';
 
@@ -402,34 +404,56 @@ export const countLeft = (base, word)=>[0xf0, 0xff, 0x80 | base, ...imm32(word)]
 let heldSites = 0;
 
 /**
- * Takes the device's lock (`SHADOW.HELD`) with the device's block in `base`
- * (a ModR/M register number), or leaves for `busy` -- the host -- when it is
- * held: by the host, or a routine on another executor, counted (`LEFT_HELD`).
- *
- *     mov eax, HELD_GUEST
- *     xchg [base+HELD], eax
- *     test eax, eax
- *     jz got
- *     lock inc dword [base+LEFT_HELD]
- *     jmp busy
- *   got:
+ * Takes the device's lock (`SHADOW.HELD`), the device's block in `base` (a ModR/M register number),
+ * EAX its own and EDI kept as it was, or leaves for `busy`, the host: at once where the host holds
+ * it, and after `HELD_TRIES` looks where a routine on another executor does. Read before it is
+ * exchanged, so that who waits does not write over whose it is.
  *
  * @param {number} base @param {string} busy
- * @returns {(number[] | { jcc: number, to: string, near?: boolean } | { label: string })[]}
+ * @returns {Part[]}
  */
 export const takeHeld = (base, busy)=>{
-    const got = `held${heldSites++}`;
-    return [
+    const site = heldSites++;
+    const [got, held, look, again, host, out] = ['got', 'held', 'look', 'again', 'host', 'out']
+        .map(name=>`${name} ${site}`);
+    const exchange = [
         [0xb8, ...imm32(HELD_GUEST)],                        // mov eax, HELD_GUEST
         [0x87, 0x80 | base, ...imm32(SHADOW.HELD)],          // xchg [base+HELD], eax
         [0x85, 0xc0],                                        // test eax, eax
+    ];
+    return [
+        [0x83, 0xb8 | base, ...imm32(SHADOW.HELD), 0x00],    // cmp dword [base+HELD], 0
+        { jcc: 0x75, to: held },                             // jne held
+        ...exchange,
         { jcc: 0x74, to: got },                              // jz got
+        { label: held },
+        saveOf([EDI]),                                       // push edi
+        [0xbf, ...imm32(HELD_TRIES)],                        // mov edi, HELD_TRIES
+        { label: look },
+        [0x8b, 0x80 | base, ...imm32(SHADOW.HELD)],          // mov eax, [base+HELD]
+        [0x83, 0xf8, HELD_HOST],                             // cmp eax, HELD_HOST
+        { jcc: 0x74, to: host },                             // je host
+        [0x85, 0xc0],                                        // test eax, eax
+        { jcc: 0x75, to: again },                            // jnz again
+        ...exchange,
+        { jcc: 0x75, to: again },                            // jnz again
+        countLeft(base, SHADOW.HELD_WAITED),                 // lock inc dword [base+WAITED]
+        restoreOf([EDI]),                                    // pop edi
+        { jcc: 0xeb, to: got },                              // jmp got
+        { label: again },
+        [0xf3, 0x90],                                        // pause
+        [0x83, 0xef, 0x01],                                  // sub edi, 1
+        { jcc: 0x75, to: look },                             // jnz look
         countLeft(base, SHADOW.LEFT_HELD),                   // lock inc dword [base+LEFT_HELD]
+        { jcc: 0xeb, to: out },                              // jmp out
+        { label: host },
+        countLeft(base, SHADOW.LEFT_HOST),                   // lock inc dword [base+LEFT_HOST]
+        { label: out },
+        restoreOf([EDI]),                                    // pop edi
         { jcc: 0xeb, to: busy, near: true },                 // jmp busy
         { label: got },
     ];
 };
-
 
 /**
  * Lets the device's lock go, the device's block in `base`, with a locked
