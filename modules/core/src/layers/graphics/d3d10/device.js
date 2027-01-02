@@ -873,7 +873,8 @@ function createDevice(options = {}){
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
         answered: options.side === 'played',
-        map: (resource, subresource)=>renderer.map(resource, subresource),
+        map: (resource, subresource, mapType)=>/** @type {any} */ (renderer).map(
+            resource, subresource, mapType),
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
         pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
@@ -881,6 +882,7 @@ function createDevice(options = {}){
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),
         letGo: (resource, holder)=>renderer.letGo(resource, holder),
+        storageUnread: (resource, base)=>renderer.storageUnread(resource, base),
         addStorages: (resource, count, stride)=>renderer.addStorages(resource, count, stride),
         unmapStorage: (resource, base, discard, noOverwrite)=>
             renderer.unmapStorage(resource, base, discard, noOverwrite),

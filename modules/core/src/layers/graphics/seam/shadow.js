@@ -498,6 +498,8 @@ export function createCommandReader(deps){
     const goOn = of=>{
         const next = hand === null ? of.done(tail) : of.turn(tail);
         full = (next & 1) !== 0;
+        // Asked that every call come to the host: none finds room.
+        bufferRules.on && hand !== null && guest.set32(block + SHADOW.COMMAND_BYTES, 0);
         ringReads.full += next & 1;
         tail = next & ~1;
     };
@@ -970,7 +972,8 @@ export function createDeviceRings(ringAt){
  * @param {ShadowDeps} deps
  */
 export function createShadow(deps){
-    const ringBytes = deps.ringBytes ?? DEVICE_RING_BYTES;
+    // Twice as long where the worker plays it in place, which is some frames behind.
+    const ringBytes = deps.ringBytes ?? DEVICE_RING_BYTES * (ringReads.place ? 2 : 1);
     const { device } = deps;
     // Nothing timed in a production bundle, and no phase looked for.
     const phases = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? deps.phases ?? null : null;
@@ -1814,7 +1817,7 @@ export function createShadow(deps){
             }
             guest.fill(block + BUFFER.FROM, 0, 12);
             settled.sent++;
-            ringReads.compare && ringReads.locked(entry.buffer, to - from);
+            ringReads.on && ringReads.locked(entry.buffer, to - from);
         }
         if (entry.hostLocked && !locked)
         {
@@ -2114,8 +2117,9 @@ export function createShadow(deps){
     const slowBuffers = ()=>{
         const { on } = bufferRules;
         // The ring full, which a routine on another thread looks at as it takes its place there.
-        // One the worker reads too has its limit moved by it.
-        ringReads.compare || guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
+        // One the worker reads too has its limit moved by it, from the next take on.
+        (on || !ringReads.on)
+            && guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
         let left = false;
         // cold: as a debugging switch is turned.
         for (const block of blocks.keys())
@@ -2220,7 +2224,7 @@ export function createShadow(deps){
                         plays: SHADOW.PLAYS,
                         guest, shared: deps.shared, placedRun: deps.placedRun,
                         unpinRun: deps.unpinRun, ringMemory: deps.ringMemory,
-                        marks: SHADOW.READER, farRead: ringReads.compare,
+                        marks: SHADOW.READER, farRead: ringReads.on,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });

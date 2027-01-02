@@ -370,10 +370,12 @@ export function createModules(state){
                 }
             }
             rt.madeLog?.died(record, 'moved');
+            const bytes = held === undefined ? instanceBytes.get(instance) ?? 0 : 0;
+            // Both are there, and the old one may go with this region.
+            heldMost = Math.max(heldMost, heldBytes + bytes);
             leaveHeld(record);
             if (held === undefined)
             {
-                const bytes = instanceBytes.get(instance) ?? 0;
                 makeRoom(bytes);
                 const source = sources?.get(instance);
                 const key = source && instanceKeys.get(instance);
@@ -397,7 +399,6 @@ export function createModules(state){
                 heldModules.set(instance, held);
                 flow.made(bytes, functions);
                 heldBytes += bytes;
-                heldMost = Math.max(heldMost, heldBytes);
                 takenBytes += held.taken ? bytes : 0;
                 setElsewhere(held, whole === 'paid');
             }

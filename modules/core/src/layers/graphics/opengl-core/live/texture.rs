@@ -496,6 +496,7 @@ pub unsafe extern "C" fn reserve_textures(s: &mut State, count: i32, out: *mut u
         return 0;
     }
     if count as usize > MAX - (word(s, COUNT) + word(s, RETAINED)) as usize {
+        glsl::refuse("textures past 8191 at once");
         fail(s, 0x505);
         return 0;
     }
@@ -681,6 +682,7 @@ pub fn bind(s: &mut State, target_id: u32, n: u32) -> bool {
         return true;
     }
     let Some(i) = find(s, n) else {
+        if s[CORE] == 0 { glsl::refuse("textures past 8191 at once"); }
         return fail(s, if s[CORE] != 0 { 0x502 } else { 0x505 });
     };
     let old = word(s, SAMPLERS + i);

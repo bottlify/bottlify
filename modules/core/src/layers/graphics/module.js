@@ -692,8 +692,9 @@ export function createGraphicsModule(){
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                        memory.holdPages(address, length, reader, anyway) ?? null,
+                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                        /** @type {boolean | undefined} */ short)=>
+                        memory.holdPages(address, length, reader, anyway, short) ?? null,
                     touches: config?.givenLocks === false ? undefined
                         : { followed: what=>(kernel.onSliceHere(bridge.callerThread())
                             ? memory.followed(what) : null),
@@ -764,8 +765,9 @@ export function createGraphicsModule(){
                     base: memory.ramStart(), entryBytes: config?.run.entryBytes },
                 pointerSize: /** @type {4 | 8} */ (config?.pointerSize === 8 ? 8 : 4),
                 holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                    memory.holdPages(address, length, reader, anyway) ?? null });
+                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                    /** @type {boolean | undefined} */ short)=>
+                    memory.holdPages(address, length, reader, anyway, short) ?? null });
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
                 const { openglHere } = apiCode.get('openglHere');
                 state.glHere = openglHere(answering(factory), rootServices, processHere());

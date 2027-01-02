@@ -43,7 +43,7 @@ const WANTED_MOST = 240;
  * @param {boolean} [warm]  a start loses its place to none (`warmCode`); else each has the one
  *     place of the first 4,096, and one that takes another's sends it back to the first time
  */
-export function createHotStarts(counts, threshold, warm = false){
+export function createHotStarts(counts, threshold, warm = true){
     const mask = counts.length - 1;
     /** By place, the start that waits, the slice it became hot in, and how often it was hot there:
      * 0 where none waits. */

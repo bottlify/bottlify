@@ -122,9 +122,9 @@ default is the product's.
 | `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |
 | `sharedWholeBytes` | 10 MiB | The largest stored module taken whole for a few of its regions because another executor of the process runs it so: the code is then one for both, where regions cut out of it are a copy. Its bytes are walked again on the thread that takes it, some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all. |
 | `sharedModulePart` | 3 | An executor running a stored module whole that another pays for is charged this part of it (a third): its instance and the records of its regions. |
-| `manyRead` | `false` | The interpreter keeps the last 262,144 instructions it read, 15 MB an executor, where it keeps 16,384 and is lent room for 65,536 as the bottle has some. |
-| `warmCode` | `false` | The hot counts are halved by what is interpreted, 2^26 of it unless `hotDecay` says, and by 64 times as many retired: code a program comes to a few times a frame is translated, for the memory it takes. Without it by what is retired. |
-| `hotDecay` | 2^27 | Instructions a host retires, or with `warmCode` interprets, between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
+| `warmCode` | `true` | The hot counts are halved by what is interpreted, 2^26 of it unless `hotDecay` says, and by 64 times as many retired: code a program comes to a few times a frame is translated, for the memory it takes. Without it by what is retired. |
+| `warmWhile` | 0 | With `warmCode`: of so many instructions retired one is to be read again, its record pushed out of what the interpreter keeps, or the counts are halved as without it (0: none has to). |
+| `hotDecay` | 2^26 | Instructions a host interprets, or without `warmCode` retires, between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
 | `missThreshold` | 256 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
 | `batchRegions` | 32 | Regions per wasm module. |

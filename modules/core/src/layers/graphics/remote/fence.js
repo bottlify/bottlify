@@ -11,19 +11,20 @@ import { NumberList } from '../internal/number-list.js';
  * A guest write anywhere on a held page asks the lender to stash pending
  * reads and wait for active ones. The page reopens after its last reader.
  * If a store can skip the page check, as on some stacks, the lender stashes
- * the range immediately; a short range the program writes again soon after each
- * lend it stashes too, which spares the write its fault.
+ * the range immediately; so it does a range no longer than `SHORT` where the played side reads
+ * nothing beside what it is lent (`alone`), and one the program writes again soon after each
+ * lend, which spares the write its fault.
  */
 
 /**
  * @typedef {Object} PageHold
  * @property {(address: number, length: number,
- *     reader: import('./lending.js').PageReader, anyway?: boolean) => { lend: number,
- *     untested?: boolean, rewritten?: boolean } | null} hold
+ *     reader: import('./lending.js').PageReader, anyway?: boolean, short?: boolean) =>
+ *     { lend: number, untested?: boolean, rewritten?: boolean } | null} hold
  *     Hold all the aligned pages for the reader. Assign the lend to the returned
  *     handle. An untested store path returns `untested`, an unavailable page
- *     returns null, and a range written again soon returns `rewritten` unless it
- *     is to be held `anyway`. None of these holds any pages.
+ *     returns null, and a range written again soon, or `short`, returns `rewritten`
+ *     unless it is to be held `anyway`. None of these holds any pages.
  */
 
 /**
@@ -34,11 +35,20 @@ const COPIED_MOST = 1 << 20;
 const PAST_COPIED = 'pages not held, past 1 MiB';
 
 /**
+ * A range copied as it is lent, whatever its pages: less than holding them costs, before the fault
+ * of a store beside it on the page, some 75 us. Lent and read, with no store: 1 KB 425 ns to 755,
+ * 16 KB 491 to 757; level between 24 and 48 KB in warm memory (node 24), so not past this.
+ */
+export const SHORT = 16384;
+
+/**
  * The lending side.
  *
  * @param {Object} options
  * @param {import('./lending.js').Lender} options.lender
  * @param {PageHold} options.pages
+ * @param {boolean} [options.alone]  the played side reads the bytes it is lent and none beside
+ *     them: one that reads its pages again whole has the bytes beside from the hold alone
  * @returns {Locker}
  *
  * @typedef {Object} Locker
@@ -52,7 +62,7 @@ const PAST_COPIED = 'pages not held, past 1 MiB';
  *     is fenced for
  * @property {() => string} why  why the last piece missing was, in a report's words
  */
-export function createLocker({ lender, pages }){
+export function createLocker({ lender, pages, alone = false }){
     /** The runs of the range `lendWhole` lends, kept from call to call. */
     const runs = new NumberList();
     let why = '';
@@ -66,7 +76,8 @@ export function createLocker({ lender, pages }){
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
-        let hold = pages.hold(first, end - first, lender.reader);
+        const short = alone && length <= SHORT;
+        let hold = pages.hold(first, end - first, lender.reader, false, short);
         if (hold?.rewritten)
         {
             const slot = lender.lend(address, length, kind, ahead, true);
@@ -75,7 +86,7 @@ export function createLocker({ lender, pages }){
                 return slot;
             }
             // No room for its copy now: held, as any other.
-            hold = pages.hold(first, end - first, lender.reader, true);
+            hold = pages.hold(first, end - first, lender.reader, true, short);
         }
         if (hold === null && !copied)
         {

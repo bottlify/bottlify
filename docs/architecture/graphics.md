@@ -135,7 +135,10 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. So is a range the
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range of 16 KB or less (`SHORT`, `fence.js`),
+  which costs less to copy than to hold, held only where the stash has no room - of OpenGL's and
+  Direct3D 10 and 11's, whose played sides read nothing beside what they are lent; Direct3D 7 to 9's
+  reads a page written again whole. So is a longer one the
   program wrote while a lend of it was still to be read (`raced`), for some 640 KB of its copies
   (`rewritten`), about what such a store's fault costs; it is then held again, and copied for
   twice as long if raced for at once. A store that finds the read ended is no race, and mostly
@@ -451,7 +454,13 @@ flowchart TB
   the viewports, scissors and targets, the four draws and the two clears go into the device's
   ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
   `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
-  address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
+  address, and an unmap reads the pages written since (`d3d10/kept.js`, `GuestStorage`). What was
+  written under WRITE_DISCARD or WRITE_NO_OVERWRITE is lent to the graphics worker with no page
+  held and no copy made (`remote/promised.js`): a DISCARD is given no storage of the buffer before
+  the worker has read what was left there, and where none is left and no more may be had it waits
+  for one. A program that writes under NO_OVERWRITE over what is not read yet has the draw take
+  the new bytes, as a real driver's does; with the draw check on (`checkDraws`) that is found and
+  said, and such a buffer is lent held from then on.
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
   program may map, for another from the first call that writes or reads them. A texture or buffer the

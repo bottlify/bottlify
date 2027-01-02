@@ -46,7 +46,7 @@ import { createCodeReckoning } from './code-reckoning.js';
 import { createCompiledBytes } from './compiled-bytes.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
 import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
-import { captureBlockContext, readBlockContext, restoreBlockContext } from './context.js';
+import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createLentRoom, lentRoomBytes } from './lent-room.js';
@@ -705,6 +705,20 @@ export async function loadHostEngine(config, interpreter = null){
     }
 }
 
+/** Whether a module's function takes addresses of 64 bits. @param {(from: any, to: any) => void} change */
+const isWide = change=>{
+    try
+    {
+        // Neither side: nothing changes.
+        change(0, 0);
+        return false;
+    }
+    catch (e){
+        void e;
+        return true;
+    }
+};
+
 /**
  * Builds the cork host over a memory of its own.
  *
@@ -852,10 +866,7 @@ export function createCorkHost(config){
         ? Tables.BLOCK_PROFILE_SIZE : 0;
     const wasmWanted = typeof engine.createWasmInterpreter === 'function'
         && corkConfig?.wasmInterpreter !== false;
-    /** Room for the most instructions read, its own from the start. */
-    const manyRead = wasmWanted && corkConfig?.manyRead === true;
-    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0)
-        + (manyRead ? engine.MOST_RECORDS_BYTES : 0);
+    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0);
     // A space whose code block lies past 4 GiB: the block below it, where the libraries that could
     // be moved, the heap and a JIT's pages lie, is translated by a runtime of its own
     // (`twoBlockRuntime`), its tables past everything of the first's on each executor.
@@ -1487,7 +1498,7 @@ export function createCorkHost(config){
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
     /** Room for more of the instructions its interpreter read, while the run has it. */
-    const lentRecords = mapped && wasmWanted && !manyRead ? createLentRoom({ index: executor,
+    const lentRecords = mapped && wasmWanted ? createLentRoom({ index: executor,
         words: new Int32Array(reaching(memory, keptAt + keptBytes),
             keptAt + keptBytes - lentRoomBytes(executors), executors),
         pages: /** @type {import('./lent-room.js').HomePages} */ (spacePages),
@@ -3253,7 +3264,7 @@ export function createCorkHost(config){
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
-            warmCode: corkConfig?.warmCode === true, manyRead,
+            warmCode: corkConfig?.warmCode !== false,
             atomic: corkConfig?.atomic === true,
             bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             // Made below: the machine's clock is theirs too.
@@ -4121,7 +4132,7 @@ export function createCorkHost(config){
     const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
     const HOT_MASK = hotCounts.length - 1;
     const hotStarts = wasmTier?.hotStarts ?? createHotStarts(hotCounts, hotThreshold,
-        corkConfig?.warmCode === true);
+        corkConfig?.warmCode !== false);
     /** A start is to be translated: the runtime is told. @param {number} address
      * @param {number} count */
     const noteHotStart = (address, count)=>{
@@ -4136,7 +4147,7 @@ export function createCorkHost(config){
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
-    const warmCode = corkConfig?.warmCode === true;
+    const warmCode = corkConfig?.warmCode !== false;
     const hotDecay = corkConfig?.hotDecay ?? (warmCode ? 2 ** 26 : 2 ** 27);
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
         hotCounts.length >>> 2);
@@ -4157,14 +4168,22 @@ export function createCorkHost(config){
         ranSince = ranSince + ran | 0;
     };
     let readAgainThen = 0;
-    /**
-     * Of so many instructions retired, more than one in `READ_AGAIN` read again: what it interprets
-     * is longer than what it keeps, and room for more is asked. @param {number} retired
-     */
-    const keepMoreRead = retired=>{
+    /** How many instructions were read again since it was last asked. */
+    const readAgainSince = ()=>{
         const count = wasmTier?.readAgain() ?? 0;
-        const many = (count - readAgainThen >>> 0) * READ_AGAIN > retired;
+        const since = count - readAgainThen >>> 0;
         readAgainThen = count;
+        return since;
+    };
+    /** `warmWhile`: of so many instructions retired one is to be read again; 0: none has to. */
+    const warmWhile = corkConfig?.warmWhile ?? 0;
+    /**
+     * Of so many instructions retired, more than one in `READ_AGAIN` read anew: what it interprets
+     * is longer than what it keeps, and room for more is asked.
+     * @param {number} readAnew @param {number} retired
+     */
+    const keepMoreRead = (readAnew, retired)=>{
+        const many = readAnew * READ_AGAIN > retired;
         // In the outermost slice no run of the interpreter is under way.
         const at = many && depth === 0 && lentRecords !== null ? lentRecords.take() : 0;
         at !== 0 && at !== recordsAt && wasmTier?.useRecords(recordsAt = at);
@@ -4174,11 +4193,15 @@ export function createCorkHost(config){
     const decayHot = ()=>{
         if (ranSince >= readLooked)
         {
-            keepMoreRead(ranSince);
+            const readAnew = readAgainSince();
+            keepMoreRead(readAnew, ranSince);
+            // What it keeps read it runs for a fifth of what it costs to read anew: not worth the
+            // memory of its code.
+            const kept = warmCode && warmWhile > 0 && readAnew * warmWhile < ranSince;
             ranSince = 0;
             // What is interpreted grows less as code is translated, and the counts with it ever
             // older: code of every tenth frame would be had for the memory of every frame's.
-            if (++looksSince >= LOOKS_HALVE && hotSince < hotDecay)
+            if ((++looksSince >= LOOKS_HALVE || kept) && hotSince < hotDecay)
             {
                 hotSince = hotDecay;
             }
@@ -7972,18 +7995,50 @@ export function createCorkHost(config){
         }
         counter.moved();
     };
+    /** The module's own change of threads (`run_slice.rs`), once it is there, and how it takes an
+     * address; null before, and where the registers lie in no memory of the machine's.
+     * @type {((from: number, to: number) => void) | null} */
+    let changesThreads = null;
+    const threadChanger = ()=>{
+        if (changesThreads === null && roundsReady())
+        {
+            const { switch_to: change } = /** @type {any} */ (wasmTier?.module() ?? {});
+            changesThreads = change === undefined ? null
+                // cold: once a processor.
+                : isWide(change) ? (from, to)=>change(BigInt(from), BigInt(to)) : change;
+        }
+        return changesThreads;
+    };
+    /** Whether a saved block lies where the module finds it: asked once of each.
+     * @param {any} context */
+    const isInMachine = context=>context.near ??= liesIn(context.block, host.block());
     // The record a region left is folded into the flags word first, the same
     // state said whole: a saved context's word is what GetThreadContext answers
     // and what a context set back puts in place, and the record would be dropped
     // there - a .NET collector restores the context it read once it is done.
     host.captureContext = (/** @type {any} */ into)=>{
-        eflagsWord();
-        return captureBlockContext(host, into);
+        const change = into === undefined || !isInMachine(into) ? null : threadChanger();
+        if (change === null)
+        {
+            eflagsWord();
+            return captureBlockContext(host, into);
+        }
+        // What the flags word owes is settled there.
+        change(into.block.byteOffset, 0);
+        into.inHlt = host.haltedFlag();
+        return into;
     };
-    /** A context that `switch_to` wrote, its fields read of its block again. @param {any} context */
-    host.contextRead = context=>readBlockContext(context);
     host.restoreContext = (/** @type {any} */ context)=>{
-        restoreBlockContext(host, context);
+        const change = isInMachine(context) ? threadChanger() : null;
+        if (change === null)
+        {
+            restoreBlockContext(host, context);
+        }
+        else
+        {
+            change(0, context.block.byteOffset);
+            host.setHaltedFlag(context.inHlt);
+        }
         ask(Hosts.START, false);
     };
     if (trace)
