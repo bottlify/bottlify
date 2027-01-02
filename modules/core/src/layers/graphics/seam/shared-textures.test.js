@@ -31,7 +31,8 @@ function machine(){
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {string[]} */
     const said = [];
-    const here = machineHere({ gpu, divergence: (api, detail)=>void said.push(`${api}: ${detail}`) });
+    const here = machineHere({ gpu,
+        divergence: (api, detail)=>void said.push(`${api}: ${detail}`) });
     /** @type {any} */
     const made = { wantDevice: true, wantContext: true };
     assert.equal(here.createDirect3D10({ backend, createSampler: ()=>({}) })
