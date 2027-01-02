@@ -1135,16 +1135,31 @@ test('a texture\'s levels lie one after another, a cube\'s faces each from a 16-
     }
 });
 
-test('a packed video surface needs the driver in system memory too, and a compressed one in'
+test('a format no device has needs the driver in system memory too, and a compressed one in'
     + ' video memory locks whole blocks (test_surface_blocks)', ()=>{
     const device = createDevice();
     /** @type {{ surface?: any, texture?: any }} */
     const out = {};
-    assert.equal(device.CreateOffscreenPlainSurface(8, 8, D3DFMT.YUY2, D3DPOOL.SYSTEMMEM, out),
-        D3DERR_INVALIDCALL);
-    assert.equal(device.CreateOffscreenPlainSurface(8, 8, D3DFMT.YUY2, D3DPOOL.SCRATCH, out),
-        D3D_OK);
-    out.surface.release();
+    for (const [format, pitch] of [[D3DFMT.YUY2, 16], [D3DFMT.R8G8B8, 24], [D3DFMT.A8B8G8R8, 32],
+        [D3DFMT.P8, 8], [D3DFMT.R3G3B2, 8], [D3DFMT.Q16W16V16U16, 64], [D3DFMT.R8G8_B8G8, 16]])
+    {
+        for (const pool of [D3DPOOL.DEFAULT, D3DPOOL.SYSTEMMEM])
+        {
+            assert.equal(device.CreateOffscreenPlainSurface(8, 8, format, pool, out),
+                D3DERR_INVALIDCALL, `format ${format}, pool ${pool}`);
+            assert.equal(device.CreateTexture(8, 8, 1, 0, format, pool, out), D3DERR_INVALIDCALL);
+        }
+        assert.equal(device.CreateOffscreenPlainSurface(8, 8, format, D3DPOOL.SCRATCH, out),
+            D3D_OK, `format ${format}`);
+        /** @type {{ Pitch?: number }} */
+        const locked = {};
+        assert.equal(out.surface.LockRect(locked, null, 0), D3D_OK);
+        assert.equal(locked.Pitch, pitch);
+        out.surface.UnlockRect();
+        out.surface.release();
+        assert.equal(device.CreateTexture(8, 8, 1, 0, format, D3DPOOL.SCRATCH, out), D3D_OK);
+        out.texture.release();
+    }
     for (const [pool, usage, answer] of [[D3DPOOL.DEFAULT, D3DUSAGE.DYNAMIC, D3DERR_INVALIDCALL],
         [D3DPOOL.MANAGED, 0, D3D_OK], [D3DPOOL.SYSTEMMEM, 0, D3D_OK]])
     {

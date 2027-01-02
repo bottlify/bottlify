@@ -78,7 +78,8 @@ export function readImage(bytes, target, ddsSize){
         try
         {
             const { width, height, format, bgra } = readPng(bytes, target);
-            return { fileFormat: IFF.PNG, width, height, format, mipLevels: 1,
+            return { fileFormat: IFF.PNG, width, height,
+                format: format === FMT.R8G8B8 ? FMT.X8R8G8B8 : format, mipLevels: 1,
                 levels: [{ width, height, format: FMT.A8R8G8B8, data: bgra }] };
         }
         catch (e){
@@ -90,7 +91,7 @@ export function readImage(bytes, target, ddsSize){
         }
     }
     // TGA has no signature; its header is the test.
-    return readTga(bytes, target);
+    return readTga(bytes, target, ddsSize !== undefined);
 }
 
 /**
@@ -98,8 +99,8 @@ export function readImage(bytes, target, ddsSize){
  * components made colour the way the JFIF and Adobe conventions say: three
  * are YCbCr unless an Adobe marker says they were not transformed, four are
  * Adobe's inverted CMYK, or YCCK when its transform flag is 2. The format
- * D3DXIMAGE_INFO names is what Windows' imaging component decodes into: L8
- * for grey, R8G8B8 for the rest.
+ * D3DXIMAGE_INFO names is L8 for grey and X8R8G8B8 for the rest, as Windows'
+ * D3DX answers.
  *
  * @param {Uint8Array} bytes @param {PixelTarget} [target]
  * @returns {Image}
@@ -167,9 +168,13 @@ export function readJpeg(bytes, target){
         bgra[i * 4 + 2] = r;
         bgra[i * 4 + 3] = 255;
     }
-    return { fileFormat: IFF.JPG, width, height, format: n === 1 ? FMT.L8 : FMT.R8G8B8,
+    return { fileFormat: IFF.JPG, width, height, format: n === 1 ? FMT.L8 : FMT.X8R8G8B8,
         mipLevels: 1, levels: [{ width, height, format: FMT.A8R8G8B8, data: bgra }] };
 }
+
+/** What a true-colour TGA's texels are, by their bits. */
+const TGA_FORMATS = new Map([[15, FMT.X1R5G5B5], [16, FMT.A1R5G5B5], [24, FMT.R8G8B8],
+    [32, FMT.A8R8G8B8]]);
 
 /** @param {Uint8Array} bytes */
 const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -434,14 +439,46 @@ export function readDds(view, available, bytes, work){
         levels: faces[0], ...(cube ? { faces } : {}) };
 }
 
-/** @param {Uint8Array} bytes @param {PixelTarget} [target] @returns {Image} */
-function readTga(bytes, target){
+/**
+ * Where each texel of a TGA's pixels begins in the file, in the file's order: one after
+ * another, or unpacked from run-length packets, none of which crosses the end of a row. A
+ * file that ends before its last texel is refused, as D3DX refuses it.
+ *
+ * @param {Uint8Array} bytes @param {number} at @param {{ width: number, height: number,
+ *     size: number, packed: boolean }} layout
+ * @param {(index: number, at: number) => void} put
+ */
+function tgaTexels(bytes, at, { width, height, size, packed }, put){
+    const count = width * height;
+    for (let i = 0; i < count;)
+    {
+        const head = packed ? bytes[at++] : count - 1;
+        const length = packed ? (head & 0x7f) + 1 : count;
+        const repeated = packed && (head & 0x80) !== 0;
+        const end = at + (repeated ? size : length * size);
+        if (!(end <= bytes.length) || (packed && i % width + length > width))
+        {
+            throw new ImageError('a TGA file cut short, or with a packet longer than its row');
+        }
+        for (let k = 0; k < length; k++, i++)
+        {
+            put(i, repeated ? at : at + k * size);
+        }
+        at = end;
+    }
+}
+
+/**
+ * @param {Uint8Array} bytes @param {PixelTarget} [target]
+ * @param {boolean} [described]  Only what the header says is asked: its pixels are not read.
+ * @returns {Image}
+ */
+function readTga(bytes, target, described = false){
     if (bytes.length < 18)
     {
         throw new ImageError('not an image file D3DX reads');
     }
     const view = viewOf(bytes);
-    const idLength = bytes[0];
     const mapType = bytes[1];
     const type = bytes[2];
     const mapFirst = view.getUint16(3, true);
@@ -454,93 +491,65 @@ function readTga(bytes, target){
     const base = type & ~8;
     if (![1, 2, 3].includes(base) || mapType > 1 || width === 0 || height === 0
         || (base === 1 && (mapType !== 1 || depth !== 8))
-        || (base === 2 && ![15, 16, 24, 32].includes(depth))
+        || (base === 2 && !TGA_FORMATS.has(depth))
         || (base === 3 && depth !== 8))
     {
         throw new ImageError('not an image file D3DX reads');
     }
-    let at = 18 + idLength;
+    const format = base === 3 ? FMT.L8 : base === 1 ? FMT.P8
+        : /** @type {number} */ (TGA_FORMATS.get(depth));
+    const image = { fileFormat: IFF.TGA, width, height, format, mipLevels: 1,
+        /** @type {Level[]} */ levels: [] };
+    if (described)
+    {
+        return image;
+    }
+    const mapAt = 18 + bytes[0];
     const mapEntry = Math.ceil(mapBits / 8);
-    const map = bytes.subarray(at, at + mapLength * mapEntry);
-    at += mapType ? mapLength * mapEntry : 0;
-    const texelSize = Math.ceil(depth / 8);
-    const count = width * height;
-    const rle = (type & 8) !== 0;
-    if (!rle && at + count * texelSize > bytes.length)
-    {
-        throw new ImageError('a TGA file cut short');
-    }
-    const bgra = new PixelPlane(target).input(count * 4);
-    if (target && rle)
-    {
-        bgra.fill(0);
-    }
-    const topDown = (descriptor & 0x20) !== 0;
-    const rightToLeft = (descriptor & 0x10) !== 0;
+    const map = bytes.subarray(mapAt, mapAt + mapLength * mapEntry);
+    const bgra = new PixelPlane(target).input(width * height * 4);
     const bits = base === 1 ? mapBits : depth;
-    let left = rle ? 0 : count;
-    let repeat = false;
-    for (let i = 0; i < count; i++)
-    {
-        // Decode raw and repeated packets directly into their output positions.
-        // Missing bytes of a short RLE packet used to be zero in the raw image.
-        if (left === 0)
+    /** A colour into the picture. @param {Uint8Array} from @param {number} at @param {number} to */
+    const colour = (from, at, to)=>{
+        if (bits <= 16)
         {
-            const packet = bytes[at++] ?? 0;
-            left = (packet & 0x7f) + 1;
-            repeat = (packet & 0x80) !== 0;
-        }
-        let source = bytes;
-        let pos = at;
-        if (--left === 0 || !repeat)
-        {
-            at += texelSize;
-        }
-        const fx = i % width;
-        const fy = Math.floor(i / width);
-        const x = rightToLeft ? width - 1 - fx : fx;
-        const y = topDown ? fy : height - 1 - fy;
-        const to = (y * width + x) * 4;
-        if (base === 3)
-        {
-            bgra[to] = bgra[to + 1] = bgra[to + 2] = bytes[pos];
-            bgra[to + 3] = 255;
-            continue;
-        }
-        if (base === 1)
-        {
-            const index = (bytes[pos] ?? 0) - mapFirst;
-            source = map;
-            pos = index * mapEntry;
-            if (index < 0 || (mapEntry < 3 && bits !== 15 && bits !== 16))
-            {
-                // Preserve the bounds of unusual palette entries.
-                source = map.subarray(pos, pos + mapEntry);
-                pos = 0;
-            }
-        }
-        if (bits === 15 || bits === 16)
-        {
-            const value = source[pos] | source[pos + 1] << 8;
+            const value = from[at] | from[at + 1] << 8;
             bgra[to] = Math.round((value & 31) * 255 / 31);
             bgra[to + 1] = Math.round((value >> 5 & 31) * 255 / 31);
             bgra[to + 2] = Math.round((value >> 10 & 31) * 255 / 31);
-            bgra[to + 3] = bits === 16 && !(value & 0x8000) && (descriptor & 15) ? 0 : 255;
+            bgra[to + 3] = bits === 16 && !(value & 0x8000) ? 0 : 255;
+            return;
         }
-        else
+        bgra[to] = from[at];
+        bgra[to + 1] = from[at + 1];
+        bgra[to + 2] = from[at + 2];
+        bgra[to + 3] = bits === 32 ? from[at + 3] : 255;
+    };
+    const layout = { width, height, size: Math.ceil(depth / 8), packed: (type & 8) !== 0 };
+    tgaTexels(bytes, mapAt + (mapType ? mapLength * mapEntry : 0), layout, (i, at)=>{
+        const fx = i % width;
+        const fy = Math.floor(i / width);
+        const x = (descriptor & 0x10) !== 0 ? width - 1 - fx : fx;
+        const y = (descriptor & 0x20) !== 0 ? fy : height - 1 - fy;
+        const to = (y * width + x) * 4;
+        if (base === 3)
         {
-            bgra[to] = source[pos];
-            bgra[to + 1] = source[pos + 1];
-            bgra[to + 2] = source[pos + 2];
-            bgra[to + 3] = bits === 32 ? source[pos + 3] : 255;
+            bgra.fill(bytes[at], to, to + 3);
+            bgra[to + 3] = 255;
+            return;
         }
-    }
-    const alpha = (descriptor & 15) > 0;
-    const format = base === 3 ? FMT.L8 : base === 1 ? FMT.P8
-        : depth === 32 ? (alpha ? FMT.A8R8G8B8 : FMT.X8R8G8B8)
-            : depth === 24 ? FMT.R8G8B8 : alpha && depth === 16 ? FMT.A1R5G5B5 : FMT.X1R5G5B5;
-    return { fileFormat: IFF.TGA, width, height, format, mipLevels: 1,
-        levels: [{ width, height, format: FMT.A8R8G8B8, data: bgra }] };
+        // An index past either end of the map is no colour: zero.
+        const entry = base === 1 ? (bytes[at] - mapFirst) * mapEntry : at;
+        const from = base === 1 ? map : bytes;
+        if (entry < 0 || entry + mapEntry > from.length)
+        {
+            bgra.fill(0, to, to + 4);
+            return;
+        }
+        colour(from, entry, to);
+    });
+    image.levels = [{ width, height, format: FMT.A8R8G8B8, data: bgra }];
+    return image;
 }
 
 /**
@@ -741,9 +750,14 @@ export function readBmp(bytes, target, dib = false){
             + `compression ${declaredCompression})`);
     }
     const plane = new PixelPlane(target);
-    const { width, height, bits, masks, palette, rowBytes, pixels } = bitmapPixels(bytes, {
+    const { width, height, bits, masks, palette, rowBytes, pixels, end } = bitmapPixels(bytes, {
         dib, allocate: (length, w, h)=>plane.input(length, w * h * 4),
     });
+    if (!dib && end > bytes.length)
+    {
+        // D3DX wants the last row's padding too.
+        throw new ImageError('a bitmap cut short of its last row');
+    }
     /** @param {number} value @param {number} mask */
     const channel = (value, mask)=>{
         if (mask === 0)
