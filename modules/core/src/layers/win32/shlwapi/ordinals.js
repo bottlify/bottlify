@@ -17,7 +17,6 @@
 
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
-import { dwordBytes } from './text.js';
 import { asCaller } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { DISPPARAMS, VARIANT } from '../common/variant.js';
@@ -25,6 +24,7 @@ import { utf16z } from '../common/utf16.js';
 import { variadic } from '../msvcrt/cdecl.js';
 import { slotWordsOf } from '../msvcrt/format.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * Each is [ordinal, name]: the number a program imports the function by.
@@ -132,7 +132,8 @@ const DWORD_VARIANTS = new Set([0, 1, 2, 3, 4, 10, 11, 16, 17, 18, 19, 22, 23]);
 const PACK_MOST = 16;
 
 /** FDSA_info: the items in it, the array, its room, the growth step, an item's size, flags. */
-const FDSA = Object.freeze({ count: 0, mem: 4, room: 8, inc: 12, size: 13, flags: 14 });
+const FDSA_INFO = struct([['count', 'u32'], ['mem', 'ptr'], ['room', 'u32'], ['inc', 'u8'],
+    ['size', 'u8'], ['flags', 'u8']]);
 /** FDSA_info.flags: the array is one shlwapi allocated, not the caller's. */
 const FDSA_FLAG_OWN = 0x1;
 
@@ -210,6 +211,7 @@ const ACCEPT_LANGUAGE_KEY = 'Software\\Microsoft\\Internet Explorer\\Internation
  */
 export function createOrdinalFunctions(host){
     const { guest } = host;
+    const FDSA = FDSA_INFO.at(guest.pointerSize);
     /**
      * Another library's function, called with the arguments a program would
      * pass; what it answers, which an asynchronous one answers later.
@@ -307,7 +309,7 @@ export function createOrdinalFunctions(host){
     const fdsa = info=>{
         const at = wholeAddress(info);
         return {
-            count: guest.u32(at + FDSA.count), mem: guest.u32(at + FDSA.mem),
+            count: guest.u32(at + FDSA.count), mem: guest.ptr(at + FDSA.mem),
             room: guest.u32(at + FDSA.room), inc: guest.u8(at + FDSA.inc),
             size: guest.u8(at + FDSA.size), flags: guest.u8(at + FDSA.flags),
         };
@@ -993,12 +995,12 @@ export function createOrdinalFunctions(host){
                 {
                     return 0;
                 }
-                const bytes = new Uint8Array(16);
-                bytes.set(dwordBytes(mem), FDSA.mem);
-                bytes.set(dwordBytes(blocks), FDSA.room);
-                bytes[FDSA.inc] = (inc & 0xff) || 1;
-                bytes[FDSA.size] = size & 0xff;
-                guest.setBytes(info, bytes.subarray(0, 15));
+                guest.set32(info + FDSA.count, 0);
+                guest.setPtr(info + FDSA.mem, wholeAddress(mem));
+                guest.set32(info + FDSA.room, blocks);
+                guest.set8(info + FDSA.inc, (inc & 0xff) || 1);
+                guest.set8(info + FDSA.size, size & 0xff);
+                guest.set8(info + FDSA.flags, 0);
                 return 1;
             },
         },
@@ -1038,9 +1040,8 @@ export function createOrdinalFunctions(host){
                 if (state.count >= state.room)
                 {
                     const room = state.room + state.inc;
-                    const grown = (await kernel32(as, 'LocalAlloc',
-                        [LMEM_ZEROINIT, room * state.size]))
-                        >>> 0;
+                    const grown = wholeAddress(await kernel32(as, 'LocalAlloc',
+                        [LMEM_ZEROINIT, room * state.size]));
                     if (!grown)
                     {
                         return -1;
@@ -1051,7 +1052,7 @@ export function createOrdinalFunctions(host){
                         await kernel32(as, 'LocalFree', [mem]);
                     }
                     mem = grown;
-                    guest.set32(info + FDSA.mem, mem);
+                    guest.setPtr(info + FDSA.mem, mem);
                     guest.set32(info + FDSA.room, room);
                     guest.set8(info + FDSA.flags, state.flags | FDSA_FLAG_OWN);
                 }

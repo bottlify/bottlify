@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testAtWidths } from '../common/guest.fixture.js';
 import { shlwapiMachine } from './memory.fixture.js';
 import { SHLWAPI_ORDINALS } from './forwards.js';
 import { SHLWAPI_NAMED_ORDINALS } from './ordinals.js';
@@ -120,8 +121,10 @@ test('SHSearchMapInt answers the value beside the first key that matches', ()=>{
     assert.equal(call([packed, packedValues, 3, 99]), 101, 'searched forward');
 });
 
-test('an FDSA grows into a block of its own, and Destroy says so', async()=>{
-    // Wine's test_fdsa.
+testAtWidths('an FDSA grows into a block of its own, and Destroy says so', async pointerSize=>{
+    // Wine's test_fdsa. FDSA_info: a count, a pointer, then the room and three bytes.
+    const MEM = pointerSize;
+    const ROOM = 2 * pointerSize;
     /** @type {number[]} */
     const freed = [];
     let heap = 0x60000;
@@ -135,14 +138,17 @@ test('an FDSA grows into a block of its own, and Destroy says so', async()=>{
             freed.push(at);
             return 0;
         },
-    } });
+    } }, pointerSize);
     const info = m.put('', false, 32);
+    m.memory.fill(0xcc, info, info + 32);
     const mem = m.put('', false, 64);
     const { FDSA_Initialize: init, FDSA_InsertItem: insert, FDSA_DeleteItem: remove,
         FDSA_Destroy: destroy } = m.fns;
     assert.equal(init.handler([10, 2, info, mem, 4]), 1);
-    assert.deepEqual([m.dwordAt(info), m.dwordAt(info + 4), m.dwordAt(info + 8)], [0, mem, 4]);
-    assert.deepEqual(Array.from(m.memory.subarray(info + 12, info + 15)), [2, 10, 0]);
+    assert.deepEqual([m.dwordAt(info), m.base.guest.ptr(info + MEM), m.dwordAt(info + ROOM)],
+        [0, mem, 4]);
+    assert.deepEqual(Array.from(m.memory.subarray(info + ROOM + 4, info + ROOM + 7)), [2, 10, 0]);
+    assert.equal(m.dwordAt(info + ROOM + 8), 0xcccccccc, 'nothing past it');
     for (const [where, text, at] of /** @type {[number, string, number][]} */ ([
         [1234, '1234567890', 0], [1234, 'abcdefghij', 1], [1, 'klmnopqrst', 1],
         [0, 'uvwxyzABCD', 0],
@@ -150,12 +156,12 @@ test('an FDSA grows into a block of its own, and Destroy says so', async()=>{
     {
         assert.equal(await insert.handler([info, where, m.put(text)]), at, text);
     }
-    assert.equal(m.dwordAt(info + 4), mem, 'still the caller\'s block while it fits');
+    assert.equal(m.base.guest.ptr(info + MEM), mem, 'still the caller\'s block while it fits');
     assert.equal(await insert.handler([info, 0, m.put('EFGHIJKLMN')]), 0);
-    const grown = m.dwordAt(info + 4);
+    const grown = m.base.guest.ptr(info + MEM);
     assert.notEqual(grown, mem);
-    assert.equal(m.dwordAt(info + 8), 6);
-    assert.equal(m.memory[info + 14], 1, 'flagged as shlwapi\'s own');
+    assert.equal(m.dwordAt(info + ROOM), 6);
+    assert.equal(m.memory[info + ROOM + 6], 1, 'flagged as shlwapi\'s own');
     assert.equal(m.read(grown).slice(0, 50), 'EFGHIJKLMNuvwxyzABCD1234567890klmnopqrstabcdefghij');
     assert.equal(remove.handler([info, 2]), 1);
     assert.equal(m.read(grown).slice(0, 40), 'EFGHIJKLMNuvwxyzABCDklmnopqrstabcdefghij');
@@ -164,7 +170,7 @@ test('an FDSA grows into a block of its own, and Destroy says so', async()=>{
     assert.equal(await destroy.handler([info]), 0, 'FALSE: it freed its own block');
     assert.deepEqual(freed, [grown]);
     assert.equal(init.handler([10, 0, info, mem, 4]), 1);
-    assert.equal(m.memory[info + 12], 1, 'a step of 0 is 1');
+    assert.equal(m.memory[info + ROOM + 4], 1, 'a step of 0 is 1');
     assert.equal(await destroy.handler([info]), 1);
 });
 
