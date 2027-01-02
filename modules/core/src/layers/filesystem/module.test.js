@@ -715,6 +715,21 @@ test('what changed after a generation is named, and what a quiet apply put in is
         await filesystemModule.dispose();
     });
 
+test('a file written and then numbered in one turn is announced as written', async()=>{
+    const fs = await volume();
+    /** @type {any[]} */
+    const heard = [];
+    fs.onChanged((/** @type {any[]} */ changes)=>heard.push(...changes));
+    const handle = fs.open('C:\\slot.dat', { write: true,
+        disposition: fs.Disposition.CREATE_NEW });
+    fs.write(handle, bytes('slot'));
+    fs.close(handle);
+    fs.fileId('C:\\slot.dat');
+    await Promise.resolve();
+    assert.deepEqual(heard, [{ path: 'C:\\slot.dat', kind: 'written' }]);
+    await filesystemModule.dispose();
+});
+
 /** Two processes on one run's volume, each with its own instance of the layer. */
 async function twoProcesses(){
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),

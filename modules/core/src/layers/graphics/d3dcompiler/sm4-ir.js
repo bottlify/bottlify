@@ -66,6 +66,7 @@
  * @property {number} count         Elements of an array of textures, 1 for one.
  * @property {string} dim           The checker's dimension ('2d', '2darray', 'buffer', ...).
  * @property {'f' | 'i' | 'u'} kind   What a texel's components are.
+ * @property {boolean} [tbuffer]    A tbuffer, whose components are of any kind.
  * @property {number} components    1 to 4.
  * @property {number} samples       Of a multisampled texture; 0 for any other.
  * @property {boolean} used

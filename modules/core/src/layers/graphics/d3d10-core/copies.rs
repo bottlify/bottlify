@@ -292,6 +292,14 @@ impl Device {
 
     /// A part of a subresource into another, in its turn among the draws.
     pub fn copy(&mut self, from: (u32, u32, Option<[u32; 6]>), to: (u32, u32, [u32; 3])) {
+        if let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object)
+        {
+            // What a depth of sixteen bits is copied into is read as R16_UNORM, as the depth is.
+            if source.kept.format == Format::Depth16 && image.asked == 53 && !image.kept.depth() {
+                self.seen_as(to.0, 56);
+            }
+        }
         let (source, image) = match (&self.objects[from.0 as usize].object,
             &self.objects[to.0 as usize].object)
         {
@@ -352,12 +360,37 @@ impl Device {
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
+        let (from_number, to_number) = (from.0, to.0);
+        if kept.depth() && !image.kept.depth() && !image.carried() {
+            // Kept as wider floats, it is given the depth as one.
+            let level = |part: &Part, format, aspect| Level { level: part.level,
+                layer: part.corner[2], format, aspect };
+            let from = (source, level(&copied.from, kept.format, Aspect::Depth));
+            let to = (image, level(&copied.to, image.kept.format, Aspect::All));
+            self.blits.draw_apart(Way::Copy, from, to, &mut self.resolved,
+                (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+            self.touch(from_number);
+            self.touch(to_number);
+            return;
+        }
         if kept.made != image.kept.made {
             lacks(&format!("a copy between textures whose texels are kept in other ways: from {} to \
                 {}; {} to {}", source.shape, image.shape, source.sides(), image.sides()));
             return;
         }
-        if copied.alike {
+        if kept.depth() != image.kept.depth() {
+            let tools = (&mut self.blits, &mut self.pipelines, &mut self.groups, &mut self.frame);
+            if kept.depth() {
+                let (words, room, row) = self.depths.read(source, &copied.from, true, tools,
+                    &mut self.said);
+                let rows = Rows { offset: 0, bytes: row, rows: height };
+                self.frame.write_image(words, &rows, &place, size);
+                self.frame.rest(words, room);
+            } else {
+                self.depths.copy((source, &source_place), (image, &copied.to), tools,
+                    &mut self.said);
+            }
+        } else if copied.alike {
             self.frame.copy_image(&source_place, &place, size);
         } else {
             self.frame.copy_bytes(&source_place, &place,
@@ -507,9 +540,10 @@ impl Device {
             return;
         };
         let format = image.kept.format;
-        if !textures::filtered(format) || image.samples > 1 {
-            self.said.diverge(&format!("GenerateMips on a {} texture is not generated: only \
-                eight-bit four-channel formats are filtered", Format::NAMES[format as usize]));
+        let filtered = textures::filtered(format);
+        if textures::whole(format) || image.kept.depth() || (image.volume && !filtered) {
+            self.said.lose(&format!("GenerateMips on a {} texture{} makes none",
+                Format::NAMES[format as usize], if image.volume { " of a volume" } else { "" }));
             return;
         }
         if !image.drawn {
@@ -523,7 +557,8 @@ impl Device {
         self.reach(view.from, &Range { levels: (top + 1, levels - 1), ..view.of }, true, true);
         let Object::Image(image) = &self.objects[view.from as usize].object else { return };
         self.frame.settle(image.serial, &mut self.said);
-        let way = if image.volume { Way::MipOfVolume } else { Way::Mip };
+        let way = if image.volume { Way::MipOfVolume } else if filtered { Way::Mip }
+            else { Way::MipOfTexels };
         for layer in first..first + count {
             for level in top + 1..top + levels {
                 self.blits.draw(way, (image, Level { level: level - 1, layer, format,
@@ -539,7 +574,9 @@ impl Device {
         let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
             &self.objects[to.0 as usize].object) else { return };
         let format = textures::seen(source, format, &self.can).0;
-        if format == Format::None || textures::whole(format) || !image.drawn {
+        if format == Format::None || textures::whole(format)
+            || !textures::drawn_into(image.kept.format, &self.can)
+        {
             self.said.lose(&format!("a resolve as {} is not made", Format::NAMES[format as usize]));
             return;
         }
@@ -550,9 +587,10 @@ impl Device {
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
-        self.blits.draw(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
+        self.blits.draw_apart(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
             format, aspect: Aspect::All }), (image, Level { level, layer, format,
-            aspect: Aspect::All }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+            aspect: Aspect::All }), &mut self.resolved,
+            (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
         self.touch(from.0);
         self.touch(to.0);
     }
@@ -607,9 +645,8 @@ impl Device {
         }
         let Part { level, corner: [x, y, z], size } = *from.1;
         if image.kept.depth() {
-            let (words, room) = self.depths.read(image, from.1, (&mut self.blits,
+            let (words, room, pitch) = self.depths.read(image, from.1, false, (&mut self.blits,
                 &mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
-            let pitch = image.rows(level).0;
             let bytes = (pitch * size[1]).next_multiple_of(4);
             let buffer = self.landing(to.0, to.1, bytes, From::Bytes { skip: 0, pitch, made });
             self.frame.copy_part((words, 0), (buffer, 0), bytes);

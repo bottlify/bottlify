@@ -122,6 +122,7 @@ requests! {
         reply.attributes(&linked.attributes);
         reply.words(&linked.targets);
         reply.strings(&linked.unsupported);
+        reply.strings(&linked.unwritten);
     }
 
     /// Everything of a draw's pipeline but its modules made and its layout.

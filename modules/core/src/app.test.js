@@ -505,6 +505,27 @@ function manifestProgram(manifest, major, minor){
     return bytes;
 }
 
+// Before the one below: the decoder asks its host once whether it takes shared memory.
+test('a manifest in shared memory is read where a decoder takes plain bytes alone', async t=>{
+    // A child's image is in shared memory. A browser's TextDecoder refuses it; Node's does not.
+    const native = TextDecoder.prototype.decode;
+    t.mock.method(TextDecoder.prototype, 'decode',
+        /** @this {TextDecoder} @param {any} [input] @param {TextDecodeOptions} [options] */
+        function(input, options){
+            if ((input?.buffer ?? input) instanceof SharedArrayBuffer)
+            {
+                throw new TypeError('The provided ArrayBufferView value must not be shared.');
+            }
+            return native.call(this, input, options);
+        });
+    const id = '8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a';
+    const text = `<assembly><supportedOS Id="{${id}}"/></assembly>`;
+    const image = manifestProgram(new TextEncoder().encode(text), 6, 0);
+    const shared = new Uint8Array(new SharedArrayBuffer(image.length));
+    shared.set(image);
+    assert.deepEqual(compatibilityOf(shared).supportedOS, [id]);
+});
+
 test('a program says what Windows it knows through its manifest and its PE header', ()=>{
     // Windows 10 answers a program's version calls from these two
     // (versions.js's reportedVersion), so they are read from the program's
@@ -516,6 +537,10 @@ test('a program says what Windows it knows through its manifest and its PE heade
         + '</application></compatibility></assembly>';
     const image = manifestProgram(new TextEncoder().encode(text), 6, 0);
     assert.deepEqual(compatibilityOf(fileBytes(image)), compatibilityOf(image));
+    // As a program a program starts is read: where it lies in the run's memory.
+    const lying = new Uint8Array(new SharedArrayBuffer(image.length));
+    lying.set(image);
+    assert.deepEqual(compatibilityOf(lying), compatibilityOf(image));
     assert.deepEqual(compatibilityOf(image),
         { supportedOS: [WINDOWS_7, WINDOWS_10], imageVersion: { major: 6, minor: 0 } });
 

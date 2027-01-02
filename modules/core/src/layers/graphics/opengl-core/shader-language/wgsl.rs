@@ -173,6 +173,8 @@ pub(super) struct Writer<'a> {
     plan: Plan,
     pub uniforms: Vec<(Rc<str>, String)>,
     pub temps: u32,
+    /// The element of an array of blocks that a variable index stands for now (`from_block`).
+    pub(super) picked: Option<u32>,
     functions: Vec<(Rc<str>, String)>,
     pub used: Used,
     /// The storage blocks an atomic function changes a member of, and such shared variables.
@@ -380,6 +382,7 @@ pub fn write(program: &Program, stage: Stage, options: &Options) -> Written<Stag
         plan: Plan::default(),
         uniforms: Vec::new(),
         temps: 0,
+        picked: None,
         functions: Vec::new(),
         used: Used::default(),
         atomic_blocks: Vec::new(),
@@ -925,6 +928,12 @@ pub fn passed(program: &Program, flat: bool, two_side: bool) -> Vec<Passed> {
     if let Some(fragment) = fragment {
         passed_to(program, last, fragment, [flat, two_side], &mut all);
     }
+    if last.stage == Stage::TessEvaluation && fragment.is_some_and(|one| one.uses("gl_PrimitiveID")) {
+        // The patch's (`evaluation_run`).
+        let from = "i32(tePatch % max(1u, teParams[0].y))".into();
+        let to = "fgl_PrimitiveID".into();
+        all.push(Passed { ty: "i32".into(), from, to, interpolate: "@interpolate(flat) " });
+    }
     if last.stage == Stage::Geometry {
         let p = prefix(last.stage);
         let number = fragment.is_some_and(|one| one.uses("gl_PrimitiveID"));
@@ -984,6 +993,16 @@ fn passed_to(
             };
             let to = format!("fgl_TexCoord[{k}]");
             all.push(Passed { ty: "vec4f".into(), from, to, interpolate: "" });
+        }
+    }
+    for name in ["gl_ClipDistance", "gl_CullDistance"] {
+        let sized = |stage: &LinkedStage| match stage.builtin(name).map(|one| &one.ty) {
+            Some(Type::Array(made)) if stage.uses(name) => made.1,
+            _ => 0,
+        };
+        for k in 0..sized(last).min(sized(fragment)) {
+            let (from, to) = (format!("{p}{name}[{k}]"), format!("f{name}[{k}]"));
+            all.push(Passed { ty: "f32".into(), from, to, interpolate: "" });
         }
     }
     if fragment.uses("gl_FogFragCoord") {
