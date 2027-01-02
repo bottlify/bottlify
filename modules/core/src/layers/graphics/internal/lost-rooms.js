@@ -6,9 +6,10 @@
 
 /**
  * Calls lost where a device plays what another recorded: the run's cache had no room for what one
- * needed, or the device failed in it. The program has gone on by then, so nobody can be refused: the
- * one call, or the one record of a ring's run, is not made, those after it are, and the player tells
- * it once as a loss. A device that draws on the program's own thread is refused, or fails, as before.
+ * needed, or the device failed in it. The program has gone on by then, so nobody can be refused:
+ * the one call, or the one record of a ring's run, is not made, those after it are, and the player
+ * tells it once as a loss. A device that draws on the program's own thread is refused, or fails,
+ * as before.
  */
 
 import { roomDenied } from '../../../system/byte-range.js';
@@ -23,8 +24,8 @@ export const playedCall = ()=>{
     LOST.playing++;
 };
 
-/** What is no one call's: the two sides number objects apart from here on, and every call after it
- * would be made on another's. */
+/** What is no one call's: the two sides number objects apart from here on, and every call after
+ * it would be made on another's. */
 export class Astray extends Error {}
 
 /**

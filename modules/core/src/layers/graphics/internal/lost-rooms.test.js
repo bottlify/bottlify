@@ -59,15 +59,15 @@ test('one the device failed in is lost alone too, and told with where it failed'
     assert.equal(made.length, 4);
 });
 
-test('a failure ends the run where nobody plays what was recorded, or no call after it is to be trusted',
-    ()=>{
-        for (const error of [noRoom, ()=>new TypeError('ours')])
-        {
-            assert.throws(()=>runCommands(device(['SetIndices'], error).target, RECORDS, OBJECTS,
-                never), { name: error().name });
-        }
-        playedCall();
-        assert.throws(()=>runCommands(device(['SetIndices'], ()=>new Astray('apart')).target,
-            RECORDS, OBJECTS, never), Astray);
-        assert.equal(lostCalls(), null);
-    });
+test('a failure ends the run where nobody plays what was recorded, or none after it is to be'
+    + ' trusted', ()=>{
+    for (const error of [noRoom, ()=>new TypeError('ours')])
+    {
+        assert.throws(()=>runCommands(device(['SetIndices'], error).target, RECORDS, OBJECTS,
+            never), { name: error().name });
+    }
+    playedCall();
+    assert.throws(()=>runCommands(device(['SetIndices'], ()=>new Astray('apart')).target,
+        RECORDS, OBJECTS, never), Astray);
+    assert.equal(lostCalls(), null);
+});

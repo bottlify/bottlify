@@ -59,8 +59,8 @@ for (const rust of [false, true])
             assert.equal(sender.stopped(), null);
             assert.ok(gpu.of('submit').length >= before);
             assert.equal(device.TestCooperativeLevel(), 0);
-            // Each kind of call at its first and its tenth, whoever finds the failure.
-            assert.ok(told.length > 0 && told.length <= 6, told.join('\n'));
+            // Each kind of call at its first and its tenth; JavaScript's device tells every submit.
+            assert.ok(told.length > 0 && told.length <= (rust ? 6 : 18), told.join('\n'));
             assert.ok(told.every(one=>/^loss .*the browser refused it/.test(one)), told.join('\n'));
         }
         finally
