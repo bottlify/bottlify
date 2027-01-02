@@ -38,8 +38,12 @@ const IDLE_RUNS = 2;
 /** How far past the last row the program came to the list is read, how many rows a call looks
  * at, and how often one whose bytes are not there yet is looked at again, and when. */
 const AHEAD = 500, LOOKED_AT = 64, LOOKS = 20, AGAIN_MS = 1000;
-/** So many rows one after another are passed once half of them were come to. */
+/** By so many rows one after another it is told where the program has been: where it came to half
+ * of them. */
 const PASSED_OF = 64;
+/** Bytes of wasm a byte of the program's code is, and of machine code a byte of wasm. */
+const WASM_OF = 20;
+export const MACHINE_OF = 4.5;
 
 /** @param {object} state  the runtime's state (`state.js`) */
 export function createKnownCode(state){
@@ -86,14 +90,15 @@ export function createKnownCode(state){
     let last = createRows();
     /** @type {Map<number, number>} */
     const places = new Map();
-    /** Of each, the looks at it, `DONE` once it is asked for, there or given up. */
+    /** Of each, the looks at it, `ASKED` once it is, `DONE` if it was there or is given up. */
     let looks = new Uint8Array(0);
-    const DONE = 0xff;
+    const DONE = 0xff, ASKED = 0xfe;
     let low = 0, reached = -1, at = 0, passBegan = -Infinity;
-    /** The code of each in bytes, and the first row that is held for the program: of what it has
-     * not come to the last `knownHeld` bytes are. */
+    /** The code of each in bytes. */
     let sizes = new Uint32Array(0);
-    let heldFrom = 0;
+    /** What was asked for and the program did not come to yet, by `weightOf`, when it was weighed,
+     * and the first row past what is held for it: `knownHeld` of them, the nearest. */
+    let waiting = 0, weighedAt = -Infinity, heldTo = 0;
     /** By `PASSED_OF` rows, whether the program came to half of them and more. */
     let passed = new Uint8Array(0);
     let changed = false;
@@ -181,12 +186,16 @@ export function createKnownCode(state){
         markSeen(from, shape >>> STARTS_SHIFT & MOST_PARTS);
         rt.enqueue(entry, top & 7, 1);
         figures.asked++;
-        return DONE;
+        waiting += weightOf(k);
+        return ASKED;
     };
+    /** What a row's region takes, in bytes of machine code. @param {number} k */
+    const weightOf = k=>sizes[k] * WASM_OF * MACHINE_OF;
     /** Whether the program came to a row. @param {number} k */
     const cameTo = k=>rt.entered.ever(last.get(last.starts[k] + ENTRY));
-    /** Whether it is past the rows around one. @param {number} k */
-    const isPassed = k=>passed[k / PASSED_OF | 0] === 1;
+    /** Whether it is past the rows around one: among those after them as well, or the half it is
+     * still to come to would go as it comes. @param {number} k */
+    const isPassed = k=>passed[k / PASSED_OF | 0] === 1 && passed[(k / PASSED_OF | 0) + 1] === 1;
     /** Notes where the program has been: a module goes whole, and a tenth of a list is not come to
      * in a run, so each of a load's had some row to wait for and stayed, all that ran in it too. */
     const notePassed = ()=>{
@@ -201,17 +210,17 @@ export function createKnownCode(state){
             passed[from / PASSED_OF] ||= Number(there * 2 >= end - from);
         }
     };
-    /** Looks from where on the list its code is held: before `awaits` is asked. */
-    const holdLast = ()=>{
+    /** Weighs what waits for the program, the nearest first: before `awaits` is asked. */
+    const holdNearest = ()=>{
         notePassed();
-        let bytes = 0;
-        heldFrom = looks.length;
-        for (let k = looks.length - 1; k >= 0 && bytes <= settings.knownHeld; k--)
+        waiting = 0;
+        heldTo = looks.length;
+        for (let k = 0; k < looks.length; k++)
         {
-            // cold: as a relink begins and as what ran cold is let go of
-            const waits = looks[k] === DONE && !isPassed(k) && !cameTo(k);
-            bytes += waits ? sizes[k] : 0;
-            heldFrom = bytes <= settings.knownHeld ? k : heldFrom;
+            // cold: once a second, as a relink begins and as what ran cold is let go of
+            const waits = looks[k] === ASKED && !isPassed(k) && !cameTo(k);
+            waiting += waits ? weightOf(k) : 0;
+            heldTo = waiting > settings.knownHeld ? Math.min(heldTo, k) : heldTo;
         }
     };
     const over = ()=>{
@@ -322,6 +331,15 @@ export function createKnownCode(state){
             {
                 return;
             }
+            if (now - weighedAt >= AGAIN_MS)
+            {
+                weighedAt = now;
+                holdNearest();
+            }
+            if (waiting >= settings.knownHeld)
+            {
+                return;
+            }
             // What the program came to by itself is how far it is.
             for (let k = Math.min(looks.length, reached + LOOKED_AT) - 1; k > reached; k--)
             {
@@ -342,7 +360,7 @@ export function createKnownCode(state){
             }
             for (let looked = 0; looked < LOOKED_AT && room > 0 && at < end; at++)
             {
-                if (looks[at] !== DONE)
+                if (looks[at] < ASKED)
                 {
                     const asked = figures.asked;
                     looks[at] = ask(at);
@@ -350,7 +368,7 @@ export function createKnownCode(state){
                     looked++;
                 }
             }
-            while (low < looks.length && looks[low] === DONE)
+            while (low < looks.length && looks[low] >= ASKED)
             {
                 low++;
             }
@@ -383,7 +401,7 @@ export function createKnownCode(state){
             {
                 figures.came++;
                 figures[last.get(last.starts[k] + SUM) === row[SUM] ? 'alike' : 'otherBytes']++;
-                looks[k] = DONE;
+                looks[k] = looks[k] === ASKED ? ASKED : DONE;
             }
             met.add(row, size);
             changed = true;
@@ -405,7 +423,7 @@ export function createKnownCode(state){
             }
             sendAll(send);
         },
-        holdLast,
+        holdNearest,
         /**
          * Whether a region no entry reached yet is held for the program: code never entered is let
          * go of as a relink begins, and was not there for the battle after a film.
@@ -414,10 +432,21 @@ export function createKnownCode(state){
         awaits(record){
             const k = looks.length === 0 ? undefined
                 : places.get(keyOf(record.entry, record.anyTop ? ANY_TOP : record.entryTop));
-            return k !== undefined && k >= heldFrom && !isPassed(k)
+            return k !== undefined && k < heldTo && !isPassed(k)
                 && !rt.entered.ever(record.entry);
         },
-        figures: ()=>({ ...figures, met: met.starts.length }),
+        /** A region let go of: one the program is still to come to is asked for again.
+         * @param {import('./state.js').RegionRecord} record */
+        gone(record){
+            const k = looks.length === 0 ? undefined
+                : places.get(keyOf(record.entry, record.anyTop ? ANY_TOP : record.entryTop));
+            if (k !== undefined && looks[k] === ASKED && !isPassed(k) && !cameTo(k))
+            {
+                looks[k] = 0;
+                low = Math.min(low, k);
+            }
+        },
+        figures: ()=>({ ...figures, met: met.starts.length, waiting }),
         /** The runtime ends. */
         release(){
             over();

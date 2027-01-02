@@ -10,6 +10,7 @@
  * compiled code, even when the engine has not collected anything yet.
  */
 
+import { MACHINE_OF } from './known-code.js';
 import { TIER_SLOT } from '../emit/module.js';
 import { createModuleFlow } from './module-flow.js';
 import { mathImports, slottedMath } from '../emit/math-imports.js';
@@ -635,6 +636,7 @@ export function createModules(state){
         }
         records.forEach(({ entry })=>unrun.add(entry));
         rt.stretches?.event(`let go never entered, ${records.length} regions`);
+        records.forEach(rt.knownCode.gone);
         letGo(records, 'unrun');
     };
     /**
@@ -656,6 +658,7 @@ export function createModules(state){
             retire(key);
         }
         rt.stretches?.event(`let go, ${records.length} regions, ${held.bytes} bytes`);
+        records.forEach(rt.knownCode.gone);
         letGo(records, 'cold');
         counts.evictions++;
         counts.evictedRegions += records.length;
@@ -708,15 +711,24 @@ export function createModules(state){
         }
         sharedModules?.sweep(rt.nowMs(), after);
         readMarks();
-        rt.knownCode.holdLast();
+        rt.knownCode.holdNearest();
+        // By the modules, as one goes whole: what regions wait for is weighed without the others.
+        let kept = 0;
         for (const held of [...heldModules.values()])
         {
-            if (now - held.ranAt >= after * 2 ** held.wentTimes && !isAwaited(held))
+            if (now - held.ranAt < after * 2 ** held.wentTimes)
             {
-                evict(held);
-                counts.evictedCold++;
-                counts.evictedColdBytes += held.bytes;
+                continue;
             }
+            const machine = held.bytes * MACHINE_OF;
+            if (isAwaited(held) && kept + machine <= settings.knownHeld)
+            {
+                kept += machine;
+                continue;
+            }
+            evict(held);
+            counts.evictedCold++;
+            counts.evictedColdBytes += held.bytes;
         }
     };
 

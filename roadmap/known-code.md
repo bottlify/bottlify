@@ -17,15 +17,17 @@ came to them and up to 500 past the last the program reached; one whose bytes do
 once a second, twenty times, and then passed over. What is formed is formed of the bytes there are, so a list of other
 code costs a look and changes nothing.
 
-What was asked for so is held until the program comes to it, the last 1 MB of its code on the list (`knownHeld`, some 20
-bytes of wasm each, which the engine compiles at a first call): code nothing entered is let go of as a relink begins, and
-a module not run in for `coldMs`. In the second run of Call of Duty 4 (the stand, 317938f46f) a film of 40 s had the
+What was asked for so is held until the program comes to it, up to 48 MB of machine code an executor (`knownHeld`), as
+reckoned: 20 bytes of wasm a byte of the program's code, and 4.5 of machine code a byte of wasm. With as much waiting no
+more is asked for until the program comes to some of it; and by whole modules what is past it goes, and is asked for
+again as the program comes near. Else code nothing entered is let go of as a relink begins, and a module not run in for
+`coldMs`. In the second run of Call of Duty 4 (the stand, 317938f46f) a film of 40 s had the
 process's executor let go of 631 regions of the battle after it; 426 were made again, and in the 5 s of the battle's
 beginning it interpreted 14.5 M instructions, half of all it did in the run. With this, one run: 0.9 M, and the battle's
 longest frame 696 ms for 919.
 
-It waits only while the program is not past it: once half of the 64 rows around one were come to, the rest of them goes
-as any other code, and a module stays for it only where most of its regions wait. Without that a tenth of each of a
+It waits only while the program is not past it: once it came to half of the 64 rows around one and to half of the next
+64, the rest of them goes as any other code, and a module stays for it only where most of its regions wait. Without that a tenth of each of a
 load's modules, never come to, kept the whole of it: Doom 3's demo, second runs, two executors, 512 MB, fake GPU, after
 100 s, by turns. Wasm held 43 43 MB, and 23 27 with none held for the program; now 31 31, and 27. The renderer 906 MB,
 and 804 816; now 866 829, and 825. At the most the same in all, 959 to 1004.

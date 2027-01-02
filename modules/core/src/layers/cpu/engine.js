@@ -235,8 +235,8 @@ export function engineContractProblem(engineModule, url){
  *     only grow). Default 67108864.
  * @property {boolean} [warmCode]  Code a program comes to a few times a frame is translated, for
  *     the memory it takes. Default true.
- * @property {number} [knownHeld]  Bytes of the program's code translated from the last run's list
- *     and held until the program comes to it. Default 1048576.
+ * @property {number} [knownHeld]  Bytes of machine code, as reckoned, translated from the last
+ *     run's list and held until the program comes to it. Default 50331648.
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
