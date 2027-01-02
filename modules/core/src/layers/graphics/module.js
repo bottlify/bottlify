@@ -492,6 +492,7 @@ export function createGraphicsModule(){
              *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
+             *     playedHere: { close: () => void }[],
              *     blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
              *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[],
@@ -519,6 +520,7 @@ export function createGraphicsModule(){
                 ledger: null,
                 texelOwners: [],
                 glHere: null,
+                playedHere: [],
             };
 
             /**
@@ -722,6 +724,8 @@ export function createGraphicsModule(){
             const here = new Set();
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
+            /** And Direct3D 7 to 9's devices, by the player in Rust. */
+            const drawsHere = drawsGl && drawnInRust(config?.rust, 'd3d9');
             const glInRust = (/** @type {any} */ glsl)=>drawnInRust(config?.rust,
                 'opengl', glsl);
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
@@ -745,20 +749,47 @@ export function createGraphicsModule(){
                 return here.has(drawn.code) && (workerLink === null || drawn.played === undefined
                     || inWorker.has(drawn.played)) ? null : broughtNow(drawn);
             };
+            /** What a root played on this thread reads of the process (`remote/at-once.js`). */
+            const processHere = ()=>({
+                run: config?.run, device: device?.device, rust: config?.rust,
+                ram: /** @type {Uint8Array} */ (memory.shared()),
+                table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
+                    base: memory.ramStart(), entryBytes: config?.run.entryBytes },
+                pointerSize: /** @type {4 | 8} */ (config?.pointerSize === 8 ? 8 : 4),
+                holdPages: (/** @type {number} */ address, /** @type {number} */ length,
+                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
+                    memory.holdPages(address, length, reader, anyway) ?? null });
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
-                state.glHere = apiCode.get('openglHere').openglHere(factory, rootServices, {
-                    run: config?.run, device: device?.device, rust: config?.rust,
-                    ram: /** @type {Uint8Array} */ (memory.shared()),
-                    table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
-                        base: memory.ramStart(), entryBytes: config?.run.entryBytes },
-                    pointerSize: config?.pointerSize === 8 ? 8 : 4,
-                    holdPages: (address, length, reader, anyway)=>
-                        memory.holdPages(address, length, reader, anyway) ?? null });
+                state.glHere = apiCode.get('openglHere').openglHere(factory, rootServices,
+                    processHere());
                 return state.glHere;
+            };
+            /** Whether a player here can read the program's memory where it lies. */
+            const readHere = ()=>Boolean(config?.run && memory.shared() && memory.framesAt() >= 0);
+            /**
+             * What draws Direct3D 7 to 9 on this thread, loaded before a program calls them. They
+             * have no other renderer: one that does not come is the program's loss, said at once.
+             */
+            const direct3dBrought = async()=>{
+                try
+                {
+                    if (!readHere())
+                    {
+                        throw new Error('the program\'s memory is not one its threads share');
+                    }
+                    await apiCode.load('direct3dHere');
+                    await apiCode.get('direct3dHere').bringPlayer();
+                }
+                catch (e){
+                    config?.divergence?.('Direct3D', 'nothing is drawn: there is no graphics'
+                        + ` thread, and its renderer did not come here: ${
+                            e instanceof Error ? e.message : String(e)}`, 'loss');
+                    throw e;
+                }
             };
             /** What draws OpenGL on this thread, loaded before a program calls it. */
             const drawnHere = async()=>{
-                if (glInRust(undefined) && config?.run && memory.shared() && memory.framesAt() >= 0)
+                if (glInRust(undefined) && readHere())
                 {
                     try
                     {
@@ -786,7 +817,8 @@ export function createGraphicsModule(){
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
                     here.has(code) ? null : Promise.all([apiCode.load(code),
-                        code === 'opengl' && drawsGl ? drawnHere() : null])
+                        code === 'opengl' && drawsGl ? drawnHere()
+                            : code === 'direct3d' && drawsHere ? direct3dBrought() : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -841,13 +873,23 @@ export function createGraphicsModule(){
             const direct3d = (name, make, services)=>{
                 const factory = /** @type {(services: any) => any} */ (
                     apiCode.get('direct3d')[make]);
-                return remote
-                    ? remote.root(name, factory, services, cache)
-                    // A root drawn on the processor has no renderer: it keeps no
-                    // texels, so it holds no names for them.
-                    : factory({ ...services, texelCache: device ? ownTexels() : null, scratches,
-                        holds, ...name === 'd3d9'
-                            ? { sharing: shares.of(++sharers, services.backend) } : {} });
+                if (remote)
+                {
+                    return remote.root(name, factory, services, cache);
+                }
+                // A root that draws nothing has no renderer: it keeps no
+                // texels, so it holds no names for them.
+                const own = { ...services, texelCache: device ? ownTexels() : null, scratches,
+                    holds, ...name === 'd3d9'
+                        ? { sharing: shares.of(++sharers, services.backend) } : {} };
+                return drawsHere ? rootHere(name, factory, own) : factory(own);
+            };
+            /** @param {'d3d7' | 'd3d8' | 'd3d9'} name @param {any} factory @param {any} services */
+            const rootHere = (name, factory, services)=>{
+                const made = apiCode.get('direct3dHere').direct3dHere(name, factory, services,
+                    processHere());
+                state.playedHere.push(made);
+                return made.root;
             };
             /**
              * Direct3D 10's root, drawn here or in the graphics worker.
@@ -1814,7 +1856,9 @@ export function createGraphicsModule(){
                     remote: remote
                         ? (/** @type {any} */ ddraw, /** @type {any} */ renderServices)=>
                             remote.root('d3d7', ()=>null, { ...renderServices, ddraw }, cache)
-                        : undefined,
+                        : drawsHere ? (/** @type {any} */ ddraw, /** @type {any} */ renderServices)=>
+                            rootHere('d3d7', null, { ...renderServices, ddraw })
+                            : undefined,
                     backend: device && !remote ? api.backend() : undefined,
                     // A DXT surface's blocks, kept as Direct3D 8 and 9 keep them.
                     compressedTextures: blocksFor().on,
@@ -2257,7 +2301,9 @@ export function createGraphicsModule(){
                         // Which renderer draws each API's roots, and how many it has had.
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
-                            : `this thread, ${instance.glHere?.drawnBy() ?? 'in JavaScript'}`,
+                            : `this thread, ${instance.glHere?.drawnBy()
+                                ?? (instance.playedHere.length > 0 ? 'Direct3D in Rust'
+                                    : 'nothing of OpenGL or Direct3D 7 to 9')}`,
                         // GLSL programs with what Rust leaves undrawn, linked once it drew: an
                         // earlier one would have had JavaScript draw (`graphics.rust`).
                         glslLate: seam?.glslLate ?? null,
@@ -2318,6 +2364,10 @@ export function createGraphicsModule(){
             {
                 await instance.remote?.dispose();
                 instance.glHere?.close();
+                for (const root of instance.playedHere.splice(0))
+                {
+                    root.close();
+                }
                 instance.ringNames?.close();
                 for (const owned of instance.texelOwners.splice(0))
                 {
