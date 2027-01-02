@@ -342,7 +342,7 @@ export function createInfos(kit, host, makers){
                     }
                     return S_OK;
                 },
-                SupportsTransparency: flag(f.alpha || f.indexed),
+                SupportsTransparency: flag(f.alpha),
                 GetNumericRepresentation: (object, [out])=>{
                     if (out === 0)
                     {

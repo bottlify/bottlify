@@ -244,8 +244,9 @@ The Windows Imaging Component (`windowscodecs.dll`, `CLSID_WICImagingFactory`) d
 and scales bitmaps for the program, .NET's WPF among them.
 
 - Decoders: BMP, PNG, ICO, GIF, JPEG and TIFF, each frame in the pixel format Windows' decoder
-  gives, except TIFF: its first image only, always as 32bppBGRA. DDS and JPEG XR are refused
-  (`WINCODEC_ERR_COMPONENTNOTFOUND`). A decoder reads its whole stream and decodes every frame
+  gives. A TIFF is read in strips, plain, LZW or PackBits; where a later image of it is in tiles or
+  of another compression, only the images before it are frames, which is said once. DDS and JPEG XR
+  are refused (`WINCODEC_ERR_COMPONENTNOTFOUND`). A decoder reads its whole stream and decodes every frame
   when it is initialized.
 - Encoders: BMP, PNG and JPEG, one frame each, with the resolution and the palette a program sets
   (`roadmap/decisions.md` A263). A PNG is never interlaced, and its filter is ours to choose. A BMP
