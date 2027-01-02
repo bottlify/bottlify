@@ -76,8 +76,8 @@ export const referenceOver = makeQueue=>how=>{
     };
     const among = createReferenceAmong({ ...how, queue, choice, joined });
     /** @param {any} thread @param {number} instructions @param {number} did
-     * @param {number} crossed @param {number} told */
-    const closes = (thread, instructions, did, crossed, told)=>{
+     * @param {number} crossed @param {number} told @param {number} at */
+    const closes = (thread, instructions, did, crossed, told, at)=>{
         const held = slices.of[HELD];
         const away = (told & ENDS.ELSEWHERE) !== 0;
         if (!away)
@@ -100,6 +100,10 @@ export const referenceOver = makeQueue=>how=>{
         if (staying !== null && staying !== thread)
         {
             numbers(staying)[ROW.patience] -= held;
+        }
+        if (queue.state(thread) === ThreadState.BLOCKED)
+        {
+            row[BLOCKED_AT] = at;
         }
         const runs = queue.state(thread) === ThreadState.RUNNING;
         if (runs)

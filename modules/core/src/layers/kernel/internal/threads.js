@@ -1097,7 +1097,7 @@ export function createScheduler(options){
         readNow();
         const isLong = slices.closes(next, instructions, did, crossed,
             (away ? ENDS.ELSEWHERE : 0) | (next === dweller ? ENDS.DWELLS : 0)
-            | (next.crossings > 0 ? ENDS.CALLS : 0) | could * ENDS.COULD);
+            | (next.crossings > 0 ? ENDS.CALLS : 0) | could * ENDS.COULD, wallMs[0]);
         // Resumed during the slice and suspended again by its end: passed over at a choice it
         // could have had (`resume`).
         next.passedSuspended = 0;
@@ -2015,8 +2015,9 @@ export function createScheduler(options){
      * the next of those.
      *
      * @returns {{ ran: any | null, instructions: number }} the last thread whose slice ended
+     * @param {boolean} [ofTurn]  asked by a turn as it has just read the clock
      */
-    const answerExecutors = ()=>{
+    const answerExecutors = (ofTurn = false)=>{
         if (answering || placed.length === 0)
         {
             answering || cpu.takePosts();
@@ -2032,8 +2033,13 @@ export function createScheduler(options){
         let heldInAnswer = false;
         let ran = null;
         let instructions = 0;
-        readWall();
+        // A turn's own asks follow a look at the clock at once: its beginning, or its slice's end.
+        if (inTurn || !ofTurn)
+        {
+            readWall();
+        }
         const from = wallMs[0];
+        const { crossings } = sharedTime;
         try
         {
             cpu.takePosts();
@@ -2117,7 +2123,10 @@ export function createScheduler(options){
         finally
         {
             answering = false;
-            readWall();
+            if (ran !== null || sharedTime.crossings !== crossings)
+            {
+                readWall();
+            }
             sharedTime.answerMs += wallMs[0] - from;
             sharedTime.answers++;
         }
@@ -2485,7 +2494,7 @@ export function createScheduler(options){
      */
     const runSharedTurn = remotes=>{
         expire();
-        let { ran, instructions } = answerExecutors();
+        let { ran, instructions } = answerExecutors(true);
         const bell = cpu.executorBell();
         for (;;)
         {
@@ -2494,7 +2503,7 @@ export function createScheduler(options){
             publishReady();
             if (here !== null)
             {
-                readWall();
+                // As read when the turn began, or its asks were answered.
                 const hereFrom = wallMs[0];
                 handovers.begins(here, 0, placed.length, queue.ready());
                 const turn = runHere(here, true);
@@ -2504,7 +2513,7 @@ export function createScheduler(options){
                 sharedTime.hereMs += elapsed;
                 sharedTime.hereRetired += turn.instructions;
                 bucket(sharedTime.hereUnder, elapsed);
-                const after = answerExecutors();
+                const after = answerExecutors(true);
                 turn.instructions += instructions + after.instructions;
                 return turn;
             }
@@ -3174,7 +3183,12 @@ export function createScheduler(options){
             // interrupted by an APC queued during it.
             thread.alertable = thread.enteringAlertable === true;
             readNow();
-            readWall();
+            // In a slice by the last look at the clock: its end, which comes now, says it anew
+            // (`closes`).
+            if (!inSlice)
+            {
+                readWall();
+            }
             choice.blocks(thread, lastsUntil !== 0 && thread === current ? lastsUntil
                 : timed?.deadline ?? Infinity, wallMs[0],
             quantumMs > 0 && timed?.yields === true);

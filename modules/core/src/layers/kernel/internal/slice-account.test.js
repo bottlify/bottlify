@@ -78,7 +78,7 @@ for (const turnMs of [0, 0.25])
                 blocks && become(ThreadState.BLOCKED);
                 const long = slices.closes(thread, did, did + more, calls,
                     (away ? ENDS.ELSEWHERE : 0) | (dwells ? ENDS.DWELLS : 0)
-                    | (calls > 0 ? ENDS.CALLS : 0) | beside * ENDS.COULD);
+                    | (calls > 0 ? ENDS.CALLS : 0) | beside * ENDS.COULD, began + held);
                 /** @type {number[]} */
                 const since = [];
                 turn % 50 === 0 && slices.endedSince(began - 300,

@@ -502,10 +502,13 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
          * @param {number} did  with its work past them
          * @param {number} crossed  its calls into the host in it
          * @param {number} how  `ENDS`, and above them how many stood ready beside it, to three
+         * @param {number} at  the host's time now
          * @returns {boolean} whether it was a long one
          */
-        closes(thread, instructions, did, crossed, how){
+        closes(thread, instructions, did, crossed, how, at){
             read = false;
+            // Its end, a slice's elsewhere too: `of` has what it ran of the time.
+            fractions[HEAD.AT / 2] = at;
             return kernel.closes(head, thread.seat.place, among.stays(), instructions, did,
                 slices.of[ASKED], crossed, clock[UPTIME_MS], how) === 1;
         },

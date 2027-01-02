@@ -7,9 +7,10 @@
 //! A slice is over: all that is told of its thread at once, where JavaScript told it in ten calls
 //! and writes (`scheduling.js`, `slices.closes`).
 
+use super::stops::{AT, BLOCKED_AT};
 use super::{
     add, called_in, cell, changed, ended, flag, get, is, number, put, ran, rated,
-    set_number, BOOSTED, HELD_MS, RAISED_ONE, READY, READY_SINCE, REJOINED, RESUMED, RUNNING, STATE,
+    set_number, BLOCKED, BOOSTED, HELD_MS, RAISED_ONE, READY, READY_SINCE, REJOINED, RESUMED, RUNNING, STATE,
     TAKES_TURN,
 };
 
@@ -75,7 +76,12 @@ pub unsafe extern "C" fn closes(
     if away == 0 && staying != 0 && staying != place {
         add(cell(staying, PATIENCE), -held);
     }
-    let runs = get(place + STATE) == RUNNING;
+    let state = get(place + STATE);
+    if state == BLOCKED {
+        // It waits since the slice's end; what it was told as it began was the last look before.
+        set_number(cell(place, BLOCKED_AT), number(head + AT));
+    }
+    let runs = state == RUNNING;
     if runs {
         changed(head, place, 0, READY);
         set_number(cell(place, READY_SINCE), now);
