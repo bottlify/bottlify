@@ -1079,7 +1079,7 @@ export async function drawBoth(gpu, cases){
         // may take the page's device.
         for (const k of [1, 0])
         {
-            if (answers[1]?.said.length > 0 || (k === 0 && c.expected))
+            if (answers[1]?.said.length > 0 || (k === 0 && (c.expected || c.alone)))
             {
                 break;
             }
