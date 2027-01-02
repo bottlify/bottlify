@@ -109,10 +109,10 @@ pub(super) unsafe fn computes(
     s[KEY + 1] = s[PROGRAM_F];
     let fixed = s[PIPE + 7] & raster::FIXED != 0;
     let end = if fixed { KEY + 2 } else { choice_key(s, KEY + 2) };
-    let pipe = find_pipeline(s, end)?;
+    let pipe = pipelines::find(s, end)?;
     if lost(s, pipe) { return Some(()); }
     reserve(s, 0)?;
-    let slots = s[PIPELINES + pipe * 256 + 255] as *const u32;
+    let slots = pipelines::slots(s, pipe);
     let lead = *slots.add(shader::LEAD_AT);
     let bytes = 16 * (lead + *slots.add(shader::COUNT_AT));
     let (block, end) = uniform_room(s, bytes);

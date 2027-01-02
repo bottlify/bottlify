@@ -56,7 +56,7 @@ pub struct Encoder {
     elements: [u32; 512], // the buffers of indices whose names a draw's word has no room for
     far_elements: usize,
     pub(super) reads: reads::Watched,
-    layouts: [[u32; 2]; 512],
+    pub(super) pipelines: pipelines::More,
     vertices: [Buffer; 16],
     rect: [u32; 11],
     pipeline: u32,
@@ -132,7 +132,7 @@ pub(super) fn modelled(s: &State) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn layout(e: &mut Encoder, id: usize, streams: u32, size: u32) {
-    e.layouts[id] = [streams, size];
+    e.pipelines.set_layout(id, [streams, size]);
 }
 
 // The guest ring already holds the indices as they stood at the call.
@@ -189,6 +189,8 @@ pub(super) unsafe fn element(s: &mut State, name: u32) -> u32 {
 }
 
 impl Encoder {
+    /// Its pipelines are others from now on.
+    pub(super) fn forget_pipeline(&mut self) { self.pipeline = INVALID; }
     pub(super) fn element_name(&self, source: u32) -> u32 {
         let at = source & 8191;
         if source != INVALID && source & FAR_ELEMENT != 0 { self.elements[at as usize] } else { at }
@@ -305,7 +307,7 @@ pub unsafe extern "C" fn encode(
                 return false;
             }
         }
-        let Some(&[streams, bytes]) = e.layouts.get(pipeline as usize) else {
+        let Some([streams, bytes]) = e.pipelines.layout(pipeline as usize) else {
             return false;
         };
         if streams > 16 || bytes == 0 {

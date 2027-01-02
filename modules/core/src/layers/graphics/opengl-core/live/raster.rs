@@ -329,7 +329,7 @@ pub unsafe fn second(s: &mut State) -> Option<(usize, usize, u32)> {
     s[PIPE + 3] = FRONT_FACE;
     s.copy_within(PIPE + 17..PIPE + 20, PIPE + 9);
     let pipe = pipeline(s)?;
-    let slots = s[PIPELINES + pipe * 256 + 255] as *const u32;
+    let slots = pipelines::slots(s, pipe);
     let group = bindings(s, pipe, slots.add(shader::TEXTURES_AT))?;
     Some((pipe, group, s[PIPE + 9]))
 }
