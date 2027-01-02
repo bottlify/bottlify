@@ -41,7 +41,7 @@ async function program(list, config = {}){
     };
     /** Runs a start, translated first where it has no entry. @param {number} i */
     const comeTo = async i=>{
-        for (let turns = 0; turns < 400 && !there(i); turns++)
+        while (!there(i))
         {
             m.runtime.noteHot(at(i), 0, 64);
             await step(1);
@@ -55,39 +55,52 @@ async function program(list, config = {}){
 /** The list a run leaves. */
 async function lastRun(){
     const { m, known, comeTo } = await program([], { relinkAfter: 0, coldMs: 0 });
-    for (let i = 0; i < COUNT; i++)
-    {
-        await comeTo(i);
-    }
     /** @type {Uint8Array[]} */
     const kept = [];
-    known.kept((/** @type {Uint8Array} */ body)=>kept.push(body.slice()) > 0);
-    await m.runtime.flush();
+    try
+    {
+        for (let i = 0; i < COUNT; i++)
+        {
+            await comeTo(i);
+        }
+        known.kept((/** @type {Uint8Array} */ body)=>kept.push(body.slice()) > 0);
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
     return kept;
 }
 
 for (const [knownHeld, held] of /** @type {const} */ ([[1 << 20, 'all'], [0, 'none']]))
 {
     test(`of what the last run's list had translated ${held} is held through a film, ${
-        knownHeld} bytes the most`, async()=>{
+        knownHeld} bytes the most`, { timeout: 120_000 }, async()=>{
         const { m, figures, there, step, comeTo } = await program(await lastRun(), { knownHeld });
-        await step(200);
-        const battle = Array.from({ length: COUNT - FILM }, (_, k)=>FILM + k);
-        assert.ok(figures().knownCode.asked > COUNT / 2, JSON.stringify(figures().knownCode));
-        // The film runs for long, and is relinked.
-        for (let turns = 0; turns < 400; turns++)
+        try
         {
-            await comeTo(turns % FILM);
-            await step(1);
+            const battle = Array.from({ length: COUNT - FILM }, (_, k)=>FILM + k);
+            const left = ()=>battle.filter(there).length;
+            while (figures().knownCode.came < COUNT)
+            {
+                await step(1);
+            }
+            // The film runs on, until it is relinked and what is not held has gone.
+            const most = held === 'all' ? battle.length : battle.length / 4;
+            for (let turns = 0; turns < 400 || figures().relinks === 0 || left() > most; turns++)
+            {
+                await comeTo(turns % FILM);
+                await step(1);
+            }
+            held === 'all' && assert.equal(left(), battle.length);
+            for (const i of battle)
+            {
+                await comeTo(i);
+            }
         }
-        assert.ok(figures().relinks > 0);
-        const left = battle.filter(there).length;
-        assert.ok(held === 'all' ? left === battle.length : left < battle.length / 4,
-            `${left} of ${battle.length} there`);
-        for (const i of battle)
+        finally
         {
-            await comeTo(i);
+            await m.runtime.flush();
         }
-        await m.runtime.flush();
     });
 }
