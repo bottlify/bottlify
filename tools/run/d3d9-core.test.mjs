@@ -39,7 +39,7 @@ function probe(){
     const log = [];
     const gpu = Object.fromEntries(['upload', 'clear', 'draw', 'submit',
         'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer', 'idle_buffer',
-        'read_buffer'].map(name=>
+        'refused', 'read_buffer'].map(name=>
         [name, (/** @type {any[]} */ ...args)=>log.push([name, ...args])]));
     const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(edge, edge), 0);
@@ -379,8 +379,8 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
     const records = [...setup, bind, record('SetIndices', 18),
         record('SetVertexShader', 7), record('SetPixelShader', 8)];
     const indexed = record('DrawIndexedPrimitive', 4, 0, 0, 3, 0, 1);
-    // Fewer than 4096 draws, but enough constants to fill the 2 MiB upload twice.
-    for (let i = 1; i <= 620; i++)
+    // Fewer than 4096 draws, but enough constants to fill the 4 MiB upload twice.
+    for (let i = 1; i <= 1240; i++)
     {
         records.push(record('SetVertexShaderConstantF', 0, 1, 1, i, 0, 0, 0),
             record('SetPixelShaderConstantF', 0, 1, 1, 0, i, 0, 0), indexed);
@@ -395,7 +395,7 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
     assert.equal(core.memory.buffer.byteLength, before);
     assert.equal(core.bound_shader(0), 7);
     assert.equal(core.bound_shader(1), 8);
-    assert.equal(log.filter(row=>row[0] === 'draw').length, 620);
+    assert.equal(log.filter(row=>row[0] === 'draw').length, 1240);
     /** @type {any} */
     const uploads = log.filter(row=>row[0] === 'upload');
     assert.ok(uploads.length >= 3);
@@ -594,6 +594,25 @@ test('stage projection divides TEX and TEXBEM by w only before ps_1_4', ()=>{
     const { text } = translate(core, [0xffff0104, 66, 0x800f0000, 0xb0e40000, 65535]);
     assert.match(text, /textureSample/);
     assert.doesNotMatch(text, /stageUV/);
+});
+
+test("ps_1_4's _dz and _dw divide x and y, by 1.0's answer over zero, and nowhere else", ()=>{
+    const { core } = probe();
+    // texld r0, t0_dw.xyw; texcrd r1.rg, t1_dw.xyw; phase; texld r2, r0_dz; mov r0, r2
+    const words = [0xffff0104, 66, 0x800f0000, 0xbaf40000, 64, 0x80030001, 0xbaf40001, 0xfffd,
+        66, 0x800f0002, 0x89e40000, 1, 0x800f0000, 0x80e40002, 65535];
+    const { length, text } = translate(core, words);
+    assert.ok(length > 0, String(length));
+    for (const [from, over] of [['arg.t0.xyww', 'w'], ['arg.t1.xyww', 'w'], ['r0', 'z']])
+    {
+        assert.ok(text.includes(`let s0=vec4f(select(${from}.xy/${from}.${over},vec2f(1.0),${
+            from}.${over}==0.0),0.0,1.0);`), text);
+    }
+    assert.equal(translate(core, [0xffff0104, 1, 0x800f0000, 0x89e40000, 65535]).length, -4,
+        'mov takes none');
+    assert.equal(translate(core, [0xffff0200, 0x0200001f, 0x90000000, 0xa00f0800,
+        0x0200001f, 0x80000000, 0xb00f0000, 0x03000042, 0x800f0000, 0xbae40000, 0xa0e40800,
+        0x02000001, 0x800f0800, 0x80e40000, 65535]).length, -4, 'nor ps_2_0');
 });
 
 test('texture matrices and projection bits are snapshotted across mixed draws', ()=>{
@@ -914,7 +933,7 @@ test('resolve object IDs into the current Wasm view across real memory growth', 
     assert.deepEqual(ids, [11, 12]);
     assert.notEqual(input.buffer, rust.input.buffer);
     assert.throws(()=>rust.replay(packet.length, [1], ()=>-1), RangeError);
-    assert.throws(()=>rust.replay(packet.length, { length: 65537 }, ()=>1), RangeError);
+    assert.throws(()=>rust.replay(packet.length, { length: 65537 }, ()=>1), /D3D9 error -1/);
     rust.input.set(packet);
     assert.equal(rust.replay(packet.length, [11, 12, 0]), 3);
     rust.destroy();
@@ -1576,17 +1595,17 @@ test('a complete mirror only suppresses repeat checks of the same physical slot 
     rust.destroy();
 });
 
-test('direct scene and draw calls return the JS HRESULT, batched failure stays strict', t=>{
+test('direct scene and draw calls return the JS HRESULT, a batched one refused is a loss', t=>{
     /** @type {any} */
     const notices = [];
     const { services } = machine({});
     const gpuDevice = recordingDevice();
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
-            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings),
-        (/** @type {any} */ event)=>notices.push(event));
+            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
-    const root = factory.make({ ...services, gpuDevice });
+    const root = factory.make({ ...services, gpuDevice,
+        divergence: (/** @type {any[]} */ ...said)=>void notices.push(said) });
     const /** @type {any} */ ref = {}, out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS }, ref), 0);
     assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
@@ -1606,8 +1625,9 @@ test('direct scene and draw calls return the JS HRESULT, batched failure stays s
     assert.equal(device.DrawPrimitive(4, 0, 2), D3DERR_INVALIDCALL);
     assert.equal(device.DrawIndexedPrimitive(4, 0, 0, 4, 0, 2), D3DERR_INVALIDCALL);
     assert.deepEqual(notices, []);
-    assert.throws(()=>device.commands(bytes(record('DrawPrimitive', 4, 0, 2)), []), /slot 81/);
-    assert.match(/** @type {any} */ (notices[0]).error, /slot 81/);
+    assert.equal(device.commands(bytes(record('DrawPrimitive', 4, 0, 2)), []), 1);
+    assert.deepEqual(notices, [['Direct3D',
+        'DrawPrimitive was not carried out: invalid record, resource or state', 'loss']]);
 });
 
 test('direct and batched state getters match the JS DWORDs, including unused enums', t=>{
@@ -1725,8 +1745,10 @@ test('fixed state survives split D3D9 calls and is readable as on the JS device'
         set('SetFVF', fvf);
         get('GetFVF');
     }
+    // The one refused is left out, and the one before it stands.
     const invalid = bytes(record('LightEnable', 123456, 0), record('SetRenderState', 10, 0));
-    assert.throws(()=>out.device.commands(invalid, []), /slot 57/);
+    assert.equal(out.device.commands(invalid, []), 2);
+    assert.equal(ref.device.LightEnable(123456, false), 0);
     get('GetLightEnable', 123456);
 });
 
@@ -1742,6 +1764,17 @@ test('VS 1.1 supports implicit token lengths, declared inputs and masked positio
     assert.match(text, /result.pos=/);
     assert.equal(text.match(/dot\(s0,s1\)/g)?.length, 4);
     assert.ok(translate(core, [...words, 65535, 65535], 2).length < 0);
+});
+
+test('the second of a co-issued pair reads what the first writes as it was', ()=>{
+    const { core } = probe();
+    const { text, length } = translate(core, [0xffff0101,
+        1, 0x800f0000, 0x90e40000, // mov r0, v0
+        5, 0x80070000, 0x80e40000, 0x90e40000, // mul r0.rgb, r0, v0
+        0x40000001, 0x80080000, 0x80aa0000, // +mov r0.a, r0.b
+        65535]);
+    assert.ok(length > 0, 'compile_shader returned ' + length);
+    assert.match(text, /let held4=r0;[^]*let s0=held4\.zzzz;/);
 });
 
 test('PS 1.1 mul_x2 r0.rgb, t0, r0 preserves the previous alpha', ()=>{
@@ -2068,7 +2101,7 @@ test('masked SETP, predicated writes, IF p0 and BREAKP use per-component boolean
 test('both older rings reach GPU draw without a host command interpreter', ()=>{
     assert.deepEqual(WebAssembly.Module.imports(wasm).map(m=>m.name).sort(), [
         'clear', 'clear_rect', 'draw', 'drop_buffer', 'idle_buffer', 'make_buffer', 'read_buffer',
-        'stretch', 'submit', 'upload', 'write_buffer',
+        'refused', 'stretch', 'submit', 'upload', 'write_buffer',
     ]);
     const vertices = new Array(15).fill(0);
     for (const api of [7, 8])

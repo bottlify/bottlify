@@ -7,11 +7,12 @@
 //! The GLSL preprocessor (section 3.3): a shader's strings into the tokens the parser reads.
 //!
 //! Unlike C's: the strings are one text, and a token keeps the string and the line it came
-//! from; `#version` comes first; an unknown identifier in `#if` is an error, not zero; names
-//! that start with `GL_` are the implementation's; there is no `#` and no `##`.
+//! from; `#version` comes first; names that start with `GL_` are the implementation's; there is
+//! no `#`. An unknown identifier in `#if` is an error of the specification's and zero to the
+//! drivers of the desktop, as it is here; `##` they have too. OpenGL ES has neither.
 
 use super::prelude::*;
-use super::versions::Profile;
+use super::versions::{self, Profile};
 use alloc::collections::{BTreeMap, VecDeque};
 
 /// Where a token stands, as an info log names it: the string and the line in it.
@@ -49,7 +50,9 @@ pub struct Preprocessed {
     text: String,
     /// Ends in an `End` token.
     pub tokens: Vec<Token>,
+    /// The desktop version it is read as, and the number `__VERSION__` is: another for OpenGL ES.
     pub version: u32,
+    named: u32,
     pub profile: Option<Profile>,
     /// The extensions `#extension` named, and whether each is on.
     pub extensions: Vec<(&'static str, bool)>,
@@ -67,8 +70,8 @@ pub const VERSIONS: [u32; 13] =
     [110, 120, 130, 140, 150, 330, 400, 410, 420, 430, 440, 450, 460];
 
 /// Longest first, so that a match is the longest one.
-const PUNCTUATORS: [&str; 47] = [
-    "<<=", ">>=", "...", "++", "--", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=",
+const PUNCTUATORS: [&str; 48] = [
+    "<<=", ">>=", "...", "##", "++", "--", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=",
     "/=", "%=", "&=", "|=", "^=", "<<", ">>", "(", ")", "[", "]", "{", "}", ".", ",", ";", ":",
     "?", "=", "+", "-", "*", "/", "%", "<", ">", "!", "~", "&", "|", "^", "#",
 ];
@@ -226,13 +229,33 @@ pub fn preprocess(
     versions: &[u32],
     supported: &[&'static str],
 ) -> Preprocessed {
+    // A carriage return alone ends a line too.
+    let ended;
+    let source = if lone_return(source).next().is_some() {
+        let mut bytes = source.as_bytes().to_vec();
+        lone_return(source).for_each(|at| bytes[at] = b'\n');
+        ended = String::from_utf8(bytes).unwrap_or_default();
+        &*ended
+    } else {
+        source
+    };
     let mut starts = Vec::new();
     let mut at = 0;
     for length in lengths {
         starts.push(at);
         at += length;
     }
-    let (text, unterminated) = blank(source);
+    // From 4.20 a backslash joins a comment's line too: what follows is the comment's.
+    let joins = |text: &str| {
+        let mut words = text.trim_start().strip_prefix('#')?.split_ascii_whitespace();
+        let named = words.next()? == "version";
+        let number = decimal(words.next()?);
+        Some(named && (number >= 420 || (300..330).contains(&number)))
+    };
+    let (mut text, mut unterminated) = blank(source);
+    if joins(&text) == Some(true) && source.contains('\\') {
+        (text, unterminated) = blank(&join(source));
+    }
     let mut p = Preprocessor {
         end: text.len(),
         text,
@@ -246,6 +269,7 @@ pub fn preprocess(
             text: String::new(),
             tokens: Vec::new(),
             version: 110,
+            named: 110,
             profile: None,
             extensions: Vec::new(),
             diagnostics: Vec::new(),
@@ -268,9 +292,16 @@ pub fn preprocess(
     for name in ["__VERSION__", "__LINE__", "__FILE__"] {
         p.macros.insert(name.into(), Macro { params: None, body: Vec::new(), predefined: true });
     }
+    p.name_extensions(false);
     p.lines(versions);
     p.out.text = p.text;
     p.out
+}
+
+/// Where a carriage return stands with no line feed after it.
+fn lone_return(source: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = source.as_bytes();
+    source.match_indices('\r').map(|(at, _)| at).filter(|at| bytes.get(at + 1) != Some(&b'\n'))
 }
 
 /// The text with comments and a backslash that ends a line made spaces, and where a comment
@@ -302,12 +333,18 @@ fn blank(source: &str) -> (String, Option<usize>) {
         at = start + end;
     }
     out.push_str(&source[at..]);
-    let mut joined = out.replace("\\\n", "  ");
+    (join(&out), unterminated)
+}
+
+/// The text with a backslash that ends a line made spaces, the line's end with it: as Windows
+/// writes one too.
+fn join(source: &str) -> String {
+    let mut joined = source.replace("\\\r\n", "   ").replace("\\\n", "  ");
     if joined.ends_with('\\') {
         joined.pop();
         joined.push(' ');
     }
-    (joined, unterminated)
+    joined
 }
 
 impl Preprocessor<'_> {
@@ -465,7 +502,7 @@ impl Preprocessor<'_> {
             }
             let number = match self.str(token) {
                 "__LINE__" => Some(token.at.line),
-                "__VERSION__" => Some(self.out.version as i64),
+                "__VERSION__" => Some(self.out.named as i64),
                 "__FILE__" => Some(token.at.string),
                 _ => None,
             };
@@ -486,6 +523,8 @@ impl Preprocessor<'_> {
             let inner = Hidden { name: &name, outer: hidden };
             let body: Vec<Raw> = found.body.iter().map(|&raw| Raw { at: token.at, ..raw }).collect();
             let Some(params) = found.params.clone() else {
+                let parts = body.iter().map(|&part| vec![part]).collect();
+                let body = self.pasted(&body, parts);
                 let made = self.expand(body, Some(&inner), false);
                 prepend(&mut queue, made);
                 continue;
@@ -504,6 +543,8 @@ impl Preprocessor<'_> {
                 self.error(token.at, format!("'{name}' : unterminated macro invocation"));
                 continue;
             };
+            // One parameter given nothing is given nothing, not too few.
+            let args = if args.is_empty() && params.len() == 1 { vec![Vec::new()] } else { args };
             if args.len() != params.len() {
                 self.error(
                     token.at,
@@ -515,22 +556,75 @@ impl Preprocessor<'_> {
                 );
                 continue;
             }
+            let whole = args.clone();
             let args: Vec<Vec<Raw>> =
                 args.into_iter().map(|arg| self.expand(arg, hidden, false)).collect();
-            let mut substituted = Vec::new();
-            for part in body {
+            let mut parts = Vec::with_capacity(body.len());
+            for (at, &part) in body.iter().enumerate() {
                 let index = (part.kind == RawKind::Ident)
                     .then(|| params.iter().position(|&p| self.str(p) == self.str(part)))
                     .flatten();
-                match index {
-                    Some(k) => substituted.extend_from_slice(&args[k]),
-                    None => substituted.push(part),
-                }
+                // What is pasted is not expanded first.
+                let pasted = self.is(body.get(at + 1), "##")
+                    || at > 0 && self.is(body.get(at - 1), "##");
+                parts.push(match index {
+                    Some(k) if pasted => whole[k].clone(),
+                    Some(k) => args[k].clone(),
+                    None => vec![part],
+                });
             }
+            let substituted = self.pasted(&body, parts);
             let made = self.expand(substituted, Some(&inner), false);
             prepend(&mut queue, made);
         }
         out
+    }
+
+    /// A macro's body made one list, the tokens on both sides of each `##` one; `parts` is what
+    /// each of its tokens came to.
+    fn pasted(&mut self, body: &[Raw], parts: Vec<Vec<Raw>>) -> Vec<Raw> {
+        let mut made: Vec<Raw> = Vec::new();
+        // Whether there is something before the `##` to paste to.
+        let (mut glue, mut something) = (false, false);
+        for (&part, tokens) in body.iter().zip(parts) {
+            if self.is(Some(&part), "##") && self.out.profile != Some(Profile::Es) {
+                glue = true;
+                continue;
+            }
+            let mut tokens = tokens.into_iter();
+            if let (true, true, Some(left)) = (glue, something, made.last().copied()) {
+                if let Some(right) = tokens.next() {
+                    made.pop();
+                    made.extend(self.paste(left, right));
+                }
+            } else {
+                something = false;
+            }
+            let before = made.len();
+            made.extend(tokens);
+            something |= made.len() > before;
+            glue = false;
+        }
+        made
+    }
+
+    /// Two tokens as one, or as they are where that is none.
+    fn paste(&mut self, left: Raw, right: Raw) -> Vec<Raw> {
+        let start = self.text.len();
+        let text: String = [self.str(left), self.str(right)].concat();
+        let first = text.as_bytes()[0];
+        let word = text.bytes().all(|b| ident_part(b) || (b == b'.' && !ident_start(first)));
+        let kind = if word && ident_start(first) {
+            RawKind::Ident
+        } else if word {
+            RawKind::Number
+        } else if PUNCTUATORS.contains(&&*text) {
+            RawKind::Punct
+        } else {
+            return vec![left, right];
+        };
+        self.text.push_str(&text);
+        vec![Raw { kind, painted: false, start, len: text.len(), at: left.at }]
     }
 
     /// A call's arguments after its parenthesis; None where it has no end.
@@ -571,6 +665,10 @@ impl Preprocessor<'_> {
             if tokens.is_empty() {
                 continue;
             }
+            if self.is(tokens.first(), "##") && self.active() {
+                self.error(tokens[0].at, "'#' : invalid directive".into());
+                continue;
+            }
             if !self.is(tokens.first(), "#") {
                 if self.active() {
                     self.anything_seen = true;
@@ -591,14 +689,16 @@ impl Preprocessor<'_> {
                 RawKind::Ident => Kind::Ident,
                 RawKind::Number if is_integer(text) => Kind::Int,
                 RawKind::Number if float(text).is_some() => Kind::Float,
-                RawKind::Punct if text != "#" => Kind::Punct,
+                RawKind::Punct if !text.starts_with('#') => Kind::Punct,
                 _ => {
                     let message = match token.kind {
                         RawKind::Number => format!("'{text}' : invalid number"),
                         RawKind::Other => format!("'{text}' : invalid character"),
                         _ => "'#' : unexpected outside a directive".into(),
                     };
-                    self.error(token.at, message);
+                    // A `##` is two of them.
+                    let times = if text == "##" { 2 } else { 1 };
+                    (0..times).for_each(|_| self.error(token.at, message.clone()));
                     continue;
                 }
             };
@@ -710,6 +810,7 @@ impl Preprocessor<'_> {
             return self.error(hash, "#version needs a number".into());
         }
         let asked = decimal(self.str(rest[0]));
+        if self.version_of_es(rest, asked, hash) { return; }
         let Some(&version) = versions.iter().find(|&&one| one as i64 == asked) else {
             let known: Vec<String> =
                 versions.iter().map(|v| format!("{}.{:02}", v / 100, v % 100)).collect();
@@ -721,7 +822,7 @@ impl Preprocessor<'_> {
                 ),
             );
         };
-        self.out.version = version;
+        (self.out.version, self.out.named) = (version, version);
         let mut profile = Profile::Core;
         if let Some(&named) = rest.get(1) {
             let text = self.str(named);
@@ -748,6 +849,39 @@ impl Preprocessor<'_> {
             for name in ["GL_core_profile", "GL_compatibility_profile"] {
                 let body = vec![self.made(1, hash)];
                 self.macros.insert(name.into(), Macro { params: None, predefined: true, body });
+            }
+        }
+    }
+
+    /// A version of OpenGL ES, which 4.1, 4.3 and 4.5 take beside their own: read as the desktop's
+    /// that has all of it.
+    fn version_of_es(&mut self, rest: &[Raw], asked: i64, hash: Pos) -> bool {
+        let named = rest.get(1).is_some_and(|&one| self.str(one) == "es");
+        let version = match asked {
+            100 if rest.len() == 1 => 120,
+            300 if named => 420,
+            310 | 320 if named => 450,
+            _ => return false,
+        };
+        (self.out.version, self.out.named) = (version, asked as u32);
+        self.out.profile = Some(Profile::Es);
+        self.name_extensions(true);
+        for name in ["GL_ES", "GL_FRAGMENT_PRECISION_HIGH"] {
+            let body = vec![self.made(1, hash)];
+            self.macros.insert(name.into(), Macro { params: None, predefined: true, body });
+        }
+        true
+    }
+
+    /// A macro for each extension there is; OpenGL ES has others.
+    fn name_extensions(&mut self, es: bool) {
+        let at = Pos { string: 0, line: 1 };
+        for &name in self.supported {
+            if versions::named(name, es) {
+                let body = vec![self.made(1, at)];
+                self.macros.insert(name.into(), Macro { params: None, predefined: true, body });
+            } else {
+                self.macros.remove(name);
             }
         }
     }
@@ -881,7 +1015,8 @@ impl Preprocessor<'_> {
         }
         let reported = self.out.diagnostics.len();
         let tokens = self.expand(resolved, None, false);
-        let mut e = Expression { p: self, tokens: &tokens, at: 0, hash, failed: false, depth: 0 };
+        let mut e = Expression { p: self, tokens: &tokens, at: 0, hash, failed: false,
+            depth: 0, idle: false };
         let value = e.conditional();
         let failed = e.failed || e.at != tokens.len();
         if failed && self.out.diagnostics.len() == reported {
@@ -905,6 +1040,8 @@ struct Expression<'a, 'b> {
     hash: Pos,
     failed: bool,
     depth: u32,
+    /// Inside what the operand before decided: it is read, and nothing in it is wrong.
+    idle: bool,
 }
 
 /// How tightly a binary operator binds, 0 for what is none.
@@ -969,7 +1106,17 @@ impl Expression<'_, '_> {
             }
             let op: Box<str> = self.peek().into();
             self.at += 1;
+            let idle = self.idle;
+            self.idle |= match &*op {
+                "&&" => a == 0,
+                "||" => a != 0,
+                _ => false,
+            };
             let b = self.binary(level + 1);
+            self.idle = idle;
+            if matches!(&*op, "/" | "%") && b == 0 && self.idle {
+                continue;
+            }
             if matches!(&*op, "/" | "%") && b == 0 {
                 let message = "division by zero in a preprocessor expression";
                 self.p.error(self.hash, message.into());
@@ -1041,6 +1188,9 @@ impl Expression<'_, '_> {
             return to_int(integer(text.trim_end_matches(['u', 'U'])).unwrap_or(0.));
         }
         if token.kind == RawKind::Ident {
+            if self.idle || self.p.out.profile != Some(Profile::Es) {
+                return 0;
+            }
             let message =
                 format!("'{text}' : undefined identifier in a preprocessor expression");
             self.p.error(token.at, message);

@@ -492,6 +492,15 @@ export function createTextureTools(host){
         },
     });
 
+    /** @param {number[]} args @param {any} [thread]  whose call it answers, given past an await */
+    const checkCube = ([device, sizeAt, levelsAt, usage, formatAt],
+        thread = host.currentThread?.())=>
+        (device === 0 || !host.callGuest || !host.heap ? D3DERR_INVALIDCALL
+            : cubeRequirements(device, given(sizeAt), given(levelsAt), usage >>> 0,
+                given(formatAt), thread).then(found=>
+                answered(found, [[sizeAt, 'width'], [levelsAt, 'levels'],
+                    [formatAt, 'format']])));
+
     return {
         D3DXGetVertexShaderProfile: profileOf('LPCSTR D3DXGetVertexShaderProfile('
             + 'LPDIRECT3DDEVICE9 pDevice)', 'vs'),
@@ -522,16 +531,8 @@ export function createTextureTools(host){
                 + 'UINT *pSize, UINT *pNumMipLevels, DWORD Usage, D3DFORMAT *pFormat, '
                 + 'D3DPOOL Pool)',
             /** @param {number[]} args */
-            handler: ([device, sizeAt, levelsAt, usage, formatAt])=>{
-                if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return cubeRequirements(wholeAddress(device), given(sizeAt), given(levelsAt),
-                    usage >>> 0, given(formatAt), host.currentThread?.()).then(found=>
-                    answered(found, [[sizeAt, 'width'], [levelsAt, 'levels'],
-                        [formatAt, 'format']]));
-            },
+            handler: args=>checkCube(args),
+            work: checkCube,
         },
 
         D3DXCheckVolumeTextureRequirements: {

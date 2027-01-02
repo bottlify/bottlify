@@ -280,7 +280,8 @@ void main() { c = vec4(vec3(r) + vec3(i), 1.0); }`));
     const { vertex } = emit(program);
     assert.match(vertex.code, /\(u32\(\) - bitcast<u32>|\(u32\(\) - vu\.u_u\.x\)/,
         'a uint negated as 0 - u');
-    assert.match(vertex.code, /<< vec3u\(vu\.u_s\.x\)\)/, 'a scalar int count, made unsigned');
+    assert.match(vertex.code, /<< vec3u\(u32\(vu\.u_s\.x\)\)\)/,
+        'a scalar int count, made unsigned');
     assert.match(vertex.code, /\(vec3i\(1i, 1i, 1i\) & vec3i\(3i\)\)|vec3i\(1i, 1i, 1i\)/,
         'a scalar beside a vector made a vector');
     assert.match(vertex.code, />> vec3u\(1u\)\)/);

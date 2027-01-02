@@ -1,0 +1,107 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What GLSL computes, by the numbers of its specification: a program for each rule that the two
+ * renderers of ours had wrong alike, so that holding one against the other said nothing. Each is
+ * drawn by the renderer in Rust into a target of floats and a pixel of it compared with the value
+ * written here.
+ *
+ *     node tools/gates/gl-values-gate.mjs [--headed]
+ *
+ * Exits 1 on any other number, a program refused, an error of the GPU's, or anything said.
+ */
+
+import { onGatePage } from './gate-page.mjs';
+import { isMain } from '../lib/common.mjs';
+
+const TOLERANCE = 1e-5;
+/** What the uniforms are given (`gl-values-draw.mjs`). */
+const GIVEN = 'uniform float f; uniform vec2 v2; uniform vec3 v3; uniform vec4 v4; uniform int i;'
+    + ' uniform ivec4 iv4; ';
+
+/** @param {number} version @param {string} body  leaves a colour in r @param {string} [declared]
+ * @returns {[number, string, string]} */
+const of = (version, body, declared = '')=>[version, body, declared];
+
+/** By name: a version, what main does and what is declared; and the pixel. v4 is .75 .25 .5 1.5,
+ * iv4 1 2 3 0, and the pixel the fourth of its row and the sixth from the bottom, of eight.
+ * @type {[string, [number, string, string], number[]][]} */
+const CASES = [
+    // 5.5: the right side is a value, whatever the left one overwrites of it.
+    ['v.xy = v.yx', of(110, 'r = v4; r.xy = r.yx;'), [0.25, 0.75, 0.5, 1.5]],
+    ['v.xyz = v.zxy', of(330, 'r = v4; r.xyz = r.zxy;'), [0.5, 0.75, 0.25, 1.5]],
+    ['a member turned', of(120, 's.a = v4; s.a.wzyx = s.a; r = s.a;', 'struct S { vec4 a; } s;'),
+        [1.5, 0.5, 0.25, 0.75]],
+    ['an element of an array turned', of(110, 'vec2 a[2]; a[1] = v2; a[1].xy = a[1].yx;'
+        + 'r = a[1].xyxy;'), [0.25, 0.75, 0.25, 0.75]],
+    ['a swizzle of a swizzle', of(110, 'r = v4; r.wzyx.xy = vec2(7., 8.);'), [0.75, 0.25, 8, 7]],
+    ['an element of a swizzle', of(130, 'r = v4; r.zyx[i] = 7.; r.xyz[0] = 9.;'), [9, 7, 0.5, 1.5]],
+    // 5.9: a vector is shifted by a scalar, of either sign.
+    ['ivec4 >> int', of(130, 'r = vec4((iv4 * 8) >> i);'), [4, 8, 12, 0]],
+    ['ivec4 << uint', of(130, 'r = vec4(iv4 << 2u);'), [4, 8, 12, 0]],
+    ['uvec4 <<= int', of(130, 'uvec4 a = uvec4(iv4); a <<= i + 1; r = vec4(a);'), [4, 8, 12, 0]],
+    // 7.1: a depth written where nothing keeps one.
+    ['gl_FragDepth with no depth', of(110, 'r = v4; gl_FragDepth = .5;'), [0.75, 0.25, 0.5, 1.5]],
+    // 4.4.1.3.
+    ['gl_FragCoord', of(150, 'r = vec4(gl_FragCoord.xy, 0., 1.);'), [3.5, 5.5, 0, 1]],
+    ['gl_FragCoord from the top', of(150, 'r = vec4(gl_FragCoord.xy, 0., 1.);',
+        'layout(origin_upper_left) in vec4 gl_FragCoord;'), [3.5, 2.5, 0, 1]],
+    ['gl_FragCoord of whole pixels', of(150, 'r = vec4(gl_FragCoord.xy, 0., 1.);',
+        'layout(origin_upper_left, pixel_center_integer) in vec4 gl_FragCoord;'), [3, 2, 0, 1]],
+    // 4.1.7 and 4.1.9.
+    ['a sampler in a structure', of(110, 'r = texture2D(q.t, vec2(.1)) * q.a;',
+        'struct S { sampler2D t; vec4 a; }; uniform S q;'), [15 / 255, 2.5 / 255, 2.5 / 255, 1.5]],
+    ['samplers in an array of structures', of(330, 'r = texture(q[1].t, vec2(.1)) * q[i].a;',
+        'struct S { sampler2D t; vec4 a; }; uniform S q[2];'), [15 / 255, 2.5 / 255, 2.5 / 255, 1.5]],
+    ['an array of arrays', of(430, 'r = q[1][i] + q[0][2];', 'uniform vec4 q[2][3];'),
+        [1.5, 0.5, 1, 3]],
+    // 4.3.5: the value a uniform has before it is set is its initializer's.
+    ['a shader\'s own built-in', of(120, 'r = vec4(max(f, 1.));',
+        'float max(float a, float b) { return a + b; }'), [1.75, 1.75, 1.75, 1.75]],
+];
+
+/** @param {[string, [number, string, string], number[]]} one */
+function programOf([name, [version, body, declared]]){
+    const late = version >= 130;
+    return { name, vertex: `#version ${version}\n${late ? 'in' : 'attribute'} vec4 p;
+        void main() { gl_Position = p; }`,
+    fragment: `#version ${version}\n${GIVEN}${declared}\n${late ? 'out vec4 colour;' : ''}
+        void main() { vec4 r; ${body} ${late ? 'colour' : 'gl_FragColor'} = r; }` };
+}
+
+function pageRunner(){
+    const page = /** @type {any} */ (globalThis);
+    page.drawValues = async(/** @type {any[]} */ programs)=>{
+        const { values } = await import('/sandbox/gl-values-draw.mjs');
+        return values(programs);
+    };
+}
+
+async function main(){
+    let wrong = 0;
+    await onGatePage([pageRunner], async call=>{
+        const all = await call('drawValues', CASES.map(programOf));
+        CASES.forEach(([name, , wanted], k)=>{
+            const { pixel, refused, said } = all[k];
+            const same = pixel && wanted.every((value, at)=>Math.abs(value - pixel[at])
+                <= TOLERANCE * Math.max(1, Math.abs(value)));
+            if (!same || said.length > 0)
+            {
+                wrong++;
+                console.log(`${name}: ${refused ?? `${pixel} for ${wanted}`} ${said.join('; ')}`);
+            }
+        });
+    });
+    console.log(`values of GLSL in Rust: ${CASES.length - wrong} of ${CASES.length} as the`
+        + ' specification has them');
+    process.exitCode = wrong === 0 ? 0 : 1;
+}
+
+if (isMain(import.meta.url))
+{
+    await main();
+}

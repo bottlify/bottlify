@@ -41,7 +41,7 @@ function filterFor(asked, { width, height, depth }){
 
 /**
  * @param {import('./texture-tools.js').TextureToolsHost} host
- * @param {(args: number[]) => number | Promise<number>} loadSurface  D3DXLoadSurfaceFromSurface.
+ * @param {import('./surface-scene.js').LoadSurface} loadSurface  D3DXLoadSurfaceFromSurface.
  */
 export function createFilterTexture(host, loadSurface){
     const { lockedBox, lockedRect, method } = createDeviceCalls(host);
@@ -107,7 +107,7 @@ export function createFilterTexture(host, loadSurface){
         await method(thread, device, DEVICE.StretchRect, [above, 0, below, 0,
             picked ? D3DTEXF_POINT : D3DTEXF_LINEAR]) === D3D_OK ? D3D_OK
             : (await loadSurface([below, 0, 0, above, 0, 0,
-                picked ? FILTER.POINT : FILTER.BOX, 0])) >>> 0);
+                picked ? FILTER.POINT : FILTER.BOX, 0], thread)) >>> 0);
 
     /** @param {any} thread @param {number[]} held @param {number} at */
     const letGo = async(thread, held, at)=>{
@@ -250,18 +250,16 @@ export function createFilterTexture(host, loadSurface){
         return D3D_OK;
     };
 
+    /** @param {number[]} args @param {any} [thread]  whose call it answers, given past an await */
+    const filterTexture = ([texture, , source, filter], thread = host.currentThread?.())=>
+        (texture === 0 || !host.callGuest || !host.heap
+            || (filter >>> 0 !== D3DX_DEFAULT && !validFilter(filter)) ? D3DERR_INVALIDCALL
+            : textureWork(guest, work=>filtered(texture, source, filter, thread, work)));
     return {
         sig: 'HRESULT D3DXFilterTexture(LPDIRECT3DBASETEXTURE9 pBaseTexture, '
             + 'const PALETTEENTRY *pPalette, UINT SrcLevel, DWORD MipFilter)',
         /** @param {number[]} args */
-        handler: ([texture, , source, filter])=>{
-            if (texture === 0 || !host.callGuest || !host.heap
-                || (filter >>> 0 !== D3DX_DEFAULT && !validFilter(filter)))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const thread = host.currentThread?.();
-            return textureWork(guest, work=>filtered(texture, source, filter, thread, work));
-        },
+        handler: args=>filterTexture(args),
+        work: filterTexture,
     };
 }

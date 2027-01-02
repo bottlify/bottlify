@@ -1070,10 +1070,10 @@ test('x64 volume upload and fill preserve the object, lock and callback pointers
         setBytes(at >>> 0, bytes);
     };
     r.host.callGuest = async request=>{
-        const { entry, args } = request;
+        const { entry, args, thread } = request;
         if (entry === fill + high)
         {
-            return callGuest({ entry: fill, args });
+            return callGuest({ entry: fill, args, thread });
         }
         assert.notEqual(entry, fill, 'the function pointer was truncated');
         const result = await callGuest(request);

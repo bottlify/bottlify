@@ -22,7 +22,7 @@ async function setup(pointerSize, asked = [64, 0, D3DFMT_A8R8G8B8, 1, D3DFMT_D16
     /** @type {number[][]} */
     const filtered = [];
     const maps = createRenderToEnvMap(r.host, { loadSurface: ()=>0,
-        checkCube: createTextureTools(r.host).D3DXCheckCubeTextureRequirements.handler,
+        checkCube: createTextureTools(r.host).D3DXCheckCubeTextureRequirements.work,
         filterTexture: args=>{
             filtered.push(args);
             return 0;

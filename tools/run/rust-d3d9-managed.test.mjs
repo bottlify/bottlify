@@ -14,6 +14,7 @@ import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-cor
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 import { resources } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
+import { DEVICE_RING_BYTES } from '../../modules/core/src/layers/graphics/seam/block.js';
 import { D3DPOOL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
@@ -129,11 +130,24 @@ test('a packet may sample the old region before marking the new one', t=>{
     assert.deepEqual(send(draw), []);
 });
 
-test('a rejected packet does not mark a managed mip or submit an earlier draw', t=>{
-    const { send, texture, events } = setup(t);
+test('a run as long as a device\'s ring where a worker plays it in place is played', t=>{
+    const { send, texture, device, copied } = setup(t);
+    assert.ok(device.countedBy.input.byteLength >= DEVICE_RING_BYTES * 2);
+    const ends = [...draw, mark, ...draw];
+    // D3DRS_LIGHTING set over and over, 16 bytes each, up to the ring's end.
+    const room = DEVICE_RING_BYTES * 2 - ends.flat().length * 4;
+    const many = Array.from({ length: Math.floor(room / 16) },
+        (_, i)=>record('SetRenderState', 137, i & 1));
+    assert.deepEqual([...send([...draw, ...many, mark, ...draw], [texture]), ...copied()],
+        part(10));
+    assert.deepEqual(send(draw), []);
+});
+
+test('a region refused marks nothing of a managed mip, and the one before it is marked', t=>{
+    const { send, texture, copied } = setup(t);
     const invalid = record('Texture.AddDirtyRect', 1, 1, 16, 16, 17, 17);
-    assert.throws(()=>send([...draw, mark, invalid], [texture, texture]), /D3D9 error -1/);
-    assert.deepEqual(events, []);
+    assert.deepEqual(send([...draw, mark, invalid, ...draw], [texture, texture]), []);
+    assert.deepEqual(copied(), part(10));
     assert.deepEqual(send(draw), []);
 });
 

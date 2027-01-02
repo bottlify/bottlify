@@ -63,7 +63,7 @@ import { createRestartableFunctions } from './mbstate.js';
 import { createGlobals, EINVAL } from './globals.js';
 import { IOINFO_EXPORT, O_BINARY, createDescriptors, createIoFunctions, ioinfoExport }
     from './io.js';
-import { withPipes } from './pipes.js';
+import { withOwnNodes } from './own-nodes.js';
 import { createEnvironment } from './environ.js';
 import { createMultiBytePage } from './mbcs.js';
 import { createLocaleFunctions } from './locale.js';
@@ -706,9 +706,9 @@ export function createMsvcrtFunctions(host){
 
     // The descriptor table the low-level calls hand out numbers from and the
     // streams stand on, so `_fileno(f)` is a number `_read` accepts.
-    // The volume with `_pipe`'s pipes in it, which the descriptors and
-    // streams on one read and write as they do a file.
-    const files = host.files ? withPipes(host.files) : null;
+    // The volume with `_pipe`'s pipes and the null device in it, which the
+    // descriptors and streams on one read and write as they do a file.
+    const files = host.files ? withOwnNodes(host.files) : null;
     const rows = files && host.allocate && host.compareExchange && host.changes
         ? createStreamRows({ guest: host.guest, allocate: host.allocate, files,
             compareExchange: host.compareExchange, changes: host.changes }) : undefined;

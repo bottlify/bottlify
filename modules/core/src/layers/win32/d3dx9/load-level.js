@@ -209,12 +209,12 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
     };
 
     /**
-     * @param {Work} work @param {string} api @param {Kind} kind @param {number} dest
+     * @param {Work} work @param {string} api @param {any} thread  The caller's, taken before
+     *     anything is awaited. @param {Kind} kind @param {number} dest
      * @param {number} destAt  Its rectangle or box, or 0. @param {How} asked @param {Origin} origin
      * @returns {Promise<number>}
      */
-    const into = async(work, api, kind, dest, destAt, asked, origin)=>{
-        const thread = host.currentThread?.();
+    const into = async(work, api, thread, kind, dest, destAt, asked, origin)=>{
         // The bridge places a call into the guest below the host call in flight,
         // and this one is in flight only once its handler has returned its promise.
         await null;
@@ -420,11 +420,12 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
                 palette: paletteAt(palette) };
     };
 
-    /** @param {Kind} kind @param {string} api @returns {(args: number[]) => any} */
-    const loadFromLevel = (kind, api)=>args=>{
+    /** @param {Kind} kind @param {string} api
+     * @returns {(args: number[], thread?: any) => any}  `thread`: given past an await. */
+    const loadFromLevel = (kind, api)=>(args, thread = host.currentThread?.())=>{
         const [dest, , destAt, source, palette, sourceAt, filter, key] = args.map(wholeAddress);
         const how = howOf(filter, key, palette, dest, source);
-        return how ? textureWork(guest, work=>into(work, api, kind, dest, destAt, how,
+        return how ? textureWork(guest, work=>into(work, api, thread, kind, dest, destAt, how,
             fromLevel(api, kind, source, sourceAt, dest, destAt))) : D3DERR_INVALIDCALL;
     };
 
@@ -433,7 +434,8 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
         const [dest, , destAt, bits, format, pitch, ...rest] = args.map(wholeAddress);
         const [slicePitch, palette, sourceAt, filter, key] = kind.volume ? rest : [0, ...rest];
         const how = howOf(filter, key, palette, dest, bits, sourceAt);
-        return how ? textureWork(guest, work=>into(work, api, kind, dest, destAt, how,
+        const thread = host.currentThread?.();
+        return how ? textureWork(guest, work=>into(work, api, thread, kind, dest, destAt, how,
             fromMemory(format, regionAt(sourceAt, kind.volume), { bits, pitch, slicePitch })))
             : D3DERR_INVALIDCALL;
     };
@@ -455,13 +457,14 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
             return D3DERR_INVALIDCALL;
         }
         const region = sourceAt === 0 ? null : regionAt(sourceAt, kind.volume);
+        const thread = host.currentThread?.();
         return found(bytes=>textureWork(guest, async work=>{
             const image = await firstLevelOf(work, api, bytes, kind.volume);
             if (typeof image === 'number')
             {
                 return image;
             }
-            return into(work, api, kind, dest, destAt, { ...how,
+            return into(work, api, thread, kind, dest, destAt, { ...how,
                 palette: image.level.palette ?? null }, {
                 ...fromImage(image.level, region),
                 area: async(method, scratch)=>{
@@ -490,8 +493,9 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
         const add = (from, made)=>{
             exports[`D3DXLoad${name}From${from}`] = made;
         };
+        const load = loadFromLevel(kind, `D3DXLoad${name}From${name}`);
         add(name, { sig: signature(name, `${object} pSrc${name}`, SOURCE_PALETTE),
-            handler: loadFromLevel(kind, `D3DXLoad${name}From${name}`) });
+            handler: (/** @type {number[]} */ args)=>load(args) });
         add('Memory', { sig: signature('Memory', 'LPCVOID pSrcMemory, D3DFORMAT SrcFormat, '
             + `UINT SrcPitch${kind.volume ? ', UINT SrcSlicePitch' : ''}`, SOURCE_PALETTE),
         handler: loadFromMemory(kind, `D3DXLoad${name}FromMemory`) });
@@ -513,6 +517,6 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
                 found: use=>sources.resource(resource, module, id, text, use) }), 2) });
         }
     }
-    return { exports, loadSurface: exports.D3DXLoadSurfaceFromSurface.handler,
+    return { exports, loadSurface: loadFromLevel(FLAT, 'D3DXLoadSurfaceFromSurface'),
         loadSurfaceFromMemory: exports.D3DXLoadSurfaceFromMemory.handler };
 }

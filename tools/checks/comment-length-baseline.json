@@ -753,7 +753,6 @@
  "modules/core/src/layers/win32/msvcrt/msvcp80.js": 1,
  "modules/core/src/layers/win32/msvcrt/msvcr80.js": 2,
  "modules/core/src/layers/win32/msvcrt/paths.js": 4,
- "modules/core/src/layers/win32/msvcrt/pipes.js": 1,
  "modules/core/src/layers/win32/msvcrt/process.js": 2,
  "modules/core/src/layers/win32/msvcrt/scan.js": 4,
  "modules/core/src/layers/win32/msvcrt/second-names.js": 1,

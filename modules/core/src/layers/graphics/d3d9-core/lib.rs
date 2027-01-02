@@ -18,6 +18,7 @@ mod combiner;
 mod declarations;
 mod fixed;
 mod legacy;
+use legacy::{OBJECTS7, OBJECTS8};
 mod process;
 mod reached;
 mod regions;
@@ -89,6 +90,8 @@ extern "C" {
         bindings: *const Bindings,
     );
     fn submit();
+    // A queued command left out: its slot, the error and which of its packet it is.
+    fn refused(slot: u32, code: i32, command: u32);
 }
 
 /// What of a draw is no small integer, read in place by `adapter.mjs` (`DRAW_WORDS`): as arguments
@@ -150,8 +153,10 @@ pub const SHADER: &str = concat!(
     fixed_pair!("Volume", "Cube", "volumeFirst", "cubeSecond"),
     fixed_pair!("Volume", "Volume", "volumeFirst", "volumeSecond"),
 );
-const WORDS: usize = 512 * 1024;
-const MAX_INPUT: usize = WORDS / 2;
+/// A run may be the whole of a device's ring, which is 2 MiB where a worker plays it in place
+/// (`createShadow`), and what it makes is laid after it.
+const MAX_INPUT: usize = 512 * 1024;
+const WORDS: usize = MAX_INPUT * 2;
 const MAX_OPS: usize = 4096;
 /// Records of an input that name an object and a value more: no list of such fills.
 const MAX_NAMING: usize = MAX_INPUT / 4;
@@ -802,11 +807,25 @@ static mut VERTEX_SENT: [f64; 4] = [0.; 4];
 pub extern "C" fn vertex_sent() -> *const f64 {
     addr_of!(VERTEX_SENT).cast()
 }
+// What a program's reads take of each sampler beside WebGPU's (`Sampling` in translate.rs).
+fn samplings(samplers: &[[u32; 14]], out: &mut [u32]) {
+    for (row, sampler) in out.chunks_exact_mut(targets::SAMPLING).zip(samplers) {
+        for (to, shift) in row.iter_mut().zip([16, 8, 0, 24]) {
+            *to = ((sampler[4] >> shift & 255) as f32 / 255.0).to_bits();
+        }
+        for axis in 0..3 {
+            row[4 + axis] = (sampler[1 + axis] == 5) as u32;
+        }
+        // As far as hardware moves a level.
+        let bias = f32::from_bits(sampler[8]);
+        row[7] = if bias.is_finite() { bias.clamp(-16., 16.).to_bits() } else { 0 };
+    }
+}
 impl Batch<'_> {
     // At most two aligned blocks per draw (globals, VS, PS). The largest
     // pair is a fully lit fixed fragment and a VS with all aux registers.
-    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80 + 16)
-        + 2 * fixed::CLIP_WORDS + 2 * 63;
+    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80)
+        + 20 * targets::SAMPLING + 2 * fixed::CLIP_WORDS + 2 * 63;
 
     unsafe fn emit_part(&self) {
         for (all, sent) in (*addr_of_mut!(VERTEX_SENT)).iter_mut().zip(self.sent) {
@@ -1121,7 +1140,7 @@ impl Batch<'_> {
                     let bump = if j > 0 && chain.sources[j - 1] + 1 == i { prev[1] } else { 0 };
                     let at = at + fixed::LIGHTS + planes + j * 12;
                     self.tail[at..at + 12].copy_from_slice(&[
-                        b.samplers[i] & !(3 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
+                        b.samplers[i] & !(7 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
                         mirror | key(i)?, bump, prev[22], prev[23],
                         prev[7], prev[8], prev[9], prev[10],
@@ -1143,7 +1162,7 @@ impl Batch<'_> {
                 self.numeric.render[60],
                 t[32],
                 sampler[4],
-                b.samplers[first] & !(3 << 29),
+                b.samplers[first] & !(7 << 29),
                 t[11],
                 if b.textures[first] == 0 { 0 } else { textures::lookup(b.textures[first])?.lod },
                 if bias.is_finite() { bias.to_bits() } else { 0 },
@@ -1171,7 +1190,7 @@ impl Batch<'_> {
                     v[32],
                     v[11],
                     sampler[4],
-                    b.samplers[next] & !(3 << 29),
+                    b.samplers[next] & !(7 << 29),
                     v[28],
                     0,
                     if b.textures[next] == 0 { 0 } else { textures::lookup(b.textures[next])?.lod },
@@ -1271,7 +1290,8 @@ impl Batch<'_> {
             let aux = self.stages.vs.aux;
             let clip = self.clip_mask();
             let registers = words + 8 + stages::aux_words(aux);
-            let size = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            let clipped = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            let size = clipped + targets::SAMPLING * self.state.bindings.sampled(true);
             self.sent[2] += size * 4;
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
@@ -1296,8 +1316,9 @@ impl Batch<'_> {
                 );
             }
             if clip != 0 {
-                self.fixed.clip_planes(&mut self.tail[pos + registers..pos + size], clip, None);
+                self.fixed.clip_planes(&mut self.tail[pos + registers..pos + clipped], clip, None);
             }
+            samplings(&self.numeric.samplers[16..], &mut self.tail[pos + clipped..pos + size]);
             let at = self.settled(1, before, at);
             self.stages.vs.offset = Some(at * 4);
             at * 4
@@ -1325,9 +1346,8 @@ impl Batch<'_> {
             let aux = self.stages.ps.aux;
             let bumps = stages::bump_count(aux);
             let registers = words + 4 + stages::aux_words(aux) + 8 * bumps;
-            let biased = self.state.bindings.biased();
             let fogged = registers + 8 * self.state.bindings.fog as usize;
-            let size = fogged + 16 * biased as usize;
+            let size = fogged + targets::SAMPLING * self.state.bindings.sampled(false);
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
@@ -1389,11 +1409,7 @@ impl Batch<'_> {
                     &[16, 8, 0, 24].map(|i| (((rgb >> i) & 255u32) as f32 / 255.0).to_bits()),
                 );
             }
-            if biased {
-                for (to, sampler) in self.tail[pos + fogged..pos + size].iter_mut().zip(&self.numeric.samplers) {
-                    *to = if f32::from_bits(sampler[8]).is_finite() { sampler[8] } else { 0 };
-                }
-            }
+            samplings(&self.numeric.samplers, &mut self.tail[pos + fogged..pos + size]);
             let at = self.settled(2, before, at);
             self.stages.ps.offset = Some(at * 4);
             at * 4
@@ -2051,6 +2067,7 @@ impl Batch<'_> {
                 Ok(raw)
             }
         };
+        let undrawn = self.undrawn;
         let s = &mut self.state;
         match (slot, a) {
             (STRETCHRECT, [source, sr, dest, dr, filter, values @ ..]) if *filter <= 2 => {
@@ -2060,7 +2077,9 @@ impl Batch<'_> {
                     return Err(INVALID);
                 }
                 let (size, source_format) = targets::color(src, true)?;
-                let (destination_size, target_format) = targets::color(dst, false)?;
+                // What a copy goes into need not be a target: Direct3D 8's CopyRects takes what
+                // was drawn into any texture of its format.
+                let (destination_size, target_format) = targets::color(dst, true)?;
                 let from = targets::rect(size, *sr, values.get(..4).unwrap_or_default())?;
                 let to =
                     targets::rect(destination_size, *dr, values.get(4..).unwrap_or_default())?;
@@ -2085,6 +2104,7 @@ impl Batch<'_> {
                     // neither a render pass nor an upload of blit constants.
                     self.push(Op::Stretch(src, dst, from, to, 3 | by_copy, 0))?;
                 } else {
+                    targets::color(dst, false)?;
                     let base = self.reserve(4, 64)?;
                     let start = base - self.base;
                     let (read, size) = if by_copy != 0 {
@@ -2116,11 +2136,12 @@ impl Batch<'_> {
                 if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
                     self.uniform = None;
                 }
-                if *kind == 8 {
-                    self.stages.ps.offset = None;
+                let row = &mut self.numeric.samplers[i];
+                row[*kind as usize] = *value;
+                if s.bindings.sampler(*stage, *kind, *value, row)? {
+                    *(if i < 16 { &mut self.stages.ps.offset } else { &mut self.stages.vs.offset }) =
+                        None;
                 }
-                self.numeric.samplers[i][*kind as usize] = *value;
-                s.bindings.sampler(*stage, *kind, *value)?
             }
             (SETTEXTURESTAGESTATE, [stage, kind, value]) => {
                 let row = self
@@ -2457,16 +2478,19 @@ impl Batch<'_> {
             ) => return Err(INVALID),
             _ => return Err(UNSUPPORTED),
         }
-        if let Some(com) = changes {
+        // A draw left out unbinds nothing, as its state here stands.
+        if let Some(com) = changes.as_mut().filter(|_| undrawn == self.undrawn) {
             com.record(slot, a, index as u32, first)?;
         }
         Ok(())
     }
-    fn parse(&mut self, words: &[u32], external: usize, api: u32) -> Checked<i32> {
-        let mut at = 0;
-        let mut calls = 0;
-        let refs = self.ids.map_or(0, |ids| ids.len());
-        let mut changes = unsafe { com::begin() };
+    fn parse(&mut self, words: &[u32], part: Part, external: usize, api: u32) -> Checked<i32> {
+        unsafe { CARRIED_OUT = None };
+        let words = &words[..part.to];
+        let mut at = part.from;
+        let mut calls = part.calls;
+        let refs = part.objects + self.ids.map_or(0, |ids| ids.len());
+        let mut changes = unsafe { com::begin(part.changes) };
         while at < words.len() {
             let slot = words[at];
             unsafe {
@@ -2477,12 +2501,14 @@ impl Batch<'_> {
                 return Err(INVALID);
             }
             let next = at + bytes / 4;
+            unsafe { CARRIED_OUT = Some((at, refs - self.ids.map_or(0, |ids| ids.len()))) };
             let a = &words[at + 2..next];
             if api == 7 || api == 8 {
                 self.legacy(api, slot, a, at, calls, refs, &mut changes)?;
             } else {
                 self.issue(slot, a, at, calls, external, refs, &mut changes)?;
             }
+            unsafe { CARRIED_OUT = None };
             calls += 1;
             at = next;
         }
@@ -2537,6 +2563,43 @@ pub unsafe extern "C" fn reset_state(width: u32, height: u32, extended: u32) -> 
     0
 }
 static mut LAST: [u32; 3] = [0; 3];
+// The command being carried out, by its first word and the objects named before it: none where the
+// fault is the packet's own.
+static mut CARRIED_OUT: Option<(usize, usize)> = None;
+/// A stretch of a packet carried out at once: its words, and how many objects, calls and changes of
+/// the COM objects' come before it.
+#[derive(Clone, Copy)]
+struct Part {
+    from: usize,
+    to: usize,
+    objects: usize,
+    calls: i32,
+    changes: usize,
+}
+static mut LEAVES_OUT: bool = false;
+/// Has a queued command that is refused left out, told by `refused`, and the rest carried out.
+#[no_mangle]
+pub unsafe extern "C" fn leave_out_refused() {
+    LEAVES_OUT = true;
+}
+/// How many of a packet's objects a command names, or nothing for a slot of no command.
+fn objects_of(api: u32, slot: u32) -> Option<usize> {
+    let named = match api {
+        7 => OBJECTS7.get(slot as usize),
+        8 => OBJECTS8.get(slot as usize),
+        _ => AUDIT_SHAPE.get(slot as usize).filter(|s| s.0 != 255).map(|s| &s.1),
+    };
+    named.filter(|&&n| n != 255).map(|&n| n as usize)
+}
+/// A single call of the program's, which its refusal is answered to.
+#[no_mangle]
+pub unsafe extern "C" fn replay_one(api: u32, bytes: usize, count: usize) -> i32 {
+    if count > MAX_IDS || bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
+        return INVALID;
+    }
+    let ids = &(&*addr_of!(IDS))[..count];
+    run_parts(bytes / 4, Some(ids), 0, if api == 9 { 0 } else { api }, false)
+}
 #[no_mangle]
 pub extern "C" fn last_command() -> *const u32 {
     addr_of!(LAST).cast()
@@ -2610,7 +2673,7 @@ pub unsafe extern "C" fn replay_played(bytes: usize, count: usize) -> i32 {
     if count > MAX_IDS || bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, 9)
+    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), 0, 9, LEAVES_OUT)
 }
 /// Passed a byte length in the instance-owned input area. Returns the command count or
 /// a negative error. Host imports must be synchronous and must not re-enter this instance.
@@ -2622,7 +2685,7 @@ unsafe fn run(bytes: usize, ids: Option<&[u32]>) -> i32 {
     if bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, ids, false, 0, 0)
+    run_parts(bytes / 4, ids, 0, 0, LEAVES_OUT)
 }
 
 /// A single direct UP call. The adapter lends the validated vertex bytes
@@ -2636,12 +2699,53 @@ pub unsafe extern "C" fn replay_up(bytes: usize, vertex_bytes: usize) -> i32 {
     {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&[]), false, vertex_bytes, 0)
+    run_parts(bytes / 4, Some(&[]), vertex_bytes, 0, false)
 }
 
 // Ordinary packets validate and emit in one pass. Oversized live packets
 // reuse the fixed arena by replaying the immutable input once after validation.
-unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
+// Where `leaves_out`, a command refused is stepped over: what comes before it is carried out as a part
+// of its own, and the rest from after it, so each is read twice at most.
+unsafe fn run_parts(base: usize, ids: Option<&[u32]>, external: usize, api: u32,
+    leaves_out: bool) -> i32 {
+    UNDRAWN = 0;
+    REFUSED = [0; 6];
+    let named = ids.map_or(0, |ids| ids.len());
+    let mut part = Part { from: 0, to: base, objects: 0, calls: 0, changes: 0 };
+    let mut flags = 0;
+    while part.from < base || part.calls == 0 {
+        let result = run_part(base, part, ids.map(|all| &all[part.objects..]), false, external, api);
+        if result >= 0 {
+            return result | flags;
+        }
+        let Some((at, objects)) = CARRIED_OUT.filter(|_| leaves_out) else {
+            return result;
+        };
+        let [command, slot, _] = LAST;
+        let after = match objects_of(api, slot) {
+            Some(more) if ids.is_none() => objects + more,
+            Some(more) if objects + more <= named => objects + more,
+            _ => return result,
+        };
+        if at > part.from {
+            let before = Part { to: at, ..part };
+            let ids = ids.map(|all| &all[part.objects..objects]);
+            let carried = run_part(base, before, ids, false, external, api);
+            if carried < 0 {
+                return carried;
+            }
+            flags |= carried & (WITH_REFUSALS | MIXED_REFUSAL);
+            part.changes = com::count();
+        }
+        refused(slot, result, command);
+        part.from = at + WORD_ARENA[at + 1] as usize / 4;
+        part.objects = if ids.is_none() { 0 } else { after };
+        part.calls = command as i32 + 1;
+    }
+    com::begin(part.changes);
+    if part.objects < named { INVALID } else { part.calls | flags }
+}
+unsafe fn run_part(base: usize, part: Part, ids: Option<&[u32]>, emitting: bool,
     external: usize, api: u32) -> i32 {
     let (words, tail) = (&mut *addr_of_mut!(WORD_ARENA)).split_at_mut(base);
     let mut batch = Batch {
@@ -2676,7 +2780,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         undrawn: 0,
     };
     batch.buffers.begin_run();
-    let parsed = batch.parse(words, external, api);
+    let parsed = batch.parse(words, part, external, api);
     if batch.captured {
         batch.buffers.settle_blocks(parsed.is_ok() && (!batch.split || emitting));
     }
@@ -2685,11 +2789,15 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         Ok(n) => n,
         Err(e) => {
             batch.buffers.drawn(false);
+            if emitting {
+                // Part of it is drawn: it is not carried out twice.
+                CARRIED_OUT = None;
+            }
             return e;
         }
     };
     if batch.split && !emitting {
-        return run_parts(base, ids, true, external, api);
+        return run_part(base, part, ids, true, external, api);
     }
     batch.emit_part();
     batch.buffers.drawn(true);
@@ -2715,10 +2823,15 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         stages::commit_extra(extra);
     }
     DEVICE = next;
-    UNDRAWN = batch.undrawn;
+    UNDRAWN += batch.undrawn;
     let calls = if batch.mixed_refusal { calls | MIXED_REFUSAL } else { calls };
     if batch.refused[0] != 0 {
-        REFUSED = batch.refused;
+        let before = REFUSED[0];
+        if before == 0 {
+            REFUSED = batch.refused;
+        } else {
+            REFUSED[0] = before + batch.refused[0];
+        }
         return calls | WITH_REFUSALS;
     }
     calls

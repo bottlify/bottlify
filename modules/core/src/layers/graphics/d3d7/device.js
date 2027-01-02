@@ -1932,9 +1932,10 @@ export function createDirect3D7(ddraw, services = {}){
              */
             processingState(){
                 return {
-                    transform: type=>transforms.get(type) ?? IDENTITY,
+                    transforms,
                     viewport: viewport.rect,
-                    renderState: state=>renderStates.get(state) ?? 0,
+                    renderStates,
+                    lit: (renderStates.get(D3DRENDERSTATE.LIGHTING) ?? 0) !== 0,
                     normalsByWorld: legacy,
                     lights: [...lights.values()].filter(entry=>entry.enabled)
                         .map(entry=>entry.light),

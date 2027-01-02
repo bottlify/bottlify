@@ -42,9 +42,10 @@ export function createDeviceObjects(host){
      * An object on `device`, its pointer written to `out`, which a refusal leaves as it was.
      *
      * @param {number} device @param {number} out @param {() => DeviceObjectSpec} make
+     * @param {any} [thread]  Whose call it answers, given past an await.
      * @returns {number | Promise<number>}  An HRESULT.
      */
-    const create = (device, out, make)=>{
+    const create = (device, out, make, thread = host.currentThread?.())=>{
         if (device === 0 || out === 0 || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
@@ -55,11 +56,11 @@ export function createDeviceObjects(host){
         const object = createComObject(descriptor.id, { interfaces: [descriptor], state,
             // Asked for inside the Release that ends the object: the thread is its caller's.
             lastRelease: ()=>{
-                const thread = host.currentThread?.();
+                const last = host.currentThread?.();
                 return (async()=>{
                     await null;
-                    await letGo?.(state, thread);
-                    await method(thread, device, UNKNOWN_RELEASE, []);
+                    await letGo?.(state, last);
+                    await method(last, device, UNKNOWN_RELEASE, []);
                 })();
             },
             destroy: ()=>{
@@ -74,7 +75,6 @@ export function createDeviceObjects(host){
         }
         byPointer.set(pointer, object);
         guest.setPtr(out, pointer);
-        const thread = host.currentThread?.();
         return Promise.resolve().then(()=>method(thread, device, UNKNOWN_ADDREF, []))
             .then(()=>D3D_OK);
     };

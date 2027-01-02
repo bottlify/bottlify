@@ -2054,6 +2054,56 @@ test('a thread of higher priority woken by the running one takes the processor a
     assert.deepEqual(sched.diagnostics().recentWakes, ['worker by main (running) preempting']);
 });
 
+test('a ready thread put above the running one takes the processor at once', ()=>{
+    /** @type {Record<string, (sched: any, worker: any, main: any) => void>} */
+    const ways = {
+        raised: (sched, worker)=>sched.setPriority(worker, 15),
+        'resumed after it was raised': (sched, worker)=>{
+            sched.suspend(worker);
+            sched.setPriority(worker, 2);
+            sched.resume(worker);
+        },
+        'left above by the running one, lowered': (sched, worker, main)=>
+            sched.setPriority(main, -2),
+    };
+    for (const [way, act] of Object.entries(ways))
+    {
+        /** @type {any} */
+        let worker = null;
+        /** @type {any} */
+        let main = null;
+        /** @type {any} */
+        let sched = null;
+        const cpu = wakingCpu(()=>{
+            // Made inside main's turn, as CreateThread makes it: main was alone as it began.
+            worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+            assert.equal(cpu.stops, 0, 'an equal waits for the turn to end');
+            act(sched, worker, main);
+        });
+        sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+
+        assert.equal(sched.runOnce().instructions, 10, `${way}: the slice ended at the call`);
+        assert.equal(sched.runOnce().ran, worker, `${way}: and it has the next turn`);
+    }
+});
+
+test('a priority that puts nobody above the running thread ends no turn', ()=>{
+    /** @type {any} */
+    let sched = null;
+    const cpu = wakingCpu(()=>{
+        const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+        sched.setPriority(worker, -1);
+        sched.setPriority(worker, 0);
+        sched.setPriority(sched.current(), 2);
+        sched.setPriority(worker, 2);
+    });
+    sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    assert.equal(sched.runOnce().instructions, 50_000);
+    assert.equal(cpu.stops, 0);
+});
+
 test('a thread woken at the same priority or lower waits for the slice to end', ()=>{
     for (const priority of [0, -1])
     {
@@ -4075,4 +4125,69 @@ test('a long slice here is told of from where it began, one elsewhere counted wi
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'other' });
     sched.runOnce();
     assert.deepEqual(told, [['main', FROM]]);
+});
+
+/**
+ * Turns of a thread of priority 1 beside ready ones below it, `still` what the look at it says:
+ * who ran, by turns, and how often it was looked at.
+ *
+ * @param {{ still: () => boolean, turns: number, at?: number, equals?: number }} how  `at`: where
+ *     its slices end; `equals` more like it
+ */
+function besideStill({ still, turns, at = 0x100, equals = 0 }){
+    let looks = 0;
+    /** @type {any} */
+    const cpu = { ...oneExecutorCpu, captureContext: ()=>({ saved: true }), restoreContext(){},
+        newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
+        eip: ()=>at, runSlice: (/** @type {number} */ max)=>max,
+        standsStill: ()=>{
+            looks++;
+            return sched.current().priority === 1 && still();
+        }, stillRan: ()=>3 };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        starvation: Infinity });
+    sched.atomicCode(0x5000, 0x40);
+    for (let i = 0; i <= equals + 1; i++)
+    {
+        const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 + i * 0x1000,
+            name: i <= equals ? `above${i}` : 'below' });
+        thread.priority = i <= equals ? 1 : 0;
+    }
+    /** @type {string[]} */
+    const ran = [];
+    for (let turn = 0; turn < turns; turn++)
+    {
+        sched.runOnce();
+        ran.push(sched.current().name);
+    }
+    return { ran, looks };
+}
+
+test('a thread that only waits for another\'s write gives every other turn to one below it', ()=>{
+    const { ran } = besideStill({ still: ()=>true, turns: 8 });
+    assert.deepEqual(ran, ['above0', 'below', 'above0', 'below', 'above0', 'below', 'above0',
+        'below']);
+});
+
+test('two of them both stand aside for the one below', ()=>{
+    const { ran } = besideStill({ still: ()=>true, turns: 30, equals: 1 });
+    assert.ok(ran.filter(name=>name === 'below').length >= 9, ran.join());
+});
+
+test('one that computes gives none, and is looked at ever more seldom', ()=>{
+    const { ran, looks } = besideStill({ still: ()=>false, turns: 400 });
+    assert.ok(ran.every(name=>name === 'above0'));
+    assert.ok(looks <= 30, `${looks} looks in 400 turns`);
+});
+
+test('one inside an unbroken routine, whose lock the others may want, is not looked at', ()=>{
+    const { ran, looks } = besideStill({ still: ()=>true, turns: 20, at: 0x5010 });
+    assert.ok(ran.every(name=>name === 'above0'));
+    assert.equal(looks, 0);
+});
+
+test('one whose word was written has its priority again at once', ()=>{
+    let left = 3;
+    const { ran } = besideStill({ still: ()=>left-- > 0, turns: 40 });
+    assert.deepEqual(ran.slice(-30), new Array(30).fill('above0'));
 });

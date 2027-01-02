@@ -105,6 +105,9 @@
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
   },
+  "src/layers/cpu/internal/still-loop.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/cpu/internal/store-link.js": {
    "block into block (.set)": 1
   },
@@ -1579,15 +1582,15 @@
    "guest read use": 11,
    "host -> guest (writeMemory)": 3
   },
+  "src/layers/win32/msvcrt/own-nodes.js": {
+   "block copied (.slice)": 2,
+   "block into block (.set)": 2
+  },
   "src/layers/win32/msvcrt/paths.js": {
    "block into a JS array (Array.from)": 1,
    "block into block (.set)": 1,
    "guest -> host, string": 2,
    "host -> guest (writeMemory)": 2
-  },
-  "src/layers/win32/msvcrt/pipes.js": {
-   "block copied (.slice)": 2,
-   "block into block (.set)": 2
   },
   "src/layers/win32/msvcrt/process.js": {
    "guest -> host, string": 2
@@ -2181,9 +2184,9 @@
   },
   "src/layers/win32/wsock32/functions.js": {
    "block into block (.set)": 3,
-   "guest -> host, string": 9,
+   "guest -> host, string": 6,
    "guest -> unverified destination": 2,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/wsock32/sockaddr.js": {
    "host -> guest (writeMemory)": 1

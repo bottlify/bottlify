@@ -235,8 +235,8 @@ export function createD3dxFunctions(host, options = {}){
     const filterTexture = createFilterTexture(host, textures.loadSurface);
     const renderTargets = createRenderToSurface(host, textures);
     const environments = createRenderToEnvMap(host, { loadSurface: textures.loadSurface,
-        checkCube: textureTools.D3DXCheckCubeTextureRequirements.handler,
-        filterTexture: filterTexture.handler });
+        checkCube: textureTools.D3DXCheckCubeTextureRequirements.work,
+        filterTexture: filterTexture.work });
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const buffer = {
         id: IID_ID3DXBUFFER,

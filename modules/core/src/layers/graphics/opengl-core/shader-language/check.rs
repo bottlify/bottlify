@@ -349,7 +349,7 @@ impl Checker {
         if storage == Some(S::Attribute) && stage != Stage::Vertex {
             fail!(at, "'attribute' : supported in vertex shaders only");
         }
-        if matches!(storage, Some(S::Attribute | S::Varying)) && !self.language.compatibility {
+        if matches!(storage, Some(S::Attribute | S::Varying)) && !self.language.deprecated {
             let instead = if word == "attribute" { "in" } else { "in or out" };
             fail!(at, "'{word}' : not supported in the core profile; use '{instead}'");
         }
@@ -573,7 +573,9 @@ impl Checker {
                 "'{name}' : an attribute must be a float, a floating-point vector or a matrix"
             );
         }
-        if storage == Some(S::Varying) && !(float(leaf) || matrix(leaf)) {
+        let whole = self.language.extension("GL_EXT_gpu_shader4")
+            && matches!(leaf.base(), Some(Base::Int | Base::Uint));
+        if storage == Some(S::Varying) && !(float(leaf) || matrix(leaf) || whole) {
             fail!(
                 at,
                 "'{name}' : a varying must be a float, a floating-point vector, a matrix or an \
@@ -993,15 +995,11 @@ impl Checker {
     fn function(&mut self, decl: &tree::Function) -> Result<()> {
         let tree::Name { text: name, at } = decl.name;
         let returns = self.resolve(&decl.returns)?;
-        if (returns.is_array() && !self.modern) || returns.holds_opaque() {
+        if (returns.is_array() && self.language.version < 120) || returns.holds_opaque() {
             fail!(at, "'{name}' : a function cannot return a sampler or an array");
         }
         if name.starts_with("gl_") {
             fail!(at, "'{name}' : identifiers starting with \"gl_\" are reserved");
-        }
-        let version = self.language.version;
-        if (120..400).contains(&version) && !builtins::overloads(name, &self.language).is_empty() {
-            fail!(at, "'{name}' : a built-in function cannot be redefined or overloaded");
         }
         let mut params = Vec::new();
         for one in &decl.params {

@@ -34,7 +34,8 @@ const SCRATCH_BYTES = 32 + 3 * 8 + 24;
 /** @returns {Omit<SceneState, 'desc' | 'device'>} */
 export const noScene = ()=>({ inScene: false, kept: null, surface: 0, ownTarget: 0, ownDepth: 0 });
 
-/** @typedef {(args: number[]) => number | Promise<number>} LoadSurface */
+/** `thread`: whose call it answers, given where something was awaited before.
+ * @typedef {(args: number[], thread?: any) => number | Promise<number>} LoadSurface */
 
 /**
  * @param {import('./device-object.js').DeviceObjectHost} host
@@ -204,7 +205,7 @@ export function createSurfaceScenes(host, loadSurface){
         if (state.ownTarget !== 0)
         {
             const copied = await loadSurface([state.surface, 0, 0, state.ownTarget, 0, 0,
-                D3DX_FILTER_NONE, 0]);
+                D3DX_FILTER_NONE, 0], thread);
             answer = answer === D3D_OK ? copied >>> 0 : answer;
         }
         await leave(state, thread);

@@ -93,6 +93,7 @@ import { createConsoleIoFunctions } from './kernel32/consoleio.js';
 import { createVolume, readIntoHeap, withFile, withHeldFile } from './kernel32/vfs.js';
 import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
+import { NullDevice, nullFile } from './msvcrt/own-nodes.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createCallsHanded } from './msvcrt/calls-handed.js';
@@ -2495,6 +2496,7 @@ export function createWin32Module(){
                 },
                 heap,
                 currentThread: callerThread,
+                onThreadEnd: kernel.onThreadEnd,
                 registry: sockets,
                 // The socket's completion port, as a file's: the WSAOVERLAPPED
                 // and its event are winsock's to write, the packet kernel32's.
@@ -4675,6 +4677,7 @@ export function createWin32Module(){
                     ...activation.functions,
                     ...createSystemFunctions({
                         guest,
+                        setThreadPriority: kernel.setThreadPriority,
                         processors,
                         pointerSize,
                         // What the system says of itself, not the volume's view.
@@ -5054,10 +5057,18 @@ export function createWin32Module(){
                         // CreateFileMapping take, and a descriptor closes its
                         // handle through the same CloseHandle a program calls.
                         handles: {
-                            open: file=>handles.open('file', file, openedRights(file)),
+                            open: file=>(file.node instanceof NullDevice
+                                ? handles.open('device', { device: 'nul', file })
+                                : handles.open('file', file, openedRights(file))),
                             file: handle=>{
                                 try
                                 {
+                                    if (handles.typeOf(handle) === 'device')
+                                    {
+                                        const device = handles.resolve(handle, 'device');
+                                        return device.device === 'nul' ? device.file ??= nullFile()
+                                            : null;
+                                    }
                                     return handles.resolve(handle, 'file') ?? null;
                                 }
                                 catch (e){

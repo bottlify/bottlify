@@ -46,6 +46,10 @@
   saying so. A program that ships its shaders compiled asks only for what its cache lacks.
   `D3DX10SaveTextureToFile`, `D3DX11SaveTextureToFile`, `D3DX11SaveTextureToMemory` and
   `D3DX11LoadTextureFromTexture` answer `E_NOTIMPL`.
+- Direct3D 9's software vertex processing has 2,048 float constants of the 8,192 it may have: a
+  shader of `vs_2_sw` or `vs_3_sw` that reads past c2047 is not drawn, a loss said. Every other
+  kind of shader the Direct3D 8 and 9 specifications allow is taken, versions 1.0 to 3.0
+  (`npm run cdp:kinds`).
 - D3DX 10 and 11 read DDS (classic and DX10), BMP, PNG, JPEG, GIF and TIFF (strips, plain,
   LZW or PackBits); a JPEG XR file is refused with `E_FAIL`, as some Windows installs refuse it.
   BC6H and BC7 files are loaded as they are: a size or format asked of them that their file does
@@ -68,8 +72,8 @@
 - OpenGL keeps 8191 textures at once in a share group, of any names; one past them is
   `GL_OUT_OF_MEMORY` and said as a loss. Buffer objects are as many as the memory holds.
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
-  GLSL 1.10 to 4.60. A feature the shader translator does not write fails the program's link
-  with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
+  GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
+  translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
   captured (such a program does not link); arrays of subroutine uniforms are refused. Every
   target draws with one sample a pixel. A framebuffer whose attachments differ in size, has
   separate depth and stencil images, or a slice of a 3D texture is

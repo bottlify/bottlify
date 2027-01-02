@@ -29,7 +29,7 @@ const D3DX_FILTER_NONE = 1;
 const FACES = 6;
 
 /**
- * @typedef {(args: number[]) => number | Promise<number>} Handler
+ * @typedef {import('./surface-scene.js').LoadSurface} Handler
  * @typedef {{ loadSurface: Handler, checkCube: Handler, filterTexture: Handler }} MapTools
  *     D3DXLoadSurfaceFromSurface, D3DXCheckCubeTextureRequirements and D3DXFilterTexture.
  */
@@ -120,7 +120,7 @@ export function createRenderToEnvMap(host, tools){
         state.cube = 0;
         const filtered = answer === D3D_OK && filter !== D3DX_FILTER_NONE
             && state.desc.mipLevels > 1
-            ? (await tools.filterTexture([cube, 0, 0, filter])) >>> 0 : answer;
+            ? (await tools.filterTexture([cube, 0, 0, filter], thread)) >>> 0 : answer;
         await method(thread, cube, UNKNOWN_RELEASE, []);
         return filtered;
     };
@@ -189,25 +189,26 @@ export function createRenderToEnvMap(host, tools){
         {
             return D3DERR_INVALIDCALL;
         }
+        const thread = host.currentThread?.();
         return (async()=>{
             await null;
             return withRoom(12, async at=>{
                 guest.set32s(at, [size, mipLevels, format]);
                 const checked = (await tools.checkCube([device, at, at + 4,
-                    D3DUSAGE_RENDERTARGET, at + 8, 0])) >>> 0;
+                    D3DUSAGE_RENDERTARGET, at + 8, 0], thread)) >>> 0;
                 const [width, levels, taken] = [0, 4, 8].map(o=>guest.u32(at + o));
                 return checked !== D3D_OK ? checked
                     : objects.create(device, out, ()=>({ descriptor: renderToEnvMap,
                         state: { desc: { width, height: width, mipLevels: levels, format: taken,
                             depthStencil: depthStencil ? 1 : 0, depthFormat: depthFormat >>> 0 },
                         cube: 0, ...noScene() },
-                        letGo: async(state, thread)=>{
-                            await scenes.letGo(state, thread);
+                        letGo: async(state, last)=>{
+                            await scenes.letGo(state, last);
                             if (state.cube !== 0)
                             {
-                                await method(thread, state.cube, UNKNOWN_RELEASE, []);
+                                await method(last, state.cube, UNKNOWN_RELEASE, []);
                             }
-                        } }));
+                        } }), thread);
             });
         })();
     };

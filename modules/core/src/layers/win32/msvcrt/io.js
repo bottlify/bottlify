@@ -29,7 +29,8 @@ import { diskFull, roomAgain, truncateTo, writeAt } from '../kernel32/vfs.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from '../kernel32/console.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { EACCES, EBADF, EEXIST, EINVAL, EMFILE, ENOENT, ENOSPC } from './globals.js';
-import { Pipe } from './pipes.js';
+import { deviceOpenedBy } from '../kernel32/device-names.js';
+import { NullDevice, OwnNode, Pipe } from './own-nodes.js';
 import {
     O_U16TEXT, O_U8TEXT, O_UNICODE, O_WTEXT, TextOutput, decodeUnits, encodingOf,
     foldUnits, markIn, markOf, textOfUnits, unitsOf, unmarkedEncodingOf,
@@ -388,6 +389,10 @@ const onConsole = (handle, settings)=>{
         { ...settings, handle, console: handle });
 };
 
+/** The console or the null device. @param {Descriptor} descriptor */
+const isCharacterDevice = descriptor=>descriptor.node === null
+    || descriptor.node instanceof NullDevice;
+
 /**
  * @typedef {Object} OpenRequest
  * @property {boolean} read
@@ -498,7 +503,7 @@ export function createDescriptors(host){
             !textmode ? flags?.exflag ?? 0 : flags === undefined ? 0 : 1);
         write(view, entry, layout, 'wxflag', !descriptor ? 0
             : WX_OPEN | (descriptor.append ? WX_APPEND : 0)
-            | (descriptor.console !== undefined ? WX_TTY : 0) | (descriptor.text ? WX_TEXT : 0)
+            | (isCharacterDevice(descriptor) ? WX_TTY : 0) | (descriptor.text ? WX_TEXT : 0)
             | (descriptor.node instanceof Pipe ? WX_PIPE : 0)
             | (descriptor.inherit === false ? WX_DONTINHERIT : 0));
         if (textmode)
@@ -1087,7 +1092,7 @@ export function createDescriptors(host){
         lend(stream){
             const descriptor = table.get(stream.fd);
             if (!host.rows || !descriptor || descriptor.node === null
-                || descriptor.node instanceof Pipe)
+                || descriptor.node instanceof OwnNode)
             {
                 return 'no file';
             }
@@ -1142,6 +1147,18 @@ export function createDescriptors(host){
             {
                 return -1;
             }
+            const text = request.text ?? ((host.fmode?.() ?? 0) & O_BINARY) === 0;
+            const device = deviceOpenedBy(path, host.files.deviceOf, request.write);
+            if (device !== null)
+            {
+                // No mark is written to a device, and none is there to be read.
+                const settings = { append: request.append, text, unicode: request.unicode };
+                table.set(fd, device === 'nul' ? over({ node: new NullDevice(), path: '',
+                    position: 0, read: request.read, write: request.write }, settings)
+                    : onConsole(device, settings));
+                mirror(fd);
+                return fd;
+            }
             const node = path === '' ? null : host.files.open(path, {
                 read: request.read, write: request.write, create: request.create,
                 truncate: request.truncate, failIfExists: request.exclusive,
@@ -1159,7 +1176,7 @@ export function createDescriptors(host){
                 ...request.sequential ? { sequential: true } : {} };
             const descriptor = over(file, {
                 append: request.append,
-                text: request.text ?? ((host.fmode?.() ?? 0) & O_BINARY) === 0,
+                text,
                 temporary: request.temporary,
                 unicode: request.unicode,
             });
@@ -1737,7 +1754,7 @@ export function createIoFunctions(host, descriptors){
             fail(EINVAL);
             return -1;
         }
-        if (descriptor.node === null)
+        if (isCharacterDevice(descriptor))
         {
             writeStat(buffer, { device: fd | 0, mode: S_IFCHR, size: 0, modified: 0 }, layout);
             return 0;
@@ -2256,7 +2273,7 @@ export function createIoFunctions(host, descriptors){
                 fail(EBADF);
                 return 0;
             }
-            return descriptor.console !== undefined ? WX_TTY : 0;
+            return isCharacterDevice(descriptor) ? WX_TTY : 0;
         }),
 
         /**

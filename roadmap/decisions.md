@@ -2475,7 +2475,8 @@ thread's stack is an allocation of its own, `PAGE_READWRITE`, wherever it lies. 
 loaded image, and a view of a `SEC_IMAGE` section, answers as Windows maps one: `MEM_IMAGE` from its base, allocated
 `PAGE_EXECUTE_WRITECOPY`, its headers `PAGE_READONLY`, each section by its characteristics (a
 writable one copy-on-write unless shared), a page no section covers `PAGE_NOACCESS`, read from the
-image's own headers; `VirtualProtect` of its pages is kept and handed back, a section view's
+image's own headers as it is mapped (what a packer writes over them later changes no page);
+`VirtualProtect` of its pages is kept and handed back, a section view's
 writable protection kept as its copy-on-write form. A view's copy-on-write page reads
 `PAGE_READWRITE` (`PAGE_EXECUTE_READWRITE`) once it is written, as on Windows: the view is
 watched from its first such page by the engine's page marks, which every store tests anyway, and
@@ -3975,6 +3976,22 @@ fall back on: it is the gates' reference. 16,384 objects of a process and 16 loc
 the most, and a program past them is refused as for want of memory, said as a loss: no program has met
 either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
 *2027-01-02.*
+
+**A392. A thread proved to do nothing but wait for another's write waits, as by a call.** A loop of
+three instructions round a word, in a thread above the one that is to write it, ran its turns out
+while the writer stood ready, and that one ran only as one passed over for four seconds; with both on
+the second executor alone it did not end in twenty. On Windows' second processor both run at once. So
+at the end of a turn run out beside a ready thread up to 24 instructions more are run one by one
+(`still-loop.js`): back at the same one with the same registers and flags, nothing written, no clock
+read, no call, no x87 or vector work, the loop can end by another's write alone. The thread is then
+blocked until any other had a turn, and looked at before its next. It is a proof and no share of time:
+one that computes is never taken for it, at any priority, and is looked at once in 32 turns. A `cmpxchg`
+that found another value, an `xchg` or a `lock bts` that wrote back what was there changed nothing; a
+plain store counts as a write though it be of the same value. On another executor than the process's
+own the look is that executor's, made only while a thread waits for one. Left as they were: a loop that
+calls, as a call writes the stack, and a thread inside a routine of ours that runs unbroken. **A known
+limit:** one that reads the time as it looks (`rdtsc`) comes round changed, so nothing is proved, and it
+holds the thread below it for the four seconds still. *2027-01-02.*
 
 **A395. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
 D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already

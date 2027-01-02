@@ -30,6 +30,7 @@ import { BEGINS, ENDS, OUTRANKS, SAYS } from './sched-kernel.js';
 import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { noteRing } from '../../../system/note-ring.js';
+import { STILL_LOOK, restAfter } from '../../../system/still-look.js';
 import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
 
 /** What a timer's slot holds once it is gone, so its callback is not kept. */
@@ -242,6 +243,10 @@ const MAXIMUM_SUSPEND_COUNT = 127;
  */
 const ATOMIC_STEP = 1;
 const ATOMIC_STEPS = 4096;
+/** What a thread waits for that goes round till another writes what it reads. Any other's turn ends
+ * it; the ms are for where none comes, and no less, as a deadline near cuts the others' turns. */
+const A_WRITE = 'another thread\'s write';
+const STILL_MS = 20;
 
 /**
  * What a blocked thread is queued on that it could take now. Nothing, for a
@@ -1223,6 +1228,24 @@ export function createScheduler(options){
     /** Set when another executor's call, answered inside this one's slice, made a thread ready. */
     let readiedInAnswer = false;
 
+    /** @param {any} thread @param {any} other  the thread on the processor, or null */
+    const ranksAbove = (thread, other)=>other !== null
+        && absolutePriority(thread.priority) > absolutePriority(other.priority);
+
+    /** Whether an executor with nothing to run may have `thread`, this one among them while it
+     * answers another's call. @param {any} thread */
+    const anyIdleFor = thread=>{
+        const remotes = cpu.executors();
+        for (let at = 0; at < remotes.length; at++)
+        {
+            if (!remotes[at].busy() && allowedOn(thread, remotes[at].index))
+            {
+                return true;
+            }
+        }
+        return !heldProcessor.inSlice && allowedOn(thread, 0);
+    };
+
     /**
      * A thread made ready during a long turn here that one of the other
      * executors is free to run ends the turn, so it starts there now rather
@@ -1232,7 +1255,8 @@ export function createScheduler(options){
      * ahead of the one that let it go: the turn is long for threads that only
      * compute, and a thread woken by another -- a loader's event for the
      * thread that draws -- waited out a quarter of a millisecond, the loading
-     * screen of a game a fifth slower in frames.
+     * screen of a game a fifth slower in frames. One of a higher priority than
+     * the running thread ends any turn, a solo one too.
      *
      * @param {any} thread
      */
@@ -1241,8 +1265,14 @@ export function createScheduler(options){
         if (inSlice && answering)
         {
             // Made ready by another executor's call answered inside this one's
-            // slice: weighed once the answers are given (`answerExecutors`).
+            // slice: weighed once the answers are given (`answerExecutors`). But the one that made
+            // the call is out of its slice by then: it is weighed here.
             readiedInAnswer = true;
+            if (thread !== current && thread.state === ThreadState.READY
+                && !(thread.suspendCount > 0) && ranksAbove(thread, current) && !anyIdleFor(thread))
+            {
+                cpu.stop();
+            }
             return;
         }
         if (!inSlice || thread === current
@@ -1267,7 +1297,7 @@ export function createScheduler(options){
             }
             canMove ||= current !== null && allowedOn(current, remote.index);
         }
-        if (longTurn)
+        if (longTurn || ranksAbove(thread, current))
         {
             longTurn = false;
             cpu.stop();
@@ -2038,6 +2068,11 @@ export function createScheduler(options){
                 of[TO] = at;
                 of[ASKED] = quantum;
                 account(on.thread, ended.instructions, ended.instructions, on);
+                wroteMaybe(on.thread);
+                if (ended.still && isReady(on.thread))
+                {
+                    waitsForWrite(on.thread);
+                }
                 // Called back after little beside what this executor did
                 // meanwhile, or nothing: the two take turns. Called back after
                 // as much, the two ran at once and are to go on doing so.
@@ -2214,6 +2249,51 @@ export function createScheduler(options){
         }
         return instructions;
     };
+    /** The threads that wait for another's write, proved so at the end of a turn
+     * (`roadmap/decisions.md` A392), and how often one was. @type {any[]} */
+    const still = [];
+    let stoodStill = 0;
+    /** @param {any} thread */
+    const waitsForWrite = thread=>{
+        thread.stillMissed = thread.stillRest = 0;
+        thread.looksFirst = true;
+        stoodStill++;
+        still.push(thread);
+        readNow();
+        api.block(thread, A_WRITE, { deadline: guestMs[UPTIME_MS] + STILL_MS });
+    };
+    /** `who` had a turn, null for one just placed elsewhere, and may have written: each other looks
+     * again. @param {any} who */
+    const wroteMaybe = who=>{
+        let kept = 0;
+        for (let at = 0; at < still.length; at++)
+        {
+            const thread = still[at];
+            if (thread === who)
+            {
+                still[kept++] = thread;
+            }
+            else if (thread.waitingOn === A_WRITE)
+            {
+                // Else its time ran out since, and it may wait for something of another kind.
+                api.wake(thread);
+            }
+        }
+        still.length = kept;
+    };
+    /** Looks at `thread`, its turn run out beside one that is ready: the instructions of it run.
+     * @param {any} thread */
+    const lookStill = thread=>{
+        if (cpu.standsStill(STILL_LOOK))
+        {
+            waitsForWrite(thread);
+        }
+        else
+        {
+            thread.stillMissed = thread.stillRest = restAfter(thread.stillMissed);
+        }
+        return cpu.stillRan();
+    };
     /** What `next`'s slice came to, told and counted. @param {any} next
      * @param {number} instructions @param {number} did  with its work past them
      * @param {number} asked */
@@ -2251,10 +2331,13 @@ export function createScheduler(options){
         longTurn = !solo && asked > quantum;
         publishReady();
         onSlice = next;
-        let instructions = cpu.runSlice(asked);
+        // One that stood still at its last turn is looked at before it has another: most do again.
+        const looks = next.looksFirst && queue.ready() > 0;
+        next.looksFirst = false;
+        let instructions = looks ? 0 : cpu.runSlice(asked);
         // A long copy is one instruction and is charged by what it moved: the turn's budget,
         // and the rate the next one is reckoned by, are of both.
-        turnWork = cpu.sliceWork();
+        turnWork = looks ? 0 : cpu.sliceWork();
         const did = instructions + turnWork;
         soloShared = false;
         longTurn = false;
@@ -2264,8 +2347,16 @@ export function createScheduler(options){
         {
             instructions += toRoutineEnd(next);
         }
-        endsHere(next, instructions, did, asked);
+        if ((looks || did >= asked && --next.stillRest <= 0) && queue.ready() > 0
+            && next.state === ThreadState.RUNNING && !insideAtomic(cpu.eip()))
+        {
+            instructions += lookStill(next);
+        }
+        // A look alone is no measure of how fast it runs.
+        endsHere(next, instructions, did, looks ? Infinity : asked);
         onSlice = null;
+        // A look that found it waiting still was no turn.
+        looks && next.looksFirst || wroteMaybe(next);
         if (next.state === ThreadState.TERMINATED)
         {
             cpu.releaseContext(next.context);
@@ -2338,12 +2429,16 @@ export function createScheduler(options){
         {
             place(remoteAt(remotes, among.sentTo(at)), among.sentWho(at));
         }
+        // Another runs where one of them stood: it stands ready again, or that one would be let go
+        // on alone, waiting in its turn for what the first is to write.
+        const ready = among.sent() > 0 && still.length > 0;
+        ready && wroteMaybe(null);
         for (let at = 0; among.recalls() && at < placed.length; at++)
         {
             placed[at].recalled = true;
         }
         // One whose bell cannot hold lets nobody go on.
-        if (among.goOn() === A_TURN && bell.hold !== undefined)
+        if ((among.goOn() === A_TURN || ready && among.goOn() === ALL) && bell.hold !== undefined)
         {
             bell.hold();
         }
@@ -2790,6 +2885,11 @@ export function createScheduler(options){
                  * not run since. */
                 wokenAt: 0,
                 stoodWoken: false,
+                /** Its next turn begins with a look whether it only waits for another's write; the
+                 * turns until the next such look, and how many the last asked. */
+                looksFirst: false,
+                stillRest: 1,
+                stillMissed: 0,
                 /** Host ms it ran of the quantum it is owed before its equals (`quantumMs`). */
                 quantumUsed: 0,
                 /** Host ms it has had of the processors, and no less than its equals when it began
@@ -3487,6 +3587,34 @@ export function createScheduler(options){
             return previous;
         },
 
+        /**
+         * Sets a thread's relative priority. A ready thread this puts above the
+         * running one takes the processor at once, as on Windows: a sound library
+         * starts its mixer, makes it time-critical and counts on it having run.
+         *
+         * @param {any} thread @param {number} relative
+         */
+        setPriority(thread, relative){
+            thread.priority = relative;
+            if (thread !== current)
+            {
+                if (ranksAbove(thread, current))
+                {
+                    noteReady(thread);
+                }
+                return;
+            }
+            for (const one of threads)
+            {
+                if (one.state === ThreadState.READY && !(one.suspendCount > 0)
+                    && !placedElsewhere(one) && ranksAbove(one, thread))
+                {
+                    noteReady(one);
+                    return;
+                }
+            }
+        },
+
         /** @param {any} thread @param {number} exitCode */
         terminate(thread, exitCode){
             thread.state = ThreadState.TERMINATED;
@@ -3705,6 +3833,8 @@ export function createScheduler(options){
                 // too long. A steady count is a high-priority thread that
                 // never yields, which a program does not mean to do.
                 boosts: choice.boosts(),
+                /** Turns given by threads that waited for another's write (`lookStill`). */
+                stoodStill,
                 preemptions,
                 hostTurns: { ...choice.hostTurns(), ...hostTurns },
                 raises: { ...choice.raises() },

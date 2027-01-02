@@ -284,6 +284,8 @@ export const GL_EXTENSIONS = Object.freeze({
         'glDepthRangeIndexed', 'glGetFloati_v', 'glGetDoublei_v'],
     GL_ARB_ES2_compatibility: ['glReleaseShaderCompiler', 'glShaderBinary',
         'glGetShaderPrecisionFormat', 'glDepthRangef', 'glClearDepthf'],
+    // `#version 300 es` and 310 es too, whose calls are 4.3's and 4.5's.
+    GL_ARB_ES3_compatibility: [],
     GL_ARB_vertex_array_object: [
         'glBindVertexArray', 'glDeleteVertexArrays', 'glGenVertexArrays', 'glIsVertexArray',
     ],
@@ -296,6 +298,7 @@ export const GL_EXTENSIONS = Object.freeze({
         'glUniformBlockBinding', 'glBindBufferRange', 'glBindBufferBase', 'glGetIntegeri_v',
     ],
     GL_ARB_explicit_attrib_location: [],
+    GL_ARB_shader_texture_lod: [],
     GL_ARB_draw_instanced: ['glDrawArraysInstancedARB', 'glDrawElementsInstancedARB'],
     GL_ARB_shading_language_packing: [],
     GL_ARB_provoking_vertex: ['glProvokingVertex'],
