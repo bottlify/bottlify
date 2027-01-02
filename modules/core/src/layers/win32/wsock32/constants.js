@@ -158,6 +158,11 @@ export const ADDRINFO = struct([['ai_flags', 'i32'], ['ai_family', 'i32'], ['ai_
 export const AI_PASSIVE = 0x1;
 export const AI_CANONNAME = 0x2;
 export const AI_NUMERICHOST = 0x4;
+export const AI_NUMERICSERV = 0x8;
+export const AI_DNS_ONLY = 0x10;
+export const AI_ALL = 0x100;
+export const AI_ADDRCONFIG = 0x400;
+export const AI_V4MAPPED = 0x800;
 
 /** getnameinfo's flags. */
 export const NI_NOFQDN = 0x01;

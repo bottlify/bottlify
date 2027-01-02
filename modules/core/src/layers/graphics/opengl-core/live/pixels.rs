@@ -451,7 +451,7 @@ pub(crate) fn texture_width(ty: u32) -> Option<u32> {
 }
 
 fn valid(e: &Encoder, id: usize, start: u32, len: u32, alignment: u32) -> bool {
-    id < OWN
+    !named::own(id)
         && start % alignment == 0
         && start
             .checked_add(len)
@@ -597,7 +597,7 @@ unsafe fn resolve_upload(s: &mut State, offset: u32, rows: Rows, align: u32, lin
     }
     // JS readPixels checks for a null pointer before resolving the PBO.
     // imageRows refuses a truncated span without raising a GL error.
-    if line && (offset == 0 || (id < OWN && rows.bytes > e.logical[id].saturating_sub(offset))) {
+    if line && (offset == 0 || (!named::own(id) && rows.bytes > e.logical[id].saturating_sub(offset))) {
         return Ok((0, rows));
     }
     if !valid(e, id, offset, rows.bytes, align) {

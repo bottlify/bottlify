@@ -51,6 +51,10 @@ const UNBALANCED = 1;
 /** What is said of a slow frame's waits, by the longest, and the least of them worth it. */
 const WAITS_TOLD = 6;
 const WAIT_TOLD_MS = 5;
+const NO_ROOM = 'code of the last run without room';
+/** The regions of the last run's code the program came to in a frame that were not translated for
+ * it, as there was no room (cpu's note). @param {Record<string, number>} notes */
+const noRoomOf = ({ [NO_ROOM]: regions })=>(regions > 0 ? ` [${NO_ROOM}: ${regions} regions]` : '');
 /** The notes that are times waited (`frame-waits.js`, the bridge's, the run loop's `idle-`).
  * @param {Record<string, number>} notes */
 const waitsOf = notes=>{
@@ -504,7 +508,8 @@ export function createLogModule(){
                         + ` guest=${frame.byKind.guest.toFixed(0)}`
                         + ` longest=${frame.longest.name}:${frame.longest.ms.toFixed(0)}`
                         + ` slice=${frame.longestGuest.ms.toFixed(0)}ms`
-                        + `/${frame.longestGuest.instructions}${waitsOf(frame.notes)}`),
+                        + `/${frame.longestGuest.instructions}${waitsOf(frame.notes)}`
+                        + noRoomOf(frame.notes)),
                     topPhases: profile.phases.slice(0, TOP_PHASES).map((/** @type {any} */ row)=>
                         `${row.name} ${row.kind} x${row.count} self=${row.selfMs.toFixed(3)}`
                         + ` worst=${row.worstMs.toFixed(3)}`),

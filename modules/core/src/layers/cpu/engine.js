@@ -235,8 +235,8 @@ export function engineContractProblem(engineModule, url){
  *     only grow). Default 67108864.
  * @property {boolean} [warmCode]  Code a program comes to a few times a frame is translated, for
  *     the memory it takes. Default true.
- * @property {number} [knownHeld]  Bytes of the program's code translated from the last run's list
- *     and held until the program comes to it. Default 1048576.
+ * @property {number} [knownHeld]  Bytes of machine code, as reckoned, translated from the last
+ *     run's list and held until the program comes to it, a process. Default 100663296.
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
@@ -1126,7 +1126,8 @@ export function engineContractProblem(engineModule, url){
  * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
  * @property {{ begin: (body: Uint8Array) => boolean,
  *     kept: (send: (body: Uint8Array, n: number) => boolean) => void,
- *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
+ *     heard: (tell: () => void) => void, figures: () => Record<string, number>,
+ *     noRoom?: () => number }} [knownCode]
  *     What the last run translated, piece after piece while one says that another follows, to be
  *     translated in this one before it is asked for; and the pieces the next one is to begin with,
  *     none where nothing came since (cork's `known-code.js`).

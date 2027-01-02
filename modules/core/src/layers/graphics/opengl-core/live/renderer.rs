@@ -578,7 +578,7 @@ pub unsafe extern "C" fn finish_list(state: *mut State) {
 }
 
 fn mark_buffer(s: &mut State, id: u32) {
-    if (id as usize) < named::OWN { s[BUFFER_READS+(id%8192/32) as usize] |= 1<<(id%32); }
+    if !named::own(id as usize) { s[BUFFER_READS+(id%8192/32) as usize] |= 1<<(id%32); }
 }
 
 /// Whether a draw not sent yet reads a buffer, or may.
@@ -589,8 +589,9 @@ fn read_by_queued(s: &State, id: usize) -> bool {
 unsafe fn drain(s: &mut State) {
     if s[N] != 0 {
         let measurements = queries::record(s);
-        emit(5, s.as_ptr().add(LIST), s[N], measurements);
-        s[N] = 0;
+        // None waits any more, whatever becomes of them: one that stops the core stops it once.
+        let count = core::mem::take(&mut s[N]);
+        emit(5, s.as_ptr().add(LIST), count, measurements);
         s[BUFFER_READS..BUFFER_READS+256].fill(0);
     }
 }
@@ -2401,6 +2402,20 @@ pub extern "C" fn take_left_out(s: &mut State) -> u32 {
     core::mem::take(&mut s[framebuffer::LEFT_OUT])
 }
 
+/// The words of a run up to the call after the one being made.
+static PLAYED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// After a call of a run that stopped the core: where the next one is, as `play` counts.
+#[no_mangle]
+pub extern "C" fn played() -> u32 { PLAYED.load(core::sync::atomic::Ordering::Relaxed) }
+
+/// After something the device refused: no bind group is known to be there.
+#[no_mangle]
+pub unsafe extern "C" fn forget_groups(s: &mut State) {
+    s[GROUPS..texture::NAMES].fill(0);
+    s[texture::BOUND_GROUPS] = 0;
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, mode: u32) -> i32 {
     let input = core::slice::from_raw_parts(data, words as usize);
@@ -2412,6 +2427,7 @@ pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, m
         let length = input[at+1] as usize;
         let next = if mode == 1 { input.len() } else { at+length/4 };
         if length < 8 || length & 3 != 0 || next > input.len() { return -1; }
+        PLAYED.store(next as u32, core::sync::atomic::Ordering::Relaxed);
         let op = input[at];
         // A call made by itself is made, whatever the ring's last run left.
         let left = if mode < LENT { ring_words::left(&*state, op) } else { 0 };

@@ -32,7 +32,8 @@
  */
 
 import {
-    ADDRINFO, AF_INET, AF_UNSPEC, AI_CANONNAME, AI_NUMERICHOST, AI_PASSIVE, CSADDR_INFO,
+    ADDRINFO, AF_INET, AF_UNSPEC, AI_ADDRCONFIG, AI_ALL, AI_CANONNAME, AI_DNS_ONLY,
+    AI_NUMERICHOST, AI_NUMERICSERV, AI_PASSIVE, AI_V4MAPPED, CSADDR_INFO,
     FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_MAX_EVENTS, FD_READ, FD_WRITE, FIONBIO, FIONREAD,
     FROM_PROTOCOL_INFO, HOSTENT, INADDR_ANY, INADDR_LOOPBACK, INADDR_NONE, INVALID_SOCKET,
     NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, POLLERR, POLLHUP, POLLNVAL,
@@ -50,7 +51,10 @@ import {
 import {
     SOCKADDR_IN_SIZE, formatAddress, parseAddress, readSockaddr, swap16, swap32, writeSockaddr,
 } from './sockaddr.js';
-import { formatIpv4Text, formatIpv6Text, parseIpv4Text, parseIpv6Text } from './inet.js';
+import {
+    formatIpv4Text, formatIpv6Text, parseIpv4Endpoint, parseIpv4Text, parseIpv6Endpoint,
+    parseIpv6Text,
+} from './inet.js';
 import { guestInput } from '../kernel32/byte-input.js';
 import { HOSTNAME, isThisMachine } from './names.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -273,6 +277,7 @@ class PendingSend extends ByteRange {
  * @property {import('../common/guest.js').Guest} guest  its pointer size is the
  *           width of the hostent, servent, protoent, fd_set and WSABUF it lays and reads
  * @property {() => any} currentThread
+ * @property {(listener: (thread: any) => void) => void} [onThreadEnd]
  * @property {any} heap                 Allocates the buffers we hand back pointers to.
  * @property {any} registry             The socket registry.
  * @property {number} [processId]       This process's, the one a duplicate can go to.
@@ -308,7 +313,6 @@ class PendingSend extends ByteRange {
 const AF_INET6 = 23;
 const WSASERVICE_NOT_FOUND = 10108;
 const WSAENOBUFS = 10055;
-const ERROR_INVALID_PARAMETER = 87;
 
 /** The base provider every Windows has for TCP/IP, mswsock's MSAFD, by its GUID's bytes. */
 const MSAFD_TCPIP = Uint8Array.of(0xa0, 0x1a, 0x0f, 0xe7, 0x8b, 0xab, 0xcf, 0x11,
@@ -420,23 +424,29 @@ export function createWinsockFunctions(host){
     let nextAsyncTask = 1;
 
     /**
-     * A buffer we allocate and keep, for the calls documented to return a
-     * pointer into library memory. One per name, reused, because the contract
-     * is that it stays valid until the next call and nothing says it moves.
+     * The buffers of the calls documented to return a pointer into library memory: one a name and
+     * a thread, good until that thread's next call, and given back as it ends.
      *
-     * @type {Map<string, number>}
+     * @type {Map<any, Map<string, number>>}
      */
     const statics = new Map();
+    host.onThreadEnd?.(thread=>{
+        statics.get(thread)?.forEach(address=>void host.heap.free?.(address));
+        statics.delete(thread);
+        errors.delete(thread);
+    });
 
     /** @param {string} name @param {number} bytes */
     const staticBuffer = (name, bytes)=>{
-        const held = statics.get(name);
+        const thread = host.currentThread();
+        const kept = statics.get(thread) ?? new Map();
+        const held = kept.get(name);
         if (held !== undefined)
         {
             return held;
         }
         const address = host.heap.allocate(bytes);
-        statics.set(name, address);
+        statics.set(thread, kept.set(name, address));
         return address;
     };
 
@@ -1549,14 +1559,14 @@ export function createWinsockFunctions(host){
      * @param {number[]} addresses host order
      * @param {number} port
      * @param {{ socktype: number, protocol: number }} hints
-     * @param {string | null} canonical
+     * @param {string | null} canonical @param {import('../common/text.js').Text} text
      */
-    const writeAddrinfo = (addresses, port, hints, canonical)=>{
+    const writeAddrinfo = (addresses, port, hints, canonical, text)=>{
         const layout = ADDRINFO.at(POINTER);
         let next = 0;
         for (let at = addresses.length - 1; at >= 0; at--)
         {
-            const name = at === 0 && canonical !== null ? sz(canonical) : null;
+            const name = at === 0 && canonical !== null ? text.encode(canonical, true) : null;
             const block = host.heap.allocate(layout.SIZE + SOCKADDR_IN_SIZE
                 + (name ? name.length : 0));
             if (block === 0)
@@ -1748,8 +1758,369 @@ export function createWinsockFunctions(host){
         return chosen.length;
     };
 
+    /** What a hint may ask. With IPv4 alone here, those of IPv6 and of the DNS change nothing. */
+    const ADDRINFO_FLAGS = AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST | AI_NUMERICSERV
+        | AI_DNS_ONLY | AI_ALL | AI_ADDRCONFIG | AI_V4MAPPED;
+
+    /*
+     * The BSD names of resolving and their wide twins, which are not an A and a W of one name:
+     * each pair one function, given the text of its width.
+     */
+
+    /** @type {import('../common/text.js').PairedHandler} */
+    const addressesOf = ([nodePointer, servicePointer, hintsPointer, result], text)=>{
+        if (result !== 0)
+        {
+            guest.setPtr(result, 0);
+        }
+        if (!started)
+        {
+            return eai(WSANOTINITIALISED);
+        }
+        if (!result)
+        {
+            return eai(WSAEINVAL);
+        }
+        if (!nodePointer && !servicePointer)
+        {
+            return eai(WSAHOST_NOT_FOUND);
+        }
+        let flags = 0;
+        let family = AF_UNSPEC;
+        let socktype = 0;
+        let protocol = 0;
+        if (hintsPointer !== 0)
+        {
+            const hinted = ADDRINFO.at(POINTER);
+            flags = guest.i32(hintsPointer + hinted.ai_flags);
+            family = guest.i32(hintsPointer + hinted.ai_family);
+            socktype = guest.i32(hintsPointer + hinted.ai_socktype);
+            protocol = guest.i32(hintsPointer + hinted.ai_protocol);
+            // A hint's other members are documented to be zero.
+            if ([hinted.ai_addrlen, hinted.ai_canonname, hinted.ai_addr,
+                hinted.ai_next].some(at=>guest.ptr(hintsPointer + at) !== 0))
+            {
+                return eai(WSANO_RECOVERY);
+            }
+        }
+        if ((flags & ~ADDRINFO_FLAGS) !== 0
+            || ((flags & AI_CANONNAME) !== 0 && !nodePointer))
+        {
+            return eai(WSAEINVAL);
+        }
+        if (family !== AF_UNSPEC && family !== AF_INET)
+        {
+            return eai(WSAEAFNOSUPPORT);
+        }
+        if (![0, SOCK_STREAM, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET]
+            .includes(socktype))
+        {
+            return eai(WSAESOCKTNOSUPPORT);
+        }
+
+        let port = 0;
+        if (servicePointer !== 0)
+        {
+            const service = text.read(servicePointer, 64);
+            if (/^\d*$/.test(service))
+            {
+                port = Number(service);
+                if (port > 0xffff)
+                {
+                    return eai(WSATYPE_NOT_FOUND);
+                }
+            }
+            else
+            {
+                if ((flags & AI_NUMERICSERV) !== 0)
+                {
+                    return eai(WSAHOST_NOT_FOUND);
+                }
+                const proto = socktype === SOCK_STREAM ? 'tcp'
+                    : socktype === SOCK_DGRAM ? 'udp' : null;
+                const found = SERVICES.find(([name, , protocols])=>
+                    name === service.toLowerCase()
+                    && (proto === null || protocols.includes(proto)));
+                if (!found)
+                {
+                    return eai(WSATYPE_NOT_FOUND);
+                }
+                port = found[1];
+            }
+        }
+
+        const shape = { socktype, protocol };
+        const reply = (/** @type {number[]} */ addresses,
+            /** @type {string | null} */ name)=>
+        {
+            const list = writeAddrinfo(addresses, port, shape,
+                (flags & AI_CANONNAME) !== 0 ? name : null, text);
+            if (list === 0)
+            {
+                return eai(WSA_NOT_ENOUGH_MEMORY);
+            }
+            guest.setPtr(result, list);
+            setError(0);
+            return 0;
+        };
+        if (!nodePointer)
+        {
+            return reply([(flags & AI_PASSIVE) !== 0 ? INADDR_ANY : INADDR_LOOPBACK], null);
+        }
+        const name = text.read(nodePointer, 256);
+        const numeric = parseAddress(name) !== INADDR_NONE
+            || name.trim() === '255.255.255.255';
+        if ((flags & AI_NUMERICHOST) !== 0 && !numeric)
+        {
+            return eai(WSAHOST_NOT_FOUND);
+        }
+        const local = resolveLocally(name);
+        if (local !== null)
+        {
+            return reply([local], name);
+        }
+        const asked = registry.resolve(name);
+        if (!asked)
+        {
+            return eai(WSAHOST_NOT_FOUND);
+        }
+        return andThen(asked, (/** @type {number[]} */ found)=>(found.length === 0
+            ? eai(WSAHOST_NOT_FOUND) : reply(found, name)));
+    };
+
+    /** @type {import('../common/text.js').PairedHandler} */
+    const nameOf = ([pointer, length, hostOut, hostLength, servOut, servLength, flags], text)=>{
+        if (!started)
+        {
+            return eai(WSANOTINITIALISED);
+        }
+        if (!pointer)
+        {
+            return eai(WSAEFAULT);
+        }
+        const address = /** @type {{ family: number, host: number, port: number }} */ (
+            readSockaddr(guest, pointer));
+        if (address.family !== AF_INET)
+        {
+            return eai(WSAEAFNOSUPPORT);
+        }
+        if ((length | 0) < SOCKADDR_IN_SIZE)
+        {
+            return eai(WSAEFAULT);
+        }
+        const wantHost = hostOut !== 0 && (hostLength >>> 0) !== 0;
+        const wantService = servOut !== 0 && (servLength >>> 0) !== 0;
+        if (!wantHost && !wantService)
+        {
+            return eai(WSAHOST_NOT_FOUND);
+        }
+        /** @type {Uint8Array | null} */
+        let hostText = null;
+        if (wantHost)
+        {
+            const reversed = address.host === INADDR_LOOPBACK
+                && (flags & NI_NUMERICHOST) === 0;
+            if (!reversed && (flags & (NI_NUMERICHOST | NI_NAMEREQD)) === NI_NAMEREQD)
+            {
+                return eai(WSAHOST_NOT_FOUND);
+            }
+            hostText = text.encode(reversed ? HOSTNAME : formatAddress(address.host), true);
+        }
+        /** @type {Uint8Array | null} */
+        let serviceText = null;
+        if (wantService)
+        {
+            const proto = (flags & NI_DGRAM) !== 0 ? 'udp' : 'tcp';
+            const found = (flags & NI_NUMERICSERV) === 0
+                ? SERVICES.find(([, port, protocols])=>port === address.port
+                    && protocols.includes(proto))
+                : undefined;
+            serviceText = text.encode(found ? found[0] : String(address.port), true);
+        }
+        if ((hostText && hostText.length > (hostLength >>> 0) * text.unit)
+            || (serviceText && serviceText.length > (servLength >>> 0) * text.unit))
+        {
+            return eai(WSAEFAULT);
+        }
+        if (hostText)
+        {
+            guest.setBytes(hostOut, hostText);
+        }
+        if (serviceText)
+        {
+            guest.setBytes(servOut, serviceText);
+        }
+        return 0;
+    };
+
+    /** @type {import('../common/text.js').PairedHandler} */
+    const addressOf = ([family, address, out], text)=>{
+        if (!address || !out)
+        {
+            return fail(WSAEFAULT);
+        }
+        if (family !== AF_INET && family !== AF_INET6)
+        {
+            return fail(WSAEAFNOSUPPORT);
+        }
+        const string = text.read(address, 64);
+        const bytes = family === AF_INET ? parseIpv4Text(string) : parseIpv6Text(string);
+        if (!bytes)
+        {
+            text.wide && setError(WSAEINVAL);
+            return 0;
+        }
+        guest.setBytes(out, bytes);
+        return 1;
+    };
+
+    /** @type {import('../common/text.js').PairedHandler} */
+    const textOf = ([family, address, buffer, size], text)=>{
+        if (family !== AF_INET && family !== AF_INET6)
+        {
+            return fail(WSAEAFNOSUPPORT, 0);
+        }
+        if (!address || !buffer)
+        {
+            return fail(WSAEINVAL, 0);
+        }
+        const bytes = guestInput(guest, address, family === AF_INET ? 4 : 16);
+        const said = family === AF_INET ? formatIpv4Text(bytes) : formatIpv6Text(bytes);
+        if ((size >>> 0) < said.length + 1)
+        {
+            return fail(WSAEINVAL, 0);
+        }
+        text.write(buffer, said);
+        return buffer;
+    };
+
+    /** @type {import('../common/text.js').PairedHandler} */
+    const hostName = ([buffer, length], text)=>{
+        if (buffer === 0 || length < HOSTNAME.length + 1)
+        {
+            return fail(WSAEFAULT);
+        }
+        text.write(buffer, HOSTNAME);
+        return ok(0);
+    };
+
+    /** @param {number[]} args */
+    const freeAddresses = ([list])=>{
+        let node = list;
+        while (node !== 0 && addrinfoNodes.has(node))
+        {
+            const next = guest.ptr(node + ADDRINFO.at(POINTER).ai_next);
+            addrinfoNodes.delete(node);
+            host.heap.free?.(node);
+            node = next;
+        }
+        return 0;
+    };
+
+    /** A sockaddr_in6's length, and where it has its address and scope. */
+    const [SOCKADDR_IN6_SIZE, IN6_ADDRESS, IN6_SCOPE] = [28, 8, 24];
+
+    /** @param {number} at @param {number} family @returns {string} an address and its port */
+    const endpointText = (at, family)=>{
+        const port = swap16(guest.u16(at + 2));
+        if (family === AF_INET)
+        {
+            return `${formatIpv4Text(guestInput(guest, at + 4, 4))}${port === 0 ? '' : `:${port}`}`;
+        }
+        const scope = guest.u32(at + IN6_SCOPE);
+        const address = formatIpv6Text(guestInput(guest, at + IN6_ADDRESS, 16))
+            + (scope === 0 ? '' : `%${scope}`);
+        return port === 0 ? address : `[${address}]:${port}`;
+    };
+
+    /** @param {string} said @param {number} family @param {number} out @returns {boolean} */
+    const writeEndpoint = (said, family, out)=>{
+        const four = family === AF_INET ? parseIpv4Endpoint(said) : null;
+        const six = family === AF_INET ? null : parseIpv6Endpoint(said);
+        guest.fill(out, 0, family === AF_INET ? SOCKADDR_IN_SIZE : SOCKADDR_IN6_SIZE);
+        if (four)
+        {
+            writeSockaddr(guest, out, four);
+        }
+        else if (six)
+        {
+            guest.set16(out, AF_INET6);
+            guest.set16(out + 2, swap16(six.port));
+            guest.set32(out + IN6_SCOPE, six.scope);
+            guest.setBytes(out + IN6_ADDRESS, six.bytes);
+        }
+        return four !== null || six !== null;
+    };
+
     /** The calls Windows has in two spellings, each declared once. */
     const pairs = paired(guest, {
+        /** The length goes in and out in the text's units, its end among them. */
+        WSAAddressToString: {
+            text: true,
+            sig: 'INT WSAAddressToString(LPSOCKADDR lpsaAddress, DWORD dwAddressLength, '
+                + 'LPWSAPROTOCOL_INFO lpProtocolInfo, LPTSTR lpszAddressString, '
+                + 'LPDWORD lpdwAddressStringLength)',
+            noRoom: SOCKET_ERROR,
+            handler: ([address, length, , out, size], text)=>{
+                if (!started)
+                {
+                    return fail(WSANOTINITIALISED);
+                }
+                if (!address || !size)
+                {
+                    return fail(WSAEFAULT);
+                }
+                const family = guest.u16(address);
+                const least = family === AF_INET ? SOCKADDR_IN_SIZE
+                    : family === AF_INET6 ? SOCKADDR_IN6_SIZE : 0;
+                if (least === 0 || (length >>> 0) < least)
+                {
+                    return fail(WSAEINVAL);
+                }
+                const said = endpointText(address, family);
+                const room = guest.u32(size);
+                guest.set32(size, said.length + 1);
+                if (!out || room < said.length + 1)
+                {
+                    return fail(WSAEFAULT);
+                }
+                text.write(out, said);
+                return ok(0);
+            },
+        },
+        WSAStringToAddress: {
+            text: true,
+            sig: 'INT WSAStringToAddress(LPTSTR AddressString, INT AddressFamily, '
+                + 'LPWSAPROTOCOL_INFO lpProtocolInfo, LPSOCKADDR lpAddress, '
+                + 'LPINT lpAddressLength)',
+            noRoom: SOCKET_ERROR,
+            handler: ([address, family, , out, size], text)=>{
+                if (!started)
+                {
+                    return fail(WSANOTINITIALISED);
+                }
+                if (!address || !out || !size)
+                {
+                    return fail(WSAEFAULT);
+                }
+                if (family !== AF_INET && family !== AF_INET6)
+                {
+                    return fail(WSAEINVAL);
+                }
+                const needed = family === AF_INET ? SOCKADDR_IN_SIZE : SOCKADDR_IN6_SIZE;
+                if (guest.i32(size) < needed)
+                {
+                    guest.set32(size, needed);
+                    return fail(WSAEFAULT);
+                }
+                if (!writeEndpoint(text.read(address, 128), family, out))
+                {
+                    return fail(WSAEINVAL);
+                }
+                guest.set32(size, needed);
+                return ok(0);
+            },
+        },
         /** Another number of the socket, in a description that WSASocket answers it by. */
         WSADuplicateSocket: {
             text: true,
@@ -1784,6 +2155,46 @@ export function createWinsockFunctions(host){
 
     const table = {
         ...pairs,
+        GetAddrInfoW: {
+            sig: 'INT GetAddrInfoW(PCWSTR pNodeName, PCWSTR pServiceName, '
+                + 'const ADDRINFOW *pHints, PADDRINFOW *ppResult)',
+            noRoom: WSA_NOT_ENOUGH_MEMORY,
+            /** @param {number[]} args */
+            handler: args=>addressesOf(args, guest.W),
+        },
+        GetNameInfoW: {
+            sig: 'INT GetNameInfoW(const SOCKADDR *pSockaddr, socklen_t SockaddrLength, '
+                + 'PWCHAR pNodeBuffer, DWORD NodeBufferSize, PWCHAR pServiceBuffer, '
+                + 'DWORD ServiceBufferSize, INT Flags)',
+            noRoom: WSA_NOT_ENOUGH_MEMORY,
+            /** @param {number[]} args */
+            handler: args=>nameOf(args, guest.W),
+        },
+        InetPtonW: {
+            sig: 'INT InetPtonW(INT Family, PCWSTR pszAddrString, PVOID pAddrBuf)',
+            noRoom: SOCKET_ERROR,
+            /** @param {number[]} args */
+            handler: args=>addressOf(args, guest.W),
+        },
+        InetNtopW: {
+            sig: 'PCWSTR InetNtopW(INT Family, const VOID *pAddr, PWSTR pStringBuf, '
+                + 'size_t StringBufSize)',
+            noRoom: 0,
+            /** @param {number[]} args */
+            handler: args=>textOf(args, guest.W),
+        },
+        GetHostNameW: {
+            sig: 'int GetHostNameW(PWSTR name, int namelen)',
+            noRoom: SOCKET_ERROR,
+            /** @param {number[]} args */
+            handler: args=>hostName(args, guest.W),
+        },
+        FreeAddrInfoW: {
+            sig: 'void FreeAddrInfoW(PADDRINFOW pAddrInfo)',
+            noRoom: 0,
+            /** @param {number[]} args */
+            handler: args=>freeAddresses(args),
+        },
         WSAStartup: {
             sig: 'int WSAStartup(WORD wVersionRequested, LPWSADATA lpWSAData)',
             /** @param {number[]} args */
@@ -2547,7 +2958,7 @@ export function createWinsockFunctions(host){
             handler: ([pointer])=>{
                 if (pointer === 0)
                 {
-                    return INADDR_NONE;
+                    return fail(WSAEFAULT, INADDR_NONE);
                 }
                 const host32 = parseAddress(guest.cstr(pointer, 64));
                 // The answer is in network order, because it goes straight into
@@ -2569,14 +2980,7 @@ export function createWinsockFunctions(host){
         gethostname: {
             sig: 'int gethostname(char *name, int namelen)',
             /** @param {number[]} args */
-            handler: ([buffer, length])=>{
-                if (buffer === 0 || length < HOSTNAME.length + 1)
-                {
-                    return fail(WSAEFAULT);
-                }
-                guest.writeAnsi(buffer, HOSTNAME);
-                return ok(0);
-            },
+            handler: args=>hostName(args, guest.A),
         },
 
         /**
@@ -3062,53 +3466,18 @@ export function createWinsockFunctions(host){
         inet_pton: {
             sig: 'INT inet_pton(INT Family, PCSTR pszAddrString, PVOID pAddrBuf)',
             /** @param {number[]} args */
-            handler: ([family, text, out])=>{
-                if (!text || !out)
-                {
-                    return fail(WSAEFAULT);
-                }
-                if (family !== AF_INET && family !== AF_INET6)
-                {
-                    return fail(WSAEAFNOSUPPORT);
-                }
-                const string = guest.cstr(text, 64);
-                const bytes = family === AF_INET ? parseIpv4Text(string) : parseIpv6Text(string);
-                if (!bytes)
-                {
-                    return 0;
-                }
-                guest.setBytes(out, bytes);
-                return 1;
-            },
+            handler: args=>addressOf(args, guest.A),
         },
 
         /**
-         * The buffer, or NULL: WSAEAFNOSUPPORT for another family,
-         * ERROR_INVALID_PARAMETER for no buffer or one too short for the text
-         * and its terminator.
+         * The buffer, or NULL: WSAEAFNOSUPPORT for another family, WSAEINVAL for
+         * no buffer or one too short for the text and its terminator.
          */
         inet_ntop: {
             sig: 'PCSTR inet_ntop(INT Family, const VOID *pAddr, PSTR pStringBuf, '
                 + 'size_t StringBufSize)',
             /** @param {number[]} args */
-            handler: ([family, address, buffer, size])=>{
-                if (family !== AF_INET && family !== AF_INET6)
-                {
-                    return fail(WSAEAFNOSUPPORT, 0);
-                }
-                if (!address || !buffer)
-                {
-                    return fail(ERROR_INVALID_PARAMETER, 0);
-                }
-                const bytes = guestInput(guest, address, family === AF_INET ? 4 : 16);
-                const text = family === AF_INET ? formatIpv4Text(bytes) : formatIpv6Text(bytes);
-                if ((size >>> 0) < text.length + 1)
-                {
-                    return fail(ERROR_INVALID_PARAMETER, 0);
-                }
-                guest.writeAnsi(buffer, text);
-                return buffer;
-            },
+            handler: args=>textOf(args, guest.A),
         },
 
         /**
@@ -3260,120 +3629,7 @@ export function createWinsockFunctions(host){
             sig: 'int getaddrinfo(PCSTR pNodeName, PCSTR pServiceName, const ADDRINFOA *pHints, '
                 + 'PADDRINFOA *ppResult)',
             /** @param {number[]} args */
-            handler: ([nodePointer, servicePointer, hintsPointer, result])=>{
-                if (result !== 0)
-                {
-                    guest.setPtr(result, 0);
-                }
-                if (!started)
-                {
-                    return eai(WSANOTINITIALISED);
-                }
-                if (!result)
-                {
-                    return eai(WSAEINVAL);
-                }
-                if (!nodePointer && !servicePointer)
-                {
-                    return eai(WSAHOST_NOT_FOUND);
-                }
-                let flags = 0;
-                let family = AF_UNSPEC;
-                let socktype = 0;
-                let protocol = 0;
-                if (hintsPointer !== 0)
-                {
-                    const hinted = ADDRINFO.at(POINTER);
-                    flags = guest.i32(hintsPointer + hinted.ai_flags);
-                    family = guest.i32(hintsPointer + hinted.ai_family);
-                    socktype = guest.i32(hintsPointer + hinted.ai_socktype);
-                    protocol = guest.i32(hintsPointer + hinted.ai_protocol);
-                    // A hint's other members are documented to be zero.
-                    if ([hinted.ai_addrlen, hinted.ai_canonname, hinted.ai_addr,
-                        hinted.ai_next].some(at=>guest.ptr(hintsPointer + at) !== 0))
-                    {
-                        return eai(WSANO_RECOVERY);
-                    }
-                }
-                if ((flags & ~(AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST)) !== 0
-                    || ((flags & AI_CANONNAME) !== 0 && !nodePointer))
-                {
-                    return eai(WSAEINVAL);
-                }
-                if (family !== AF_UNSPEC && family !== AF_INET)
-                {
-                    return eai(WSAEAFNOSUPPORT);
-                }
-                if (![0, SOCK_STREAM, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET]
-                    .includes(socktype))
-                {
-                    return eai(WSAESOCKTNOSUPPORT);
-                }
-
-                let port = 0;
-                if (servicePointer !== 0)
-                {
-                    const service = guest.cstr(servicePointer, 64);
-                    if (/^\d+$/.test(service))
-                    {
-                        port = Number(service);
-                        if (port > 0xffff)
-                        {
-                            return eai(WSATYPE_NOT_FOUND);
-                        }
-                    }
-                    else
-                    {
-                        const proto = socktype === SOCK_STREAM ? 'tcp'
-                            : socktype === SOCK_DGRAM ? 'udp' : null;
-                        const found = SERVICES.find(([name, , protocols])=>
-                            name === service.toLowerCase()
-                            && (proto === null || protocols.includes(proto)));
-                        if (!found)
-                        {
-                            return eai(WSATYPE_NOT_FOUND);
-                        }
-                        port = found[1];
-                    }
-                }
-
-                const shape = { socktype, protocol };
-                const reply = (/** @type {number[]} */ addresses,
-                    /** @type {string | null} */ name)=>
-                {
-                    const list = writeAddrinfo(addresses, port, shape,
-                        (flags & AI_CANONNAME) !== 0 ? name : null);
-                    if (list === 0)
-                    {
-                        return eai(WSA_NOT_ENOUGH_MEMORY);
-                    }
-                    guest.setPtr(result, list);
-                    return 0;
-                };
-                if (!nodePointer)
-                {
-                    return reply([(flags & AI_PASSIVE) !== 0 ? INADDR_ANY : INADDR_LOOPBACK], null);
-                }
-                const name = guest.cstr(nodePointer, 256);
-                const numeric = parseAddress(name) !== INADDR_NONE
-                    || name.trim() === '255.255.255.255';
-                if ((flags & AI_NUMERICHOST) !== 0 && !numeric)
-                {
-                    return eai(WSAHOST_NOT_FOUND);
-                }
-                const local = resolveLocally(name);
-                if (local !== null)
-                {
-                    return reply([local], name);
-                }
-                const asked = registry.resolve(name);
-                if (!asked)
-                {
-                    return eai(WSAHOST_NOT_FOUND);
-                }
-                return andThen(asked, (/** @type {number[]} */ found)=>(found.length === 0
-                    ? eai(WSAHOST_NOT_FOUND) : reply(found, name)));
-            },
+            handler: args=>addressesOf(args, guest.A),
         },
 
         /**
@@ -3383,17 +3639,7 @@ export function createWinsockFunctions(host){
         freeaddrinfo: {
             sig: 'void freeaddrinfo(PADDRINFOA pAddrInfo)',
             /** @param {number[]} args */
-            handler: ([list])=>{
-                let node = list;
-                while (node !== 0 && addrinfoNodes.has(node))
-                {
-                    const next = guest.ptr(node + ADDRINFO.at(POINTER).ai_next);
-                    addrinfoNodes.delete(node);
-                    host.heap.free?.(node);
-                    node = next;
-                }
-                return 0;
-            },
+            handler: args=>freeAddresses(args),
         },
 
         /**
@@ -3406,69 +3652,7 @@ export function createWinsockFunctions(host){
             sig: 'int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, '
                 + 'DWORD hostlen, char *serv, DWORD servlen, int flags)',
             /** @param {number[]} args */
-            handler: ([pointer, length, hostOut, hostLength, servOut, servLength, flags])=>{
-                if (!started)
-                {
-                    return eai(WSANOTINITIALISED);
-                }
-                if (!pointer)
-                {
-                    return eai(WSAEFAULT);
-                }
-                const address = /** @type {{ family: number, host: number, port: number }} */ (
-                    readSockaddr(guest, pointer));
-                if (address.family !== AF_INET)
-                {
-                    return eai(WSAEAFNOSUPPORT);
-                }
-                if ((length | 0) < SOCKADDR_IN_SIZE)
-                {
-                    return eai(WSAEFAULT);
-                }
-                const wantHost = hostOut !== 0 && (hostLength >>> 0) !== 0;
-                const wantService = servOut !== 0 && (servLength >>> 0) !== 0;
-                if (!wantHost && !wantService)
-                {
-                    return eai(WSAHOST_NOT_FOUND);
-                }
-                /** @type {Uint8Array | null} */
-                let hostText = null;
-                if (wantHost)
-                {
-                    const reversed = address.host === INADDR_LOOPBACK
-                        && (flags & NI_NUMERICHOST) === 0;
-                    if (!reversed && (flags & (NI_NUMERICHOST | NI_NAMEREQD)) === NI_NAMEREQD)
-                    {
-                        return eai(WSAHOST_NOT_FOUND);
-                    }
-                    hostText = sz(reversed ? HOSTNAME : formatAddress(address.host));
-                }
-                /** @type {Uint8Array | null} */
-                let serviceText = null;
-                if (wantService)
-                {
-                    const proto = (flags & NI_DGRAM) !== 0 ? 'udp' : 'tcp';
-                    const found = (flags & NI_NUMERICSERV) === 0
-                        ? SERVICES.find(([, port, protocols])=>port === address.port
-                            && protocols.includes(proto))
-                        : undefined;
-                    serviceText = sz(found ? found[0] : String(address.port));
-                }
-                if ((hostText && hostText.length > (hostLength >>> 0))
-                    || (serviceText && serviceText.length > (servLength >>> 0)))
-                {
-                    return eai(WSAEFAULT);
-                }
-                if (hostText)
-                {
-                    guest.setBytes(hostOut, hostText);
-                }
-                if (serviceText)
-                {
-                    guest.setBytes(servOut, serviceText);
-                }
-                return 0;
-            },
+            handler: args=>nameOf(args, guest.A),
         },
 
         /**

@@ -18,6 +18,10 @@
   synchronises with the one writing it; here the old translation stays after that too. A store
   made before the code was translated, or after its page was flagged, is always seen. Memory
   another thread frees or protects meanwhile is not faulted by a loop's accesses checked before.
+- How much of a heap's region is committed after each HeapAlloc is not what Windows has: the memory
+  is there, in other steps (Wine's kernel32 heap.c:3773; its heap.c:3663, the share of memory in
+  use told by two calls, may differ too). msvcrt's blocks stay aligned to 8 bytes after
+  `_set_sbh_threshold`, where Windows then aligns them to 16 (msvcrt heap.c:441).
 - HeapLock and HeapUnlock check the handle and exclude nothing: other threads' heap calls go on
   meanwhile, each one whole, so a HeapWalk between them can meet a block another thread allocated
   or freed.

@@ -14,8 +14,6 @@ import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import { createUcrtMathFunctions, fusedMultiplyAdd } from './ucrt-math.js';
 import { moduleKeyOf } from '../../../process/libraries.js';
 
-const STANDARD_SNPRINTF_BEHAVIOR = 0x2;
-const LEGACY_VSPRINTF_NULL_TERMINATION = 0x1;
 const ERRNO = 0x100;
 const FMODE = 0x104;
 const IOB = 0x1000;
@@ -56,6 +54,14 @@ function setup(texts = {}, { watched = false } = {}){
                     memory[buffer + text.length] = 0;
                 }
                 return text.length <= count ? text.length : -1;
+            },
+        },
+        // The same in units; asked with no buffer, the length alone.
+        _vsnwprintf: {
+            /** @param {number[]} args */
+            handler: ([buffer, , format])=>{
+                assert.equal(buffer, 0, 'the guest code writes the wide texts');
+                return texts[format].length;
             },
         },
         realloc: {
@@ -130,62 +136,63 @@ test('__acrt_iob_func indexes the runtime\'s FILE records', ()=>{
         [IOB, IOB + 32, IOB + 64]);
 });
 
-test('__stdio_common_vsprintf is C99 snprintf or the legacy _vsnprintf, as its options say', ()=>{
-    const format = 0x200;
-    const buffer = 0x2000;
-    const { ucrt, memory, textAt } = setup({ [format]: 'abcdef' });
-    const print = (/** @type {number} */ options, /** @type {number} */ to,
-        /** @type {number} */ count)=>
-        ucrt.__stdio_common_vsprintf.handler([options, 0, to, count, format, 0, 0]);
+/**
+ * What each style of the counted printers leaves of "abcdef" in a buffer of so many characters
+ * filled with '#', and answers: as Windows' universal runtime does.
+ *
+ * @type {[style: string, options: number, count: number, answer: number, left: string][]}
+ */
+const COUNTED = [
+    // swprintf and its like: terminated whatever the room, and a text cut is -2.
+    ...[0x0, 0x10, 0x20].flatMap(also=>/** @type {[string, number, number, number, string][]} */ ([
+        ['cut', also, 4, -2, 'abc\0####'], ['one short', also, 6, -2, 'abcde\0##'],
+        ['just room', also, 7, 6, 'abcdef\0#'],
+        ['room for the end alone', also, 1, -2, '\0#######'],
+        ['no room', also, 0, -1, '########']])),
+    // _snprintf and _vsnprintf: what fits, an end only where there is room for it, and -1.
+    ['legacy, cut', 0x1, 4, -1, 'abcd####'], ['legacy, just fits', 0x1, 6, 6, 'abcdef##'],
+    ['legacy, room', 0x1, 7, 6, 'abcdef\0#'], ['legacy, no room', 0x1, 0, -1, '########'],
+    // C99's snprintf: the length it would have had.
+    ['standard, cut', 0x2, 4, 6, 'abc\0####'], ['standard, room', 0x2, 7, 6, 'abcdef\0#'],
+    ['standard, no room', 0x2, 0, 6, '########'],
+];
 
-    assert.equal(print(STANDARD_SNPRINTF_BEHAVIOR, 0, 0), 6, 'no buffer: the length it needs');
-    memory.fill(0xff, buffer, buffer + 16);
-    assert.equal(print(STANDARD_SNPRINTF_BEHAVIOR, buffer, 4), 6,
-        'C99: the length it would have had');
-    assert.equal(textAt(buffer), 'abc', 'cut to fit and terminated');
-
-    memory.fill(0xff, buffer, buffer + 16);
-    assert.equal(print(0, buffer, 4), -1, 'legacy: -1 when it does not fit');
-    assert.deepEqual([...memory.slice(buffer, buffer + 5)], [0x61, 0x62, 0x63, 0x64, 0xff],
-        'and no terminator');
-    memory.fill(0xff, buffer, buffer + 16);
-    assert.equal(print(LEGACY_VSPRINTF_NULL_TERMINATION, buffer, 4), -1);
-    assert.equal(textAt(buffer), 'abc', 'unless asked to terminate it after all');
-
-    assert.equal(print(STANDARD_SNPRINTF_BEHAVIOR, buffer, 16), 6);
-    assert.equal(textAt(buffer), 'abcdef', 'what fits is the whole text');
-});
-
-test('__stdio_common_vswprintf is C99 snprintf or the legacy _vsnwprintf in units, as its'
-    + ' options say', ()=>{
-    const format = 0x200;
-    const buffer = 0x2000;
-    const { ucrt, memory } = setup();
-    const view = new DataView(memory.buffer);
-    [...'abcdef', '\0'].forEach((c, i)=>view.setUint16(format + 2 * i, c.charCodeAt(0), true));
-    const print = (/** @type {number} */ options, /** @type {number} */ to,
-        /** @type {number} */ count)=>
-        ucrt.__stdio_common_vswprintf.handler([options, 0, to, count, format, 0, 0]);
-    const units = (/** @type {number} */ n)=>Array.from({ length: n },
-        (_, i)=>view.getUint16(buffer + 2 * i, true));
-    const text = (/** @type {string} */ value)=>[...value].map(c=>c.charCodeAt(0));
-
-    assert.equal(print(STANDARD_SNPRINTF_BEHAVIOR, 0, 0), 6, 'no buffer: the length it needs');
-    memory.fill(0xff, buffer, buffer + 32);
-    assert.equal(print(STANDARD_SNPRINTF_BEHAVIOR, buffer, 4), 6,
-        'C99: the length it would have had');
-    assert.deepEqual(units(4), [...text('abc'), 0], 'cut to fit and terminated');
-
-    memory.fill(0xff, buffer, buffer + 32);
-    assert.equal(print(0, buffer, 4), -1, 'legacy: -1 when it does not fit');
-    assert.deepEqual(units(5), [...text('abcd'), 0xffff], 'and no terminator');
-    memory.fill(0xff, buffer, buffer + 32);
-    assert.equal(print(LEGACY_VSPRINTF_NULL_TERMINATION, buffer, 4), -1);
-    assert.deepEqual(units(4), [...text('abc'), 0], 'unless asked to terminate it after all');
-
-    assert.equal(print(STANDARD_SNPRINTF_BEHAVIOR, buffer, 16), 6);
-    assert.deepEqual(units(7), [...text('abcdef'), 0], 'what fits is the whole text');
-});
+for (const [name, unit] of /** @type {const} */ ([['__stdio_common_vsprintf', 1],
+    ['__stdio_common_vswprintf', 2]]))
+{
+    test(`${name} ends, cuts and answers as its options say`, ()=>{
+        const [format, buffer, empty] = [0x200, 0x2000, 0x280];
+        const { ucrt, memory } = setup({ [format]: 'abcdef', [empty]: '' });
+        const put = (/** @type {number} */ at, /** @type {string} */ text)=>[...text].forEach(
+            (c, k)=>{
+                memory[at + k * unit] = c.charCodeAt(0);
+                memory.fill(0, at + k * unit + 1, at + (k + 1) * unit);
+            });
+        put(format, 'abcdef\0');
+        put(empty, '\0');
+        const print = (/** @type {number} */ options, /** @type {number} */ to,
+            /** @type {number} */ count, from = format)=>
+            ucrt[name].handler([options, 0, to, count, from, 0, 0]);
+        const left = ()=>Array.from({ length: 8 }, (_, k)=>
+            String.fromCharCode(memory[buffer + k * unit])).join('');
+        for (const [style, options, count, answer, text] of COUNTED)
+        {
+            put(buffer, '########');
+            assert.equal(print(options, buffer, count), answer, style);
+            assert.equal(left(), text, style);
+        }
+        for (const options of [0, 1, 2])
+        {
+            assert.equal(print(options, 0, 0), 6, 'no buffer: the length it needs');
+            assert.equal(print(options, 0, 4), -1, 'no buffer, and room in it');
+            put(buffer, '########');
+            assert.equal(print(options, buffer, 1, empty), 0);
+            assert.equal(left(), '\0#######');
+        }
+        assert.equal(print(0, buffer, 0, empty), -1, 'no room for the end of nothing');
+        assert.equal(print(1, buffer, 0, empty), 0);
+    });
+}
 
 test('a DLL\'s exit table grows as it is registered to, and runs last first, once', async()=>{
     const { ucrt, called, readU32 } = setup();
