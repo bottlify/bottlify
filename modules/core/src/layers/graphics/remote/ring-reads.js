@@ -16,6 +16,9 @@
 import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
 
+/** D3DUSAGE_DYNAMIC. */
+const DYNAMIC = 0x200;
+
 /** What a run's record in the ring of calls says: where the next run lies, or what was read. */
 export const RING = Object.freeze({ LIES: 0, THROUGH: 1 });
 
@@ -31,11 +34,29 @@ export const ringReads = {
     bytes: 0,
     /** Runs this side said read itself: no worker was given them. */
     own: 0,
+    /** What the program locked of buffers it makes dynamic, a range from the first byte locked
+     * to the last since this side looked; of them, how many were the whole buffer. */
+    locks: 0,
+    lockedBytes: 0,
+    wholeLocks: 0,
     /** Takes after which the longest record had no room: the worker was a round behind. */
     full: 0,
-    line(){
+    /** @param {{ usage?: number, length?: number }} buffer @param {number} bytes */
+    locked({ usage = 0, length = 0 }, bytes){
+        if ((usage & DYNAMIC) !== 0)
+        {
+            this.locks++;
+            this.lockedBytes += bytes;
+            this.wholeLocks += bytes >= length ? 1 : 0;
+        }
+    },
+    /** @param {number | undefined} lent  what this side had to lend of dynamic buffers, in bytes */
+    line(lent){
         return this.compare ? `${this.runs} runs of ${this.bytes} bytes told of by where they lie, `
-            + `${this.own} read here; ${this.full} takes with the worker a round behind` : null;
+            + `${this.own} read here; ${this.full} takes with the worker a round behind; `
+            + `dynamic buffers locked ${this.locks} times, ${this.lockedBytes} bytes, `
+            + `${this.wholeLocks} of them whole; draws were lent ${lent ?? 'none'} bytes of them`
+            : null;
     },
 };
 /** @param {string | undefined} asked  `graphics.ringReads` of the run's options */

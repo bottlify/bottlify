@@ -1804,6 +1804,7 @@ export function createShadow(deps){
             }
             guest.fill(block + BUFFER.FROM, 0, 12);
             settled.sent++;
+            ringReads.compare && ringReads.locked(entry.buffer, to - from);
         }
         if (entry.hostLocked && !locked)
         {

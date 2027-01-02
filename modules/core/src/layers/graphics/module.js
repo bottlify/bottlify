@@ -2270,7 +2270,7 @@ export function createGraphicsModule(){
                     // How much of Direct3D 8's and 9's rings the engine's device was spared.
                     ringWalk: worker ? worker.ringWalk : 'none: no graphics worker',
                     ringNames: instance.seam.ringNames(),
-                    ringReads: ringReads.line(),
+                    ringReads: ringReads.line(worker?.lentReads?.dynamic),
                     ringCheck: worker?.ringCheck ?? null,
                     // While asked for (`bufferRules`).
                     bufferRules: bufferRulesPlay(undefined).join('\n') || null,
