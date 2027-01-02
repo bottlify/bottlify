@@ -6881,6 +6881,9 @@ export function createRenderer(services){
             return true;
         },
 
+        /** Whether anything is drawn here: on the side that records for a worker nothing is. */
+        draws: backend !== null,
+
         /**
          * @param {any} view a render target view
          * @param {ArrayLike<number>} color
