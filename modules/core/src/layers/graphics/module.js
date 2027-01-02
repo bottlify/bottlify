@@ -1170,6 +1170,8 @@ export function createGraphicsModule(){
                     astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
                     takesSources: true,
+                    // As the core that plays it has them (decision A86).
+                    extendedVertexFloats: drawnInRust(config?.rust, 'd3d9'),
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
                     // everything was seen, so the program culls nothing it would

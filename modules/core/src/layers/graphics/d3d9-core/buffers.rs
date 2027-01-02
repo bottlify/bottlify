@@ -559,7 +559,9 @@ impl Resources {
             return Err(INVALID);
         }
         let size = if size == 0 { b.length - offset } else { size };
-        if flags & !(READONLY | 0x800 | 0x1000 | 0x2000) != 0 {
+        // NOSYSLOCK, NOOVERWRITE, DISCARD, and two that say nothing of a buffer's bytes: DONOTWAIT
+        // and NO_DIRTY_UPDATE.
+        if flags & !(READONLY | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x8000) != 0 {
             return Err(UNSUPPORTED);
         }
         b.locks = b.locks.checked_add(1).ok_or(FULL)?;

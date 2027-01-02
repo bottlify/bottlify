@@ -1499,31 +1499,6 @@ impl Batch<'_> {
         // A refused UP still owns an inline packet. Check its complete layout
         // and indices without requesting a shader layout or borrowing data.
         let stride = if refused { 4 } else { s.layout(programmable)? };
-        if !refused && s.bindings.declaration != 0 {
-            let widths = declarations::widths(s.bindings.declaration, programmable)?;
-            if widths[1..].iter().any(|&w| w != 0) {
-                // UP supplies only stream zero. A missing fixed attribute
-                // fetches zeros with stride zero, including indexed UP.
-                // Keep the programmable restrictions and never substitute
-                // zeros for a live secondary buffer.
-                if programmable {
-                    if indexed || !declarations::declaration(s.bindings.declaration)?
-                        .zero_inputs(None, a.first() == Some(&1), true)
-                    {
-                        return Err(UNSUPPORTED);
-                    }
-                } else if widths[1..].iter().enumerate()
-                    .any(|(i, &w)| w != 0 && (w > 2048 || s.streams[i].0 != 0))
-                {
-                    return Err(UNSUPPORTED);
-                }
-                // A zero slot has no guest offset. Use its offset word to
-                // pass the required zero-buffer size to the WebGPU adapter.
-                for (binding, &width) in self.state.bindings.streams.iter_mut().zip(&widths[1..]) {
-                    *binding = [0, width, 0];
-                }
-            }
-        }
         let args = if indexed { 8 } else { 4 };
         // JS drawPreconditions accepts valid draws outside a scene too.
         if a.len() < args {
@@ -1582,6 +1557,31 @@ impl Batch<'_> {
         };
         if indexed && (0..vertices).any(|i| !(a[1]..reach as u32).contains(&index_at(i))) {
             return Err(INVALID);
+        }
+        // Only the first stream is the program's memory: the others are read as they are set.
+        let id = s.bindings.declaration;
+        let widths = if id != 0 && !refused { declarations::widths(id, programmable)? } else { [0; 16] };
+        for (stream, &width) in widths.iter().enumerate().skip(1) {
+            if width == 0 {
+                continue;
+            }
+            if s.streams[stream - 1].0 != 0 {
+                let named = (0..vertices).map(index_at);
+                let least = named.clone().min().unwrap_or(0) as usize;
+                let most = named.max().unwrap_or(0) as usize;
+                self.further(stream, width, (least, most), 0, 1, false)?;
+                continue;
+            }
+            if width > 2048
+                || programmable
+                    && stages::vertex_needs(self.stages.active_vertex(), id, stream as u32)?
+                    && !declarations::declaration(id)?
+                        .zero_inputs(Some(stream as u32), a[0] == 1, true)
+            {
+                return Err(UNSUPPORTED);
+            }
+            // None set reads as zeros. Such a slot has no offset: its word says how many.
+            self.state.bindings.streams[stream - 1] = [0, width, 0];
         }
         self.state.vb = 0;
         if indexed {
@@ -1678,6 +1678,56 @@ impl Batch<'_> {
             return Ok(());
         }
         result
+    }
+    // A stream past the first that a draw reads: bound for it from the buffer set there, its bytes
+    // fetched for the vertices `min` to `max`. How many vertices it has: `clamped`, a draw that names
+    // more goes on with those.
+    fn further(&mut self, stream: usize, width: u32, (min, max): (usize, usize), bias: u32,
+        instances: u32, clamped: bool) -> Checked<usize> {
+        let s = self.state;
+        let (owner, start, stride) = s.streams[stream - 1];
+        let slot = self.physical(owner)?;
+        let buffer = self.buffers.bound(slot)?;
+        let per_instance = s.frequency[stream] == 0x80000001;
+        if !per_instance && s.frequency[stream] & 0x80000000 != 0 {
+            return Err(UNSUPPORTED);
+        }
+        if stride < width || stride > 2048 || stride % 4 != 0 || start % 4 != 0 {
+            return Err(INVALID);
+        }
+        let start = if per_instance {
+            start
+        } else {
+            // bias was bounded by this stream's start / stride.
+            start - bias * stride
+        };
+        let (first, last) = if per_instance {
+            (0, instances as usize - 1)
+        } else {
+            (min, max)
+        };
+        let mut end = (last as u64) * stride as u64 + start as u64 + width as u64;
+        if end > buffer.length as u64 {
+            let from = start as u64 + first as u64 * stride as u64;
+            if !clamped || per_instance || from + width as u64 > buffer.length as u64 {
+                return Err(INVALID);
+            }
+            end = buffer.length as u64;
+        }
+        let fed = if per_instance {
+            usize::MAX
+        } else {
+            1 + (buffer.length - start as usize - width as usize) / stride as usize
+        };
+        self.fetch(
+            owner,
+            slot,
+            start as usize + first * stride as usize,
+            end as usize,
+        )?;
+        self.state.bindings.streams[stream - 1] =
+            [slot as u32, start, stride | ((per_instance as u32) << 16)];
+        Ok(fed)
     }
     fn streamed(&mut self, a: &[u32]) -> Checked<()> {
         let s = self.state;
@@ -1811,8 +1861,7 @@ impl Batch<'_> {
             if width == 0 {
                 continue;
             }
-            let (owner, start, stride) = s.streams[stream - 1];
-            if owner == 0 {
+            if s.streams[stream - 1].0 == 0 {
                 let id = s.bindings.declaration;
                 if stages::vertex_needs(self.stages.active_vertex(), id, stream as u32)?
                     && !declarations::declaration(id)?.zero_inputs(Some(stream as u32), false, programmable)
@@ -1824,45 +1873,7 @@ impl Batch<'_> {
                 self.state.bindings.streams[stream - 1] = [0; 3];
                 continue;
             }
-            let slot = self.physical(owner)?;
-            let buffer = self.buffers.bound(slot)?;
-            let per_instance = s.frequency[stream] == 0x80000001;
-            if !per_instance && s.frequency[stream] & 0x80000000 != 0 {
-                return Err(UNSUPPORTED);
-            }
-            if stride < width || stride > 2048 || stride % 4 != 0 || start % 4 != 0 {
-                return Err(INVALID);
-            }
-            let start = if per_instance {
-                start
-            } else {
-                // bias was bounded by this stream's start / stride.
-                start - bias * stride
-            };
-            let (first, last) = if per_instance {
-                (0, instances as usize - 1)
-            } else {
-                (min, max)
-            };
-            let mut end = (last as u64) * stride as u64 + start as u64 + width as u64;
-            if end > buffer.length as u64 {
-                let from = start as u64 + first as u64 * stride as u64;
-                if !indexed || per_instance || from + width as u64 > buffer.length as u64 {
-                    return Err(INVALID);
-                }
-                end = buffer.length as u64;
-            }
-            if !per_instance {
-                fed = fed.min(1 + (buffer.length - start as usize - width as usize) / stride as usize);
-            }
-            self.fetch(
-                owner,
-                slot,
-                start as usize + first * stride as usize,
-                end as usize,
-            )?;
-            self.state.bindings.streams[stream - 1] =
-                [slot as u32, start, stride | ((per_instance as u32) << 16)];
+            fed = fed.min(self.further(stream, width, (min, max), bias, instances, indexed)?);
         }
         // The GPU is given no index past the vertices: Safari loses the draws after it with it.
         let past = names.0 < 0 || names.1 >= fed as i64;
@@ -2013,12 +2024,7 @@ impl Batch<'_> {
                     (self.vertex_constants()?, self.pixel_constants()?)
                 }
             }
-            (0, _) if s.custom_transformed() => {
-                if topology == 4 {
-                    return Err(UNSUPPORTED);
-                }
-                (self.vertex_constants()?, self.pixel_constants()?)
-            }
+            (0, _) if s.custom_transformed() => (self.vertex_constants()?, self.pixel_constants()?),
             (0, _) => (self.globals(topology == 4, blend, chain)?, self.pixel_constants()?),
             (_, 0) => return Err(UNSUPPORTED),
             _ => (self.vertex_constants()?, self.pixel_constants()?),

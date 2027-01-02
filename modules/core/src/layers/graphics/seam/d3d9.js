@@ -1620,6 +1620,12 @@ export function createDirect3D9Seam(
             };
             const block = queryBlocks.get(query);
             const word = block ? fields.readU32(block + QUERY.STATE) : 0;
+            if (block && (word & COUNT_STATE.MASK) === COUNT_STATE.BACK)
+            {
+                // The guest answers with it already; the device's own word of it may come later.
+                held.value = fields.readU32(block + QUERY.COUNT);
+                return write(D3D_OK);
+            }
             const hr = query.GetData(data === 0 ? null : held, size >>> 0, flags >>> 0);
             // A count the played side writes into the block, its draws sent on
             // by this flush: the guest answers every poll until it lands. Moved
