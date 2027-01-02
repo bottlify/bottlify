@@ -55,14 +55,18 @@ class LowDwords {
         }
     }
 }
-for (let index = 0; index < 8; index++)
-{
-    Object.defineProperty(LowDwords.prototype, index, { enumerable: true,
-        /** @this {LowDwords} */
-        get(){ return this.words[index * 2]; },
-        /** @this {LowDwords} @param {number} value */
-        set(value){ this.words[index * 2] = value; } });
-}
+/** Each by its number, as an array has it. */
+const numberDwords = ()=>{
+    for (let index = 0; index < 8; index++)
+    {
+        Object.defineProperty(LowDwords.prototype, index, { enumerable: true,
+            /** @this {LowDwords} */
+            get(){ return this.words[index * 2]; },
+            /** @this {LowDwords} @param {number} value */
+            set(value){ this.words[index * 2] = value; } });
+    }
+};
+numberDwords();
 
 /**
  * A thread's context: the whole state block, and its fields as they lie there, read and written
