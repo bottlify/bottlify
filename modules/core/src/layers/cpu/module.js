@@ -2281,9 +2281,7 @@ export function createCpuModule(){
                 /** What the executors waited for since the last asking (`since`), `asleep` where
                  * nobody was asked. @param {((asked: number, ms: number, asleep: boolean) => void)
                  *     | null} visit */
-                awaitedSince: visit=>state.awaitedAnswers?.since(visit === null ? null
-                    // cold: a long frame's.
-                    : (asked, ms)=>visit(asked % ASLEEP, ms, asked >= ASLEEP)),
+                awaitedSince: visit=>state.awaitedAnswers?.since(visit),
                 /** Those of them that hold a frame, one by one. */
                 longAnswers: ()=>state.awaitedAnswers?.latest() ?? [],
                 /**
