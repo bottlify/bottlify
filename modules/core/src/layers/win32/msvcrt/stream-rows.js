@@ -87,7 +87,7 @@ export function createStreamRows({ guest, allocate, compareExchange, changes, fi
                     of.named = names;
                     of.kind = files.changeKind?.(of.node) ?? 0;
                 }
-                of.was = of.kind < 0 ? 0 : Atomics.load(held.words, of.kind);
+                of.was = Atomics.load(held.words, of.kind);
             }
         },
         /** Whether the file may be another than it was as its bytes were read, or nothing tells.

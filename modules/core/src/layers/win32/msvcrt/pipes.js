@@ -46,8 +46,7 @@ export class Pipe {
  * held and closed here, everything else is the volume's.
  *
  * @template {{ read: Function, readInto: Function, write: Function, close: Function,
- *     retain?: Function, sizeOf?: Function, changeKind?: Function, versionOf?: Function,
- *     hasWritableView?: Function }} T
+ *     retain?: Function }} T
  * @param {T} files
  * @returns {T}
  */
@@ -97,17 +96,6 @@ export function withPipes(files){
             node.bytes = grown;
             return offset + bytes.length;
         },
-
-        /** What is told of a file alone: a pipe has no length and no name, and no word says that it
-         * changed, so what was read of it ahead is never the last. @param {any} node */
-        sizeOf: node=>(node instanceof Pipe ? undefined : files.sizeOf?.(node)),
-        /** @param {any} node */
-        changeKind: node=>(node instanceof Pipe ? -1 : files.changeKind?.(node) ?? 0),
-        /** @param {any} node */
-        versionOf: node=>(node instanceof Pipe ? '' : files.versionOf?.(node) ?? ''),
-        /** @param {any} node */
-        hasWritableView: node=>!(node instanceof Pipe)
-            && (files.hasWritableView?.(node) ?? false),
 
         /** @param {any} node */
         retain(node){
