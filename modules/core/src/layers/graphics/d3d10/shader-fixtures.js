@@ -1320,7 +1320,7 @@ export function quadHullShader(options = {}){
  *
  * @param {{ reads?: boolean }} [options]
  */
-export function quadDomainShader(options = {}){
+export function quadDomainShader(options){
     return assemble({
         kind: SHADER_KIND.DOMAIN,
         major: 5,
@@ -1331,7 +1331,7 @@ export function quadDomainShader(options = {}){
             { name: 'COLOR', register: 1 },
         ],
         instructions: [
-            ...options.reads ? [TEXEL_DECLARED] : [],
+            ...options?.reads ? [TEXEL_DECLARED] : [],
             dclTessDomain(3),
             dclInput(vDomain('xy')),
             dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
@@ -1344,7 +1344,7 @@ export function quadDomainShader(options = {}){
             mov(o(1, 'xy'), vDomain('xy')),
             utof(o(1, 'z'), vPrim('x')),
             mov(o(1, 'w'), l(1)),
-            ...options.reads ? [ld(o(1), lu(0, 0, 0, 0), t(0))] : [],
+            ...options?.reads ? [ld(o(1), lu(0, 0, 0, 0), t(0))] : [],
             ret(),
         ],
     });
