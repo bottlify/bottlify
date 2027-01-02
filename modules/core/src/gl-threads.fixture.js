@@ -22,6 +22,8 @@ import { TEB_GL_CONTEXT } from './layers/graphics/seam/routines/assemble.js';
 import { commandCode } from './layers/graphics/seam/routines/command.js';
 import { createBackend } from './layers/graphics/webgpu/backend.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { placeOf } from './layers/graphics/remote/lending.js';
+import { readRings, ringReads } from './layers/graphics/remote/ring-reads.js';
 import { playedAtOnce } from './layers/graphics/remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from './layers/graphics/remote/opengl.js';
 import { GL_CALLS, GL_COMMANDS } from './layers/graphics/opengl/commands.js';
@@ -445,9 +447,11 @@ async function idle(gpu){
 
 /**
  * Where the contexts draw: on the processor, on a device, or on a device in a
- * graphics worker -- a recorded root here and its twin played at once.
+ * graphics worker -- a recorded root here and its twin played at once, which is given copies of
+ * the rings' runs ('worker'), compares them with the rings ('compare') or plays the rings where
+ * they lie ('place').
  *
- * @typedef {'processor' | 'device' | 'worker'} Mode
+ * @typedef {'processor' | 'device' | 'worker' | 'compare' | 'place'} Mode
  */
 
 /**
@@ -471,6 +475,17 @@ const same = (a, b)=>isDeepStrictEqual(a, b) || (MODELS === 'engine' && near(a, 
 /** A matrix a getter wrote, as its numbers. @param {any} answer */
 const floatsOf = answer=>(Array.isArray(answer) && Array.isArray(answer[1]) ? [answer[0],
     [...new Float32Array(Uint8Array.from(answer[1]).buffer)]] : answer);
+/** Whether the contexts draw in a graphics worker. @param {Mode} mode */
+const drawsApart = mode=>mode !== 'processor' && mode !== 'device';
+/** Where a context's block and ring lie in the run's memory, for a reader on any thread.
+ * @param {ReturnType<typeof machine>} processor */
+const inSpace = ({ host, space })=>{
+    const { memory } = /** @type {NonNullable<typeof space>} */ (space);
+    const whole = new Uint8Array(memory.buffer);
+    return { sharedMemory: ()=>whole, ringMemory: ()=>memory, unpinRun(){},
+        placedRun: (/** @type {number} */ address, /** @type {number} */ length)=>
+            placeOf(whole, host.framesAt(), 0, address, length) };
+};
 /**
  * The two libraries over one machine's memory: `direct` with no TEB, so every
  * call is its handler's, and `ring` whose contexts the routines write.
@@ -567,7 +582,8 @@ export const pair = (processor, mode)=>{
                 createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
                     id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
             } : {}),
-            ...(mode === 'worker' ? {
+            ...(routines && drawsApart(mode) ? inSpace(processor) : {}),
+            ...(drawsApart(mode) ? {
                 remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
                     /** The engine's own root, its contexts kept in the order made. @param {any} given */
                     const own = given=>{
@@ -1381,8 +1397,30 @@ export function generate(seed, length, shared, indices = false){
  *     the engine's first context holds is compared (`heldState`), `mode` being 'worker';
  *     `stands` false: every thread is said to run
  */
-async function play(engine, steps, shared, mode, turn = null, { held = false, stands = true } = {}){
-    const processor = machine(engine, mode === 'worker'
+async function play(engine, steps, shared, mode, turn, how){
+    // `mode` says how the rings are read, which each context asks as it is made.
+    readRings(mode === 'place' || mode === 'compare' ? mode : 'copy');
+    const before = ringReads.runs;
+    try
+    {
+        const outcome = await playBoth(engine, steps, shared, mode, turn, how);
+        return { ...outcome, inRing: ringReads.runs - before };
+    }
+    finally
+    {
+        ringReads.on = ringReads.place = false;
+    }
+}
+
+/** `play`'s own, the rings read as it said.
+ * @param {any} engine @param {Step[]} steps @param {boolean} shared @param {Mode} mode
+ * @param {((at: number) => number) | null} [turn]
+ * @param {{ held?: boolean, stands?: boolean }} [how]
+ */
+async function playBoth(engine, steps, shared, mode, turn = null,
+    { held = false, stands = true } = {})
+{
+    const processor = machine(engine, drawsApart(mode)
         ? await createMemory({ memory: { hot: 128 << 20 } }) : null);
     const { direct, ring, calling } = pair(processor, mode);
     calling.stands = stands;

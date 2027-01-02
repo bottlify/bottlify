@@ -69,6 +69,7 @@ import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImag
     pixelDigests } from './texel-digests.js';
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
+import { ringReads } from '../remote/ring-reads.js';
 import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
 import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK, GL_NO_ERROR_KEPT,
     GL_DOUBT, GL_POINTERS, GL_PROOFS, GL_READER, GL_RECORD_BYTES, GL_REPEATS, SHADOW
@@ -495,6 +496,8 @@ const LIST_TYPES = new Map([
  * @typedef {Object} OpenglServices
  * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
+ * @property {import('../remote/read-back.js').Outside} [outsideFrames]  how a wait for the graphics
+ *     worker is made
  * @property {() => WebAssembly.Memory | null} [ringMemory]  the memory the RAM is a part of
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
@@ -877,8 +880,10 @@ export function createOpengl(services){
         {
             return made ?? null;
         }
+        // As Direct3D's: the worker is in the round before while the program writes the next.
+        const ringBytes = DEVICE_RING_BYTES * (ringReads.place && services.remote ? 2 : 1);
         const span = services.scratch.allocate(
-            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + 2 * RING_PAGE);
+            GL_PROOFS + PROOF_BYTES + ringBytes + 2 * RING_PAGE);
         if (span === 0)
         {
             return null;
@@ -887,12 +892,13 @@ export function createOpengl(services){
         const block = ((span + RING_PAGE - 1) & ~(RING_PAGE - 1)) >>> 0;
         const ring = block + GL_PROOFS + PROOF_BYTES;
         services.guest.fill(block, 0, GL_PROOFS + PROOF_BYTES);
-        placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
+        placeCommandRing(block, ring, services.guest, ringBytes);
         const reader = createCommandReader({
-            block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
+            block, ring, guest: services.guest, bytes: ringBytes,
             slack: GL_RECORD_BYTES + COMMAND_SLACK,
             shared: services.sharedMemory, placedRun: services.placedRun,
             unpinRun: services.unpinRun, ringMemory: services.ringMemory, marks: GL_READER,
+            farRead: ringReads.on && Boolean(services.remote),
             take: records=>{
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.
@@ -933,7 +939,7 @@ export function createOpengl(services){
         // A direct device may pin individual frames if the whole span is split.
         if ('attachRing' in context)
         {
-            context.attachRing(reader, services, ring, DEVICE_RING_BYTES);
+            context.attachRing(reader, services, ring, ringBytes);
         }
         const entry = { span, block, reader, parameters: 0, stamp: 1, since: 0,
             epoch: 1, proved: false,
@@ -2122,8 +2128,9 @@ export function createOpengl(services){
             {
                 rings.delete(context);
                 repeatsLeft += guest.u32(ring.block + GL_REPEATS.LEFT);
-                ring.reader.close();
-                services.scratch?.free?.(ring.span);
+                // Left where the worker writes there still, which is said.
+                ring.reader.close(services.outsideFrames)
+                    && services.scratch?.free?.(ring.span);
             }
             // The handle is not reused: a program that deletes a context and
             // then uses the stale handle must be told it is stale, not handed

@@ -38,7 +38,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';
-import { COMMAND_RING_BYTES } from './block.js';
+import { COMMAND_RING_BYTES, D3D10_RING_BYTES } from './block.js';
 import { COMPILED } from './d3d10-inguest.x86.js';
 
 /** @type {Record<string, any>} */
@@ -130,8 +130,11 @@ export const machine = async(/** @type {boolean} */ guestCode, /** @type {boolea
     kind = {})=>machineOn(worker ? await createMemory({ memory: { hot: 256 << 20 } })
     : null, guestCode, kind);
 
-/** @typedef {{ eleven?: boolean, bits?: 32 | 64, live?: typeof rustLive }} MachineKind
- *     `eleven`: a device of 11's; `live`: what draws elsewhere in the JavaScript's place */
+/** @typedef {{ eleven?: boolean, bits?: 32 | 64, live?: typeof rustLive, ringBytes?: number,
+ *     drained?: boolean }} MachineKind
+ *     `eleven`: a device of 11's; `live`: what draws elsewhere in the JavaScript's place;
+ *     `ringBytes`: a device's ring, as long as a program's unless given; `drained`: played between
+ *     the program's calls too, as the engine does between its turns */
 
 /**
  * `machine` over a run's memory already made, or none where nothing is drawn elsewhere.
@@ -141,7 +144,7 @@ export const machine = async(/** @type {boolean} */ guestCode, /** @type {boolea
  * @param {Awaited<ReturnType<typeof createMemory>> | null} space
  * @param {boolean} guestCode @param {MachineKind} [kind]
  */
-function machineOn(space, guestCode, { eleven = false, bits = 32, live } = {}){
+function machineOn(space, guestCode, { eleven = false, bits = 32, live, ringBytes } = {}){
     const gpu = createFakeDevice();
     const reads = gpuReads(gpu);
     const drawn = watchDraws(gpu, ()=>undefined);
@@ -239,7 +242,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32, live } = {}){
         guestCode,
         guestTraps: [],
         pointerSize: word,
-        ringBytes: COMMAND_RING_BYTES,
+        ringBytes,
         divergence: ()=>{},
         resolution: ()=>{},
         now: ()=>0,
@@ -484,9 +487,11 @@ const CARRIED = new Set(Object.keys(IN_GUEST).filter(name=>/^[A-Z]/.test(name)
  * @param {number} seed @param {number} steps @param {boolean} guestCode
  * @param {boolean} worker @param {32 | 64} bits
  * @param {typeof rustLive} [live]  what draws elsewhere in the JavaScript's place
+ * @param {MachineKind} [how]
  */
-async function play(seed, steps, guestCode, worker, bits, live){
-    const m = await machine(guestCode, worker, { bits, live });
+async function play(seed, steps, guestCode, worker, bits, live, how = {}){
+    const m = await machine(guestCode, worker, { bits, live, ...how });
+    let calls = 0;
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];
@@ -502,6 +507,7 @@ async function play(seed, steps, guestCode, worker, bits, live){
     const inGuest = new Set();
     /** @param {string} on @param {string} kind @param {string} method @param {Call['args']} args */
     const call = (on, kind, method, args = [])=>{
+        how.drained && ++calls % 5 === 0 && m.libraries.drainRings(1);
         const answer = m.run({ on, kind, method, args },
             method.startsWith('Create') || method === 'GetBuffer');
         const routine = kind === 'buffer' ? `Buffer${method}` : method;
@@ -772,8 +778,9 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
     test(`Direct3D 10 at ${bits} bits: the GPU is given what it would be with every call a trap,`
         + ` through the command ring and drawn elsewhere, seed ${seed}`, async()=>{
         const traps = await play(seed, 120, false, false, bits);
-        const ring = await play(seed, 120, true, false, bits);
-        const elsewhere = await play(seed, 120, true, true, bits);
+        const ring = await play(seed, 120, true, false, bits, undefined,
+            { ringBytes: COMMAND_RING_BYTES });
+        const elsewhere = await play(seed, 120, true, true, bits, undefined, { drained: true });
         const byCore = await play(seed, 120, true, true, bits, rustLive);
         const draws = traps.reads.filter(line=>line.includes('draw')).length;
         assert.ok(draws >= LEAST_DRAWS, `the GPU drew ${draws} times`);
@@ -1047,9 +1054,11 @@ const CARRIED11 = new Set(Object.values(CONTEXT_RING));
  * @param {number} seed @param {number} steps @param {boolean} guestCode
  * @param {boolean} worker @param {32 | 64} bits
  * @param {typeof rustLive} [live]  what draws elsewhere in the JavaScript's place
+ * @param {MachineKind} [how]
  */
-async function play11(seed, steps, guestCode, worker, bits, live){
-    const m = await machine(guestCode, worker, { eleven: true, bits, live });
+async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
+    const m = await machine(guestCode, worker, { eleven: true, bits, live, ...how });
+    let calls = 0;
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];
@@ -1062,6 +1071,7 @@ async function play11(seed, steps, guestCode, worker, bits, live){
     const inGuest = new Set();
     /** @param {string} on @param {string} kind @param {string} method @param {Call['args']} args */
     const call = (on, kind, method, args = [])=>{
+        how.drained && ++calls % 5 === 0 && m.libraries.drainRings(1);
         const answer = m.run({ on, kind, method, args },
             method.startsWith('Create') || method === 'GetBuffer');
         const routine = kind === 'context' ? /** @type {Record<string, string>} */ (CONTEXT_RING)[
@@ -1313,8 +1323,9 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
         + `seed ${seed}`,
     async()=>{
         const traps = await play11(seed, 120, false, false, bits);
-        const ring = await play11(seed, 120, true, false, bits);
-        const elsewhere = await play11(seed, 120, true, true, bits);
+        const ring = await play11(seed, 120, true, false, bits, undefined,
+            { ringBytes: COMMAND_RING_BYTES });
+        const elsewhere = await play11(seed, 120, true, true, bits, undefined, { drained: true });
         const byCore = await play11(seed, 120, true, true, bits, rustLive);
         const draws = traps.reads.filter(line=>line.includes('draw')).length;
         assert.ok(draws >= LEAST_DRAWS, `the GPU drew ${draws} times`);
@@ -1372,5 +1383,38 @@ for (const bits of WIDTHS)
         call('#2', 'context', 'Map', [staging, 0, D3D10_MAP.WRITE, 0, 'out']);
         assert.deepEqual(m.libraries.diagnostics().direct3d10.hostMaps,
             { 'buffer staging WRITE': { maps: 1, bytes: 64 } });
+    });
+}
+
+for (const [bits, eleven] of WIDTHS.flatMap(width=>[false, true].map(one=>
+    /** @type {const} */ ([width, one]))))
+{
+    test(`Direct3D ${eleven ? 11 : 10} at ${bits} bits: more than a ring of records with no call`
+        + ' of the host\'s between, and what is bound is what was set last', async()=>{
+        const runs = [];
+        for (const [guestCode, worker] of [[false, false], [true, false], [true, true]])
+        {
+            const m = await machine(guestCode, worker, { eleven, bits, live: rustLive });
+            const on = eleven ? /** @type {const} */ (['#2', 'context'])
+                : /** @type {const} */ (['#0', 'device']);
+            /** @param {string} method @param {Given[]} args */
+            const call = (method, args)=>m.run({ on: on[0], kind: on[1], method, args });
+            let crossed = 0;
+            // 36 bytes of record each, a ring and a quarter of them.
+            const sets = Math.ceil(D3D10_RING_BYTES * 1.25 / 36);
+            for (let k = 0; k < sets; k++)
+            {
+                crossed += call('OMSetBlendState', [0, { words: [k, k, k, k].map(one=>
+                    floatWord(one / sets)) }, k]).traps.length;
+            }
+            const bound = call('OMGetBlendState', ['out', 0, 'out2']);
+            runs.push(`${bound.out} ${bound.out2}`);
+            if (guestCode)
+            {
+                const [{ syncs }] = m.libraries.diagnostics().direct3d10.rings;
+                assert.ok(crossed <= 2, `${crossed} of ${sets} crossed, ${syncs} plays`);
+            }
+        }
+        assert.deepEqual(runs.slice(1), [runs[0], runs[0]]);
     });
 }

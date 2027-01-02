@@ -451,7 +451,7 @@ pub(crate) fn texture_width(ty: u32) -> Option<u32> {
 }
 
 fn valid(e: &Encoder, id: usize, start: u32, len: u32, alignment: u32) -> bool {
-    id < VERTICES
+    id < OWN
         && start % alignment == 0
         && start
             .checked_add(len)
@@ -599,7 +599,7 @@ unsafe fn resolve_upload(s: &mut State, offset: u32, rows: Rows, align: u32, lin
     }
     // JS readPixels checks for a null pointer before resolving the PBO.
     // imageRows refuses a truncated span without raising a GL error.
-    if line && (offset == 0 || (id < VERTICES && rows.bytes > e.logical[id].saturating_sub(offset))) {
+    if line && (offset == 0 || (id < OWN && rows.bytes > e.logical[id].saturating_sub(offset))) {
         return Ok((0, rows));
     }
     if !valid(e, id, offset, rows.bytes, align) {
@@ -1867,7 +1867,7 @@ unsafe fn queue_pixels(s: &mut State, count: u32) -> Option<()> {
     // Stencil references are part of each draw packet.
     s[KEY + 2 + 9] = 0;
     s[KEY + 2 + 17] = 0;
-    let pipe = find_pipeline(s, KEY + 26)?;
+    let pipe = pipelines::find(s, KEY + 26)?;
     if lost(s, pipe) { return Some(()); }
     reserve(s, 0)?;
     queue_draw(s, pipe, false, 0, count, NON_INDEXED)
