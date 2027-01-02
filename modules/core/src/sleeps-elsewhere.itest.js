@@ -17,6 +17,8 @@ import { at, held, widthProgram } from '../../../tools/fixtures/width-program.mj
 
 const ROUNDS = 400;
 const FOREVER = 0xffffffff;
+/** The waits whose length the program measures by its own clock. */
+const TIMED = 100;
 
 /** Enough between two calls for its thread to live on an executor of its own.
  * @param {import('../../../tools/fixtures/width-program.mjs').Writer} w */
@@ -220,6 +222,44 @@ const long = bits=>widthProgram(bits, {
     w.call('ExitProcess', [held('took')]);
 });
 
+/** How many of so many waits of 10 ms the program's own clock, read right before each and right
+ * after, says were shorter: the exit code. @param {32 | 64} bits */
+const timed = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateEventA', 'WaitForSingleObject', 'CreateThread',
+        'GetTickCount', 'ExitProcess'] },
+    data: { never: 8, t: 8, n: 8, got: 8, early: 8, done: 8 },
+    routines: { other: { args: 1, body: w=>{
+        w.store('n', 0, TIMED);
+        w.label('again');
+        works(w);
+        w.call('GetTickCount');
+        w.put(0x89, 0xc6);
+        w.call('WaitForSingleObject', [held('never'), 10]);
+        w.call('GetTickCount');
+        // sub eax, esi; cmp eax, 9; sbb eax, eax; neg eax: 1 where it is below nine
+        w.put(0x29, 0xf0, 0x83, 0xf8, 9, 0x19, 0xc0, 0xf7, 0xd8);
+        w.keep('got');
+        w.compare('got', 0, 0);
+        w.jump('jz', 'lasted');
+        w.add('early', 1);
+        w.label('lasted');
+        w.add('n', -1);
+        w.jump('jnz', 'again');
+        w.store('done', 0, 1);
+    } } },
+}, w=>{
+    w.call('CreateEventA', [0, 0, 0, 0]);
+    w.keep('never');
+    w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+    w.keep('t');
+    // Busy, so that the other has an executor of its own.
+    w.label('busy');
+    works(w);
+    w.compare('done', 0, 1);
+    w.jump('jnz', 'busy');
+    w.call('ExitProcess', [held('early')]);
+});
+
 /** What the second executor says it did, once it answers. @param {any} app */
 const spentOf = async app=>{
     for (const until = performance.now() + 10_000; performance.now() < until;)
@@ -302,6 +342,21 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     }
                 }
                 posts && assert.ok(slept >= 3, `${slept} sleeps`);
+            });
+        test(`the program's own clock says how long each wait there lasted: ${how}`,
+            { timeout: 60_000 }, async()=>{
+                const app = await createApp({ executable: timed(bits), exitNotice: false, cpu });
+                try
+                {
+                    assert.equal(await app.run({ timeoutMs: 50_000 }) >>> 0, 0,
+                        `waits of ${TIMED} the clock has shorter`);
+                    const { sleptThrough } = await spentOf(app);
+                    posts && assert.ok(sleptThrough > TIMED / 4, `${sleptThrough} slept through`);
+                }
+                finally
+                {
+                    await app.dispose();
+                }
             });
         test(`a wait there longer than it sleeps by itself lasts as long as was asked: ${how}`,
             { timeout: 60_000 }, async()=>{
