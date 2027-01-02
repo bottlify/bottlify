@@ -13,7 +13,7 @@
 import { utf8 } from '../../../system/text.js';
 import { putBytes } from '../internal/guest-span.js';
 import { KIND, createPlayer } from '../gpu-core/player.mjs';
-import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../webgpu/internal/changed.js';
 
 /** What can be made, by `objects.rs`. */
 export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, RASTER: 5,
@@ -69,7 +69,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         const tracked = watched.get(place);
         if (tracked)
         {
-            return writtenSpans(tracked, length, 0, length);
+            return writtenSpans(tracked, 0, length);
         }
         WRITTEN_SPANS[0] = 0;
         WRITTEN_SPANS[1] = length;
@@ -246,7 +246,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {number} place @param {number} length */
         watch(place, length){
             const watch = guest?.watchWrites?.(place, length);
-            watch && watched.set(place, { watch, dirty: pageMarksOf(place, length) });
+            watch && watched.set(place, { watch, dirty: unsentOf(watch, place, length) });
         },
         /** @param {number} place */
         watches: place=>watched.has(place),
