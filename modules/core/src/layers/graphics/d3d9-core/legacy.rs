@@ -29,8 +29,10 @@ pub extern "C" fn legacy_stride(fvf: u32) -> u32 {
     declarations::from_fvf(fvf).map_or(0, |(_, bytes)| bytes)
 }
 
+/// Makes the device one of version 7 or 8, and answers the stamp of its command table.
 #[no_mangle]
-pub extern "C" fn legacy_stamp(api: u32) -> u32 {
+pub unsafe extern "C" fn open_legacy(api: u32) -> u32 {
+    translate::BY_REGISTER = api == 8;
     match api {
         7 => STAMP7,
         8 => STAMP8,
