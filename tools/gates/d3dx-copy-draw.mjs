@@ -12,13 +12,12 @@
  */
 
 import { createMemory } from '@bottlify/cellar';
-import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '/src/layers/graphics/d3d9/constants.js';
-import { createDirect3D9 } from '/src/layers/graphics/d3d9/device.js';
+import { machineHere } from '/src/layers/graphics/remote/machine-here.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
 import { createAccessors } from '/src/layers/memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '/src/layers/memory/internal/regions.js';
-import { portOver } from '/src/layers/memory/pointers.fixture.js';
+import { testScratch } from '/src/layers/cache/testing.fixture.js';
 import { createGuest } from '/src/layers/win32/common/guest.js';
 import { processBytes } from '/src/system/byte-range.js';
 import { DEVICE, SURFACE } from '/src/layers/win32/d3dx9/device.js';
@@ -48,12 +47,13 @@ const TARGET_USAGE = 1;
 const run = processBytes(await createMemory({ memory: { hot: 16 << 20 } }));
 
 /**
- * A library's guest over the page's bytes, one region from address 0: `guest.fixture.js` makes the
- * same for Node's tests, and imports Node's.
+ * A library's guest over a machine's memory, one region from address 0: `guest.fixture.js` makes
+ * the same for Node's tests, and imports Node's.
  *
  * @param {Uint8Array} bytes @param {DataView} view
+ * @param {(address: number, length: number) => void} writing  told before each write
  */
-function guestOver(bytes, view){
+function guestOver(bytes, view, writing){
     const regions = createRegionMap();
     regions.register({ name: 'gate', base: 0, size: bytes.length, kind: RegionKind.STACK,
         access: Access.READ_WRITE });
@@ -63,10 +63,19 @@ function guestOver(bytes, view){
         readPhysical: part, contiguousPhysical: part,
         foldPhysical: (at, length, take, seed)=>take(seed, 0, part(at, length)),
         snapshotPhysical: (at, length)=>bytes.slice(at, at + length),
-        writePhysicalInto: (at, length, make)=>make(part(at, length), 0),
-        writePhysical: (at, data)=>bytes.set(data, at),
+        writePhysicalInto: (at, length, make)=>{
+            writing(at, length);
+            return make(part(at, length), 0);
+        },
+        writePhysical: (at, data)=>{
+            writing(at, data.length);
+            bytes.set(data, at);
+        },
         readU32: at=>view.getUint32(at, true),
-        writeU32Data: (at, value)=>view.setUint32(at, value >>> 0, true),
+        writeU32Data: (at, value)=>{
+            writing(at, 4);
+            view.setUint32(at, value >>> 0, true);
+        },
     } }));
     guest.run = run;
     return guest;
@@ -83,12 +92,14 @@ export async function play(gpu, plan, byDevice){
     /** @type {string[]} */
     const said = [];
     const tell = (/** @type {string} */ _api, /** @type {string} */ detail)=>said.push(detail);
-    const { scratches, holds, texelCache } = deviceRooms();
-    const backend = createBackend(/** @type {any} */ ({ scratches, device: gpu, queue: gpu.queue,
+    /** @type {(() => void)[]} */
+    const parts = [];
+    const here = machineHere({ gpu: { device: gpu, queue: gpu.queue }, base: 0, ramBytes: RAM_BYTES,
+        divergence: tell, closing: close=>void parts.push(close) });
+    const backend = createBackend(/** @type {any} */ ({ scratches: testScratch, device: gpu, queue: gpu.queue,
         presentTo: ()=>{} }));
-    const ram = new Uint8Array(RAM_BYTES);
-    const memory = portOver(ram);
-    const words = new DataView(ram.buffer);
+    const { ram } = here;
+    const words = new DataView(ram.buffer, ram.byteOffset, ram.length);
     let next = 0x1000;
     const allocate = (/** @type {number} */ bytes)=>{
         const address = next;
@@ -99,9 +110,6 @@ export async function play(gpu, plan, byDevice){
         }
         return address;
     };
-    const services = /** @type {any} */ ({ scratches, holds, texelCache, backend, guest: memory,
-        createSampler: (/** @type {any} */ descriptor)=>gpu.createSampler(descriptor),
-        allocate, divergence: tell });
     const ok = (/** @type {number} */ answer)=>{
         if (answer !== D3D_OK)
         {
@@ -110,7 +118,7 @@ export async function play(gpu, plan, byDevice){
     };
     /** @type {any} */
     const made = {};
-    ok(createDirect3D9(services).CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD,
+    ok(here.createDirect3D9({ backend, allocate }).CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD,
         backBufferCount: 1, backBufferWidth: 16, backBufferHeight: 16,
         backBufferFormat: D3DFMT.X8R8G8B8, enableAutoDepthStencil: false }, made));
     const { device } = made;
@@ -184,10 +192,10 @@ export async function play(gpu, plan, byDevice){
                 desc.Height]);
             return answer;
         },
-        [SURFACE.LockRect]: (surface, [out, rect, flags])=>{
+        [SURFACE.LockRect]: async(surface, [out, rect, flags])=>{
             /** @type {any} */
             const locked = {};
-            const answer = surface.LockRect(locked, rectAt(rect), flags);
+            const answer = await surface.LockRect(locked, rectAt(rect), flags);
             answer === D3D_OK && put(out, [locked.Pitch, locked.pBits]);
             return answer;
         },
@@ -196,7 +204,7 @@ export async function play(gpu, plan, byDevice){
     const nameOf = (/** @type {object} */ names, /** @type {number} */ slot)=>
         Object.entries(names).find(([, value])=>value === slot)?.[0] ?? String(slot);
     /** @type {any} */
-    const host = { guest: guestOver(ram, words), divergence: tell,
+    const host = { guest: guestOver(ram, words, here.writing), divergence: tell,
         heap: { allocate, free: ()=>true }, currentThread: ()=>undefined,
         callGuest: async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{
             const slot = entry - CODE;
@@ -268,7 +276,7 @@ export async function play(gpu, plan, byDevice){
         ok(await device.GetRenderTargetData(target, surface));
         /** @type {any} */
         const locked = {};
-        ok(surface.LockRect(locked, null, 0x10));
+        ok(await surface.LockRect(locked, null, 0x10));
         const row = desc.Width * ({ R5G6B5: 2, A16B16F: 8, A16B16G16R16F: 8 }[
             plan.shapes[to.shape].format] ?? 4);
         loads.push({ answer, calls: during, bytes: Array.from({ length: desc.Height }, (_, y)=>[
@@ -278,5 +286,6 @@ export async function play(gpu, plan, byDevice){
         surface.release();
     }
     await device.idle();
+    parts.reverse().forEach(close=>close());
     return { loads, said };
 }
