@@ -130,6 +130,25 @@ test('RAM that moved is asked for again and read where it is now', ()=>{
     assert.equal(m.lent(), 3);
 });
 
+test('a byte read in place asks no length, a number made each time for a memory past 1 GiB', t=>{
+    const { reader, put, move } = setup();
+    put(0x3010, 0x8765);
+    assert.equal(reader.readSmall(0x3010, 2), 0x8765);
+    const lengths = [DataView, ArrayBuffer].map(({ prototype })=>
+        t.mock.getter(/** @type {any} */ (prototype), 'byteLength'));
+    for (let k = 0; k < 9; k++)
+    {
+        assert.equal(reader.readSmall(0x3010, 2), 0x8765);
+        assert.equal(reader.readSmall(0x3011, 1), 0x87);
+    }
+    assert.deepEqual(lengths.map(({ mock })=>mock.callCount()), [0, 0]);
+    // And one that moved is asked for again by the read that finds it out.
+    move();
+    put(0x3010, 0x4321);
+    assert.equal(reader.readSmall(0x3010, 2), 0x4321);
+    assert.throws(()=>reader.readSmall(0x3100, 1));
+});
+
 test('a machine that lends no RAM is read through its own calls, checked the same', ()=>{
     const m = setup({ lends: false });
     m.put(0x1010, 9);
