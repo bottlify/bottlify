@@ -206,10 +206,11 @@ export async function run(){
 
 /**
  * @typedef {{ vertex: Uint32Array, vertices: number[][], want: number[], type?: number,
+ *     near?: number,
  *     make: (probe: any) => number[][], draw?: number[] }} Picture  `vertices`: three of the same
  *     length, their place in the first 16 bytes and a TEXCOORD0 of `type` after it; `make`: makes
  *     what the draw reads and answers the records that bind it; `draw`: in place of the triangle's;
- *     `want`: rgba in bytes
+ *     `want`: rgba in bytes, and how `near`
  */
 /** A target drawn into a picture at a time, by the core. @param {any} gpu @param {any} module */
 function drawing(gpu, module){
@@ -217,7 +218,7 @@ function drawing(gpu, module){
     const WIDTH = 4;
     const { failures } = figures;
     /** @param {string} name @param {Picture} picture */
-    const shown = async(name, { vertex, vertices, want, type = 3, make,
+    const shown = async(name, { vertex, vertices, want, type = 3, near = 1, make,
         draw = record('DrawPrimitive', 4, 0, 1) })=>
     {
         gpu.pushErrorScope('validation');
@@ -250,7 +251,7 @@ function drawing(gpu, module){
             const [blue, green, red, alpha] = new Uint8Array(back.getMappedRange(), 256 + 4, 4);
             const got = picture.format.startsWith('bgra') ? [red, green, blue, alpha]
                 : [blue, green, red, alpha];
-            got.some((n, k)=>Math.abs(n - want[k]) > 1)
+            got.some((n, k)=>Math.abs(n - want[k]) > near)
                 && failures.push(`${name}: drew ${got}, and by the specification ${want}`);
             figures.drawn++;
         }

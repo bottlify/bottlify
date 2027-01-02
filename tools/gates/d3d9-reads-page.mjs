@@ -75,6 +75,21 @@ const FORMATS = [
     // Its first half is the second channel's.
     ['ATI2', fourcc('ATI2'), [...flat(96), ...flat(192)], [of(192, 255), of(96, 255), 1, 1], true],
 ];
+/** What a target of each format is read as once (0.25, 0.5, 0.75, 0.5) was drawn into it, and how
+ * near: one of few bits is kept in eight here, finer than it is, and A2R10G10B10's alpha too.
+ * @type {[string, number, number[], number?][]} */
+const TARGETS = [
+    ['A8R8G8B8', 21, [0.25, 0.5, 0.75, 0.5]], ['X8R8G8B8', 22, [0.25, 0.5, 0.75, 1]],
+    ['R5G6B5', 23, [of(8, 31), of(32, 63), of(23, 31), 1], 4],
+    ['X1R5G5B5', 24, [of(8, 31), of(16, 31), of(23, 31), 1], 4],
+    ['A1R5G5B5', 25, [of(8, 31), of(16, 31), of(23, 31), 1], 127],
+    ['A4R4G4B4', 26, [of(4, 15), of(8, 15), of(11, 15), of(8, 15)], 8],
+    ['A2R10G10B10', 35, [0.25, 0.5, 0.75, of(2, 3)], 43],
+    ['G16R16', 34, [0.25, 0.5, 1, 1]], ['A16B16G16R16', 36, [0.25, 0.5, 0.75, 0.5]],
+    ['R16F', 111, [0.25, 1, 1, 1]], ['G16R16F', 112, [0.25, 0.5, 1, 1]],
+    ['A16B16G16R16F', 113, [0.25, 0.5, 0.75, 0.5]], ['R32F', 114, [0.25, 1, 1, 1]],
+    ['G32R32F', 115, [0.25, 0.5, 1, 1]], ['A32B32G32R32F', 116, [0.25, 0.5, 0.75, 0.5]],
+];
 /** `[name, D3DDECLTYPE, bytes, as v# has them]`, each below one so that a pixel shows it. UDEC3 and
  * DEC3N are no types of the device's (`DeclTypes`).
  * @type {[string, number, number[], number[]][]} */
@@ -146,6 +161,23 @@ export async function reads(shown){
             }
         }
     }
+    for (const [format, id, want, near] of TARGETS)
+    {
+        // A volume is no target.
+        for (const [kind, called] of KINDS.slice(0, 2))
+        {
+            for (const way of /** @type {const} */ (['drawn into', 'cleared']))
+            {
+                for (const [reader, pixel] of READERS)
+                {
+                    await shown(`${format}, ${called}, ${way}, by ${reader}`, { vertex: VERTEX,
+                        vertices: places.map(at=>[...at, ...floats(TOWARDS)]), want: bytesOf(want),
+                        near, make: probe=>target(probe, { id, kind, drawn: way === 'drawn into',
+                            tokens: pixel(kind) }) });
+                }
+            }
+        }
+    }
     for (const [name, type, bytes, want] of TYPES)
     {
         await shown(`a vertex's ${name}`, { vertex: VERTEX, type, want: bytesOf(want),
@@ -156,6 +188,37 @@ export async function reads(shown){
             } });
     }
 }
+
+/** ps_2_0: mov oC0, c0. */
+const PAINT = shader('ps', 2, 0, op=>[op(MOV, [to(oC, 0), from(FILE.c, 0)])]);
+/**
+ * A texture that is a target first, each of its faces, and then is read.
+ *
+ * @param {any} probe @param {{ id: number, kind: 2 | 3 | 4, drawn: boolean,
+ *     tokens: Uint32Array | null }} one
+ */
+function target(probe, { id, kind, drawn, tokens }){
+    const [BACK, DEPTH, FACE, edge, RENDERED] = [50, 51, 60, 4, 1];
+    probe.setDefaultSurfaces(BACK, DEPTH);
+    kind === 3 ? probe.createCubeTexture(1, edge, 1, RENDERED, id, 0)
+        : probe.createTexture(1, edge, edge, 1, RENDERED, id, 0);
+    const faces = kind === 3 ? 6 : 1;
+    for (let face = 0; face < faces; face++)
+    {
+        probe.getSurfaceLevel(FACE + face, 1, 0, face);
+    }
+    probe.createPixelShader(4, PAINT);
+    const colour = [0.25, 0.5, 0.75, 0.5].map(one=>dwordOf(one));
+    return [record('SetPixelShader', 4), record('SetPixelShaderConstantF', 0, 0, 1, ...colour),
+        ...Array.from({ length: faces }, (_, face)=>[record('SetRenderTarget', 0, FACE + face),
+            drawn ? record('DrawPrimitive', 4, 0, 1)
+                : record('Clear', 0, 0, 1, 0x804080bf, dwordOf(1), 0)]).flat(),
+        record('SetRenderTarget', 0, BACK), ...binding(probe, tokens)];
+}
+const dwordOf = (/** @type {number} */ value)=>{
+    word.setFloat32(0, value);
+    return word.getUint32(0);
+};
 
 /**
  * Makes a texture of one texel over and over, and answers what binds it.
@@ -174,6 +237,11 @@ function bound(probe, { id, texel, kind, block, tokens }){
     {
         probe.uploadTexture(1, 0, level, pitch, face, pitch * across);
     }
+    return binding(probe, tokens);
+}
+/** Texture 1 read at stage 0 by a program, or by the fixed stages. @param {any} probe
+ * @param {Uint32Array | null} tokens */
+function binding(probe, tokens){
     tokens && probe.createPixelShader(3, tokens);
     return [record('SetPixelShader', tokens ? 3 : 0), record('SetTexture', 0, 1),
         // The texture's colour and alpha alone, and no stage past it.

@@ -16,6 +16,7 @@ import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
 import { passState } from './pass-adapter.mjs';
 import { frontImages } from './front-adapter.mjs';
 import { putBytes } from '../../../system/byte-source.js';
+import { levelView } from '../webgpu/one-level.js';
 import { queryAdapter } from './query-adapter.mjs';
 import { imageAdapter, depthFormatOf } from './image-adapter.mjs';
 
@@ -1202,9 +1203,7 @@ export function createProbeSync(device, compiledModule, width, height,
             for (let level = 0; level < t.gpuLevels; level++)
             {
                 const i = base + level;
-                const view = views[i] ??= t.gpu.createView({ dimension: '2d',
-                    baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: side,
-                    arrayLayerCount: 1 });
+                const view = views[i] ??= levelView(t.gpu, level, side);
                 if (!level)
                 {
                     continue;
@@ -1212,9 +1211,8 @@ export function createProbeSync(device, compiledModule, width, height,
                 const binding = groups[i] ??= device.createBindGroup({ layout: mips.bind,
                     entries: [{ binding: 0, resource: views[i - 1] },
                         { binding: 1, resource: sampler }] });
-                const step =
-                    encoder.beginRenderPass({ label: 'mips:' + t.id + ':' + side + ':' + level,
-                        colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
+                const step = encoder.beginRenderPass({ label: `mips:${t.id}:${side}:${level}`,
+                    colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
                 step.setPipeline(program);
                 step.setBindGroup(0, binding);
                 step.draw(3);
@@ -1249,9 +1247,11 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             from = images.takenOut(from, sx, sy, sw, sh);
             sx = sy = 0;
-            mode &= 3;
         }
-        const source = from.gpu, target = to.gpu;
+        // All but the alpha of a target that has none.
+        const source = from.gpu, target = to.gpu, writeMask = mode & 8 ? 7 : 15;
+        const kind = target.format + writeMask;
+        mode &= 3;
         if (mode === 3)
         {
             encoder.copyTextureToTexture({ texture: source, mipLevel: from.level ?? 0,
@@ -1266,22 +1266,20 @@ export function createProbeSync(device, compiledModule, width, height,
                 core.blit(), core.blit_size()));
             const visibility = ShaderStage.FRAGMENT;
             const bind = device.createBindGroupLayout({ entries: [
-                { binding: 0, visibility, texture: {} },
-                { binding: 1, visibility, sampler: {} },
+                { binding: 0, visibility, texture: {} }, { binding: 1, visibility, sampler: {} },
                 { binding: 2, visibility, buffer: { hasDynamicOffset: true, minBindingSize: 16 } },
             ] });
-            blit = { module: device.createShaderModule({ code }), bind,
-                programs: new Map(), layout: device.createPipelineLayout({
-                    bindGroupLayouts: [bind] }) };
+            blit = { module: device.createShaderModule({ code }), bind, programs: new Map(),
+                layout: device.createPipelineLayout({ bindGroupLayouts: [bind] }) };
         }
-        let program = blit.programs.get(target.format);
+        let program = blit.programs.get(kind);
         if (!program)
         {
             program = device.createRenderPipeline({ layout: blit.layout,
                 vertex: { module: blit.module, entryPoint: 'blitVertex' },
                 fragment: { module: blit.module, entryPoint: 'blitPixel',
-                    targets: [{ format: target.format }] } });
-            blit.programs.set(target.format, program);
+                    targets: [{ format: target.format, writeMask }] } });
+            blit.programs.set(kind, program);
         }
         // By the arena too, which a group of these has in it.
         const { blits } = arenas[arenaAt];

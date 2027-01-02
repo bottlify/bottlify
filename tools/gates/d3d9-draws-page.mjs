@@ -222,4 +222,51 @@ export async function draws(shown){
                     record('SetStreamSourceFreq', 1, other)];
             } });
     }
+    // A format with no alpha is read as one in it, whatever was copied there: StretchRect of a
+    // target with an alpha of its own, as it is, scaled, and into a part.
+    const [HALF_RED, FROM, INTO, FACES] = [0x80ff0000, 921, 922, 923];
+    for (const [format, id] of /** @type {[string, number][]} */ ([['X8R8G8B8', 22],
+        ['R5G6B5', 23], ['X1R5G5B5', 24]]))
+    {
+        for (const [how, size, part] of /** @type {[string, number, number[]][]} */ ([
+            ['whole', 4, []], ['scaled', 8, []], ['in part', 4, [0, 0, 2, 2, 0, 0, 2, 2]]]))
+        {
+            await shown(`${format} copied into from A8R8G8B8, ${how}`, { ...rest,
+                want: [255, 0, 0, 255], draw: record('DrawPrimitiveUP', TRIANGLES, 1, 1, 16,
+                    ...words(PLACED.flat())), make: probe=>{
+                    probe.setDefaultSurfaces(FACES, FACES + 1);
+                    probe.createRenderTarget(FROM, size, size, 21);
+                    probe.createTexture(1, 4, 4, 1, 1, id, 0);
+                    probe.getSurfaceLevel(INTO, 1, 0);
+                    return [record('SetRenderTarget', 0, FROM),
+                        record('Clear', 0, 0, 1, HALF_RED, ...words([1]), 0),
+                        record('StretchRect', FROM, +!!part.length, INTO, +!!part.length, 1,
+                            ...part),
+                        record('SetRenderTarget', 0, FACES), record('SetPixelShader', 0),
+                        record('SetVertexShader', 0), record('SetFVF', 4),
+                        record('SetTexture', 0, 1),
+                        ...[[1, 2], [2, 2], [4, 2], [5, 2]].map(([state, value])=>
+                            record('SetTextureStageState', 0, state, value))];
+                } });
+        }
+    }
+    for (const [format, id] of /** @type {[string, number][]} */ ([['X8R8G8B8', 22],
+        ['R5G6B5', 23], ['X1R5G5B5', 24]]))
+    {
+        for (const [how, area] of /** @type {[string, number[] | null][]} */ ([['whole', null],
+            ['in part', [0, 0, 3, 3]]]))
+        {
+            await shown(`${format} filled by ColorFill with no alpha, ${how}`, { ...rest,
+                want: [255, 0, 0, 255], draw: record('DrawPrimitiveUP', TRIANGLES, 1, 1, 16,
+                    ...words(PLACED.flat())), make: probe=>{
+                    probe.createTexture(1, 4, 4, 1, 1, id, 0);
+                    probe.getSurfaceLevel(INTO, 1, 0);
+                    probe.colorFill(INTO, area, 0x00ff0000);
+                    return [record('SetPixelShader', 0), record('SetVertexShader', 0),
+                        record('SetFVF', 4), record('SetTexture', 0, 1),
+                        ...[[1, 2], [2, 2], [4, 2], [5, 2]].map(([state, value])=>
+                            record('SetTextureStageState', 0, state, value))];
+                } });
+        }
+    }
 }

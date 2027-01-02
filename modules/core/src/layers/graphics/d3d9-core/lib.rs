@@ -484,7 +484,7 @@ impl State {
         }
     }
     fn opaque_target(&self) -> bool {
-        matches!(self.target_format, 22..=24 | 30 | 50 | 81)
+        textures::solid(self.target_format)
     }
     fn luminance(&self) -> bool {
         matches!(self.target_format, 50..=52 | 81)
@@ -2102,7 +2102,12 @@ impl Batch<'_> {
                 // WebGPU copies no subresource into itself: mode 4 has the host take the
                 // rectangle out first, and what follows reads that.
                 let by_copy = if textures::one_subresource(src, dst) { 4 } else { 0 };
-                let copies = from[2..] == to[2..] && source_format == target_format;
+                // The alpha a source has stays out of a target whose format has none.
+                let solid = |id| textures::lookup(id).map(|image| image.solid != 0);
+                let masked = solid(src) == Ok(false)
+                    && solid(dst) == Ok(true)
+                    && targets::color(dst, false).is_ok();
+                let copies = from[2..] == to[2..] && source_format == target_format && !masked;
                 if by_copy != 0 && copies && (from == to || source_format & targets::DEPTH != 0) {
                     // Each texel onto itself.
                 } else if copies {
@@ -2125,7 +2130,8 @@ impl Batch<'_> {
                             (read[k] as f32 / size[k] as f32 - to[k] as f32 * factor).to_bits();
                     }
                     self.has_draw = true;
-                    self.push(Op::Stretch(src, dst, from, to, *filter | by_copy, base * 4))?;
+                    let mode = *filter | by_copy | if masked { 8 } else { 0 };
+                    self.push(Op::Stretch(src, dst, from, to, mode, base * 4))?;
                 }
             }
             (SETTEXTURE, [stage, raw]) => {

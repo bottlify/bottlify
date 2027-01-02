@@ -181,6 +181,8 @@ test('UpdateSurface writes X8 to the implicit backbuffer and converts R5G6B5 reg
     assert.deepEqual([...writes.at(-1).data.slice(0, 4)], [1, 2, 3, 255]);
     const src = source(D3DFMT.R5G6B5, 4);
     assert.equal(device.CreateRenderTarget(8, 8, D3DFMT.R5G6B5, false, rt), 0);
+    // Made, its alpha is filled by a command: what is written after that has gone is written at once.
+    assert.equal(device.Present(false), 0);
     guest.view(src.base + 2, 2).set([0, 0xf8]);
     const rect = { left: 1, top: 0, right: 2, bottom: 1 };
     assert.equal(device.UpdateSurface(src, rect, rt.surface, { x: 6, y: 5 }), 0);
