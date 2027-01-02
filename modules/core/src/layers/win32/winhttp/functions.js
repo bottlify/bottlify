@@ -23,13 +23,15 @@
  */
 
 import { struct } from '../../../system/layout.js';
-import { URL_COMPONENTS, crackUrl } from '../wininet/url.js';
+import { parseInternetTime } from '../wininet/time.js';
+import { URL_COMPONENTS, crackUrl, createUrl } from '../wininet/url.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_WINHTTP_INVALID_URL = 12005;
 const ERROR_WINHTTP_UNRECOGNIZED_SCHEME = 12006;
+const ERROR_WINHTTP_INVALID_OPTION = 12009;
 const ERROR_WINHTTP_INCORRECT_HANDLE_TYPE = 12018;
 const ERROR_WINHTTP_INCORRECT_HANDLE_STATE = 12019;
 const ERROR_WINHTTP_CANNOT_CONNECT = 12029;
@@ -57,6 +59,40 @@ const HTTP_DAYS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'
 const HTTP_MONTHS = Object.freeze(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep',
     'Oct', 'Nov', 'Dec']);
 
+/** ICU_ESCAPE, and the characters it leaves of a path as they are. */
+const ICU_ESCAPE = 0x80000000;
+const NOT_KEPT = /[^!$&'()*+,\-./0-9:;=?@A-Z_a-z]/g;
+
+/**
+ * WINHTTP_OPTION_*: what an option is where nobody set it, `pointer` for one as wide as a pointer,
+ * the kinds of handle it is of where not of all, and whether it is only ever set or only read.
+ *
+ * @type {Readonly<Record<number, { initial: number, pointer?: true, kinds?: string[],
+ *     only?: 'set' | 'read' }>>}
+ */
+const OPTIONS = Object.freeze({
+    2: { initial: 0 }, 3: { initial: 60000 }, 4: { initial: 5 }, 5: { initial: 30000 },
+    6: { initial: 30000 }, 7: { initial: 90000 },          // the timeouts, and CONNECT_RETRIES
+    31: { initial: 0, kinds: ['request'] },                // SECURITY_FLAGS
+    45: { initial: 0, pointer: true },                     // CONTEXT_VALUE
+    58: { initial: 0, only: 'set' },                       // CODEPAGE
+    63: { initial: 0, kinds: ['request'], only: 'set' },   // DISABLE_FEATURE
+    73: { initial: 0xffffffff }, 74: { initial: 0xffffffff }, // MAX_CONNS_PER_SERVER, _1_0_SERVER
+    77: { initial: 1 },                                    // AUTOLOGON_POLICY
+    79: { initial: 0, kinds: ['request'], only: 'set' },   // ENABLE_FEATURE
+    80: { initial: 0 },                                    // WORKER_THREAD_COUNT
+    84: { initial: 0, only: 'set' },                       // SECURE_PROTOCOLS
+    88: { initial: 1 }, 89: { initial: 10 },               // REDIRECT_POLICY, its most
+    91: { initial: 0x10000 }, 92: { initial: 0x100000 },   // MAX_RESPONSE_HEADER_SIZE, _DRAIN_SIZE
+    118: { initial: 0, only: 'set' },                      // DECOMPRESSION
+});
+const OPTION_HANDLE_TYPE = 9;
+const OPTION_PARENT_HANDLE = 21;
+/** WinHttpSetTimeouts' four, in its order: resolve, connect, send, receive. */
+const TIMEOUTS = Object.freeze([2, 3, 5, 6]);
+/** WINHTTP_HANDLE_TYPE_*. */
+const HANDLE_TYPES = Object.freeze({ session: 1, connect: 2, request: 3, resolver: 0 });
+
 /** Where handles are numbered from: opaque and never a pointer. */
 const HANDLE_BASE = 0x5e000000;
 
@@ -81,7 +117,7 @@ export function createWinhttpFunctions(host){
     };
     /**
      * @typedef {{ kind: 'session' | 'connect' | 'request' | 'resolver', parent: number,
-     *     callback: number }} WinhttpHandle
+     *     callback: number, options: Map<number, number> }} WinhttpHandle
      */
     /** @type {Map<number, WinhttpHandle>} */
     const handles = new Map();
@@ -90,7 +126,7 @@ export function createWinhttpFunctions(host){
     const open = (kind, parent)=>{
         const handle = next;
         next += 4;
-        handles.set(handle, { kind, parent, callback: 0 });
+        handles.set(handle, { kind, parent, callback: 0, options: new Map() });
         return handle;
     };
     /** A handle of one of `kinds`, or why not. @param {number} handle @param {string[]} kinds */
@@ -114,6 +150,17 @@ export function createWinhttpFunctions(host){
             }
         }
     };
+    /** An option of a handle: its own, that of what it was opened under, or WinHTTP's.
+     * @param {WinhttpHandle} entry @param {number} option @returns {number} */
+    const optionOf = (entry, option)=>{
+        const own = entry.options.get(option);
+        const parent = handles.get(entry.parent);
+        return own ?? (parent ? optionOf(parent, option) : OPTIONS[option].initial);
+    };
+    /** What a handle tells of itself and no one sets. @type {Readonly<Record<number,
+     *     (entry: WinhttpHandle) => number>>} */
+    const TOLD = { [OPTION_HANDLE_TYPE]: entry=>HANDLE_TYPES[entry.kind],
+        [OPTION_PARENT_HANDLE]: entry=>entry.parent };
     /** Said once a call: a request goes nowhere. */
     const said = new Set();
     /** @param {string} api @param {string} detail */
@@ -195,10 +242,7 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * Kept nowhere, nothing being sent; -1 means forever, and less is
-         * refused.
-         */
+        /** Nothing is sent for them to end: kept to be asked for. -1 is forever, less is refused. */
         WinHttpSetTimeouts: {
             sig: 'BOOL WinHttpSetTimeouts(HINTERNET hInternet, int nResolveTimeout, '
                 + 'int nConnectTimeout, int nSendTimeout, int nReceiveTimeout)',
@@ -208,26 +252,98 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const { error } = handleOf(handle, ['session', 'connect', 'request']);
-                return error ? fail(error) : 1;
+                const { error, found } = handleOf(handle, ['session', 'connect', 'request']);
+                if (!found)
+                {
+                    return fail(error ?? ERROR_INVALID_HANDLE);
+                }
+                TIMEOUTS.forEach((option, at)=>found.options.set(option, timeouts[at] >>> 0));
+                return 1;
             },
         },
 
         /**
-         * Taken on any open handle, and on none for the options that are the
+         * Kept for the handle and what is opened under it. With no handle the option is the
          * process's: nothing is ever sent for one to change.
          */
         WinHttpSetOption: {
             sig: 'BOOL WinHttpSetOption(HINTERNET hInternet, DWORD dwOption, LPVOID lpBuffer, '
                 + 'DWORD dwBufferLength)',
             /** @param {number[]} args */
-            handler: ([handle])=>{
+            handler: ([handle, option, buffer, length])=>{
                 if ((handle >>> 0) === 0)
                 {
                     return 1;
                 }
-                const { error } = handleOf(handle, ['session', 'connect', 'request']);
-                return error ? fail(error) : 1;
+                const known = OPTIONS[option];
+                const { error, found } = handleOf(handle, ['session', 'connect', 'request']);
+                if (!found)
+                {
+                    return fail(error ?? ERROR_INVALID_HANDLE);
+                }
+                if (known === undefined)
+                {
+                    diverge('WinHttpSetOption', `option ${option} is not kept`);
+                    return 1;
+                }
+                if (known.kinds && !known.kinds.includes(found.kind))
+                {
+                    return fail(ERROR_WINHTTP_INCORRECT_HANDLE_TYPE);
+                }
+                if (!buffer || length === 0)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                if (length !== (known.pointer ? guest.pointerSize : 4))
+                {
+                    return fail(ERROR_INSUFFICIENT_BUFFER);
+                }
+                found.options.set(option, known.pointer ? guest.ptr(buffer) : guest.u32(buffer));
+                return 1;
+            },
+        },
+
+        WinHttpQueryOption: {
+            sig: 'BOOL WinHttpQueryOption(HINTERNET hInternet, DWORD dwOption, LPVOID lpBuffer, '
+                + 'LPDWORD lpdwBufferLength)',
+            /** @param {number[]} args */
+            handler: ([handle, option, buffer, length])=>{
+                if (!length)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                const { error, found } = handleOf(handle, ['session', 'connect', 'request']);
+                if (!found)
+                {
+                    return fail(error ?? ERROR_INVALID_HANDLE);
+                }
+                const told = TOLD[option];
+                const known = OPTIONS[option];
+                if (!told && !known)
+                {
+                    diverge('WinHttpQueryOption', `option ${option} is not known`);
+                    return fail(ERROR_WINHTTP_INVALID_OPTION);
+                }
+                if (known?.only === 'set')
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                if (known?.kinds && !known.kinds.includes(found.kind))
+                {
+                    return fail(ERROR_WINHTTP_INCORRECT_HANDLE_TYPE);
+                }
+                const whole = known?.pointer || option === OPTION_PARENT_HANDLE;
+                const size = whole ? guest.pointerSize : 4;
+                const room = guest.u32(length);
+                guest.set32(length, size);
+                if (!buffer || room < size)
+                {
+                    return fail(ERROR_INSUFFICIENT_BUFFER);
+                }
+                const value = told ? told(found) : optionOf(found, option);
+                whole ? guest.setPtr(buffer, value) : guest.set32(buffer, value);
+                host.setLastError(0);
+                return 1;
             },
         },
 
@@ -284,6 +400,23 @@ export function createWinhttpFunctions(host){
                 const clock = [4, 5, 6].map(at=>two(timeField(at))).join(':');
                 const text = `${date} ${clock} GMT`;
                 guest.setText(out, text, true);
+                return 1;
+            },
+        },
+
+        /** An HTTP date, or what a server writes for one, read as WinINet reads it. */
+        WinHttpTimeToSystemTime: {
+            sig: 'BOOL WinHttpTimeToSystemTime(LPCWSTR pwszTime, SYSTEMTIME *pst)',
+            /** @param {number[]} args */
+            handler: ([text, out])=>{
+                if (!text || !out)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                const time = parseInternetTime(guest.wstr(text, MAX_URL));
+                [time.year, time.month, time.dayOfWeek, time.day, time.hour, time.minute,
+                    time.second, 0].forEach((value, at)=>guest.set16(out + at * 2, value));
+                host.setLastError(0);
                 return 1;
             },
         },
@@ -370,6 +503,64 @@ export function createWinhttpFunctions(host){
                     guest.setText(pointer, value.text, true);
                     guest.set32(base + lengthAt, value.text.length);
                 }
+                return 1;
+            },
+        },
+
+        /**
+         * WinINet's assembly, where a port of zero is written too and a scheme nobody named is
+         * http. The length is told with the end in it where there is no room for the URL.
+         */
+        WinHttpCreateUrl: {
+            sig: 'BOOL WinHttpCreateUrl(LPURL_COMPONENTS lpUrlComponents, DWORD dwFlags, '
+                + 'LPWSTR pwszUrl, LPDWORD pdwUrlLength)',
+            /** @param {number[]} args */
+            handler: ([components, flags, out, length])=>{
+                if (!components || !length || guest.u32(components) !== URL.SIZE)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                /** @param {number} pointerAt @param {number} lengthAt */
+                const part = (pointerAt, lengthAt)=>{
+                    const pointer = guest.ptr(components + pointerAt);
+                    return pointer === 0 ? null
+                        : guest.text(pointer, true, guest.u32(components + lengthAt) * 2, true);
+                };
+                const escaped = (flags & ICU_ESCAPE) !== 0;
+                const pieces = {
+                    scheme: part(URL.lpszScheme, URL.dwSchemeLength)
+                        ?? (guest.u32(components + URL.nScheme) === SCHEMES.https ? 'https'
+                            : 'http'),
+                    nScheme: 0,
+                    host: part(URL.lpszHostName, URL.dwHostNameLength),
+                    port: guest.u16(components + URL.nPort),
+                    user: part(URL.lpszUserName, URL.dwUserNameLength),
+                    password: part(URL.lpszPassword, URL.dwPasswordLength),
+                    path: part(URL.lpszUrlPath, URL.dwUrlPathLength),
+                    extra: part(URL.lpszExtraInfo, URL.dwExtraInfoLength),
+                };
+                /** @param {string} char */
+                const escape = char=>
+                    `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
+                const url = createUrl(pieces,
+                    escaped ? text=>text.replace(NOT_KEPT, escape) : undefined);
+                // A character past a byte has no escape.
+                if (url === null || escaped && /[^\0-\xff]/.test(`${pieces.path}${pieces.extra}`))
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                if (guest.u32(length) < url.length + 1)
+                {
+                    guest.set32(length, url.length + 1);
+                    return fail(ERROR_INSUFFICIENT_BUFFER);
+                }
+                if (!out)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                guest.setText(out, url, true);
+                guest.set32(length, url.length);
+                host.setLastError(0);
                 return 1;
             },
         },

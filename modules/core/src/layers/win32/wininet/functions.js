@@ -1490,7 +1490,7 @@ export function createWininetFunctions(host){
             scheme: part(URL_COMPONENTS.lpszScheme, URL_COMPONENTS.dwSchemeLength),
             nScheme: guest.u32(base + URL_COMPONENTS.nScheme) | 0,
             host: part(URL_COMPONENTS.lpszHostName, URL_COMPONENTS.dwHostNameLength),
-            port: guest.u16(base + URL_COMPONENTS.nPort),
+            port: guest.u16(base + URL_COMPONENTS.nPort) || null,
             user: part(URL_COMPONENTS.lpszUserName, URL_COMPONENTS.dwUserNameLength),
             password: part(URL_COMPONENTS.lpszPassword, URL_COMPONENTS.dwPasswordLength),
             path: part(URL_COMPONENTS.lpszUrlPath, URL_COMPONENTS.dwUrlPathLength),
