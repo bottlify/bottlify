@@ -9,10 +9,10 @@
 // attributes, what passes from stage to stage, built-in variables, and the textures' slots. A
 // stage the program has not is the renderer's own.
 use crate::glsl::{Executable, Kept, WRITTEN};
-use crate::shader_language::link::fixed_location;
+use crate::shader_language::link::{fixed_location, slots};
 use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
-use crate::shader_language::wgsl::{Passed, StageText};
+use crate::shader_language::wgsl::{Look, Passed, StageText};
 use crate::shader_language::wgsl_passes::{evaluation_registers, from_register};
 
 /// An input of a compute stage and WGSL's built-in value of it.
@@ -124,10 +124,10 @@ impl<'a> Shader<'a> {
                 continue;
             }
             let plain = layout.texts[k].as_ref()?;
-            let swizzles = self.samplers(exe, &plain.samplers)?;
-            let swizzle =
-                |sampler: usize| swizzles.iter().find(|one| one.0 == sampler).map(|one| one.1);
-            texts[k] = Some(exe.text_passing(stage, &swizzle, layout.bound(stage), &fields,
+            let looks = self.samplers(exe, plain)?;
+            let look = |sampler: usize| looks.iter().find(|one| one.0 == sampler)
+                .map_or(Look::default(), |one| one.1);
+            texts[k] = Some(exe.text_passing(stage, &look, layout.bound(stage), &fields,
                 limited).ok()?);
         }
         let [vertex, fragment, compute, geometry, control, evaluation] = texts;
@@ -168,11 +168,11 @@ impl<'a> Shader<'a> {
             two_side }))
     }
 
-    /// Gives each sampler a stage reads a slot of its own, and answers the swizzles of their
-    /// textures where they have one.
-    fn samplers(&mut self, exe: &Executable, used: &[usize]) -> Option<Vec<(usize, [u8; 4])>> {
-        let mut swizzles = Vec::new();
-        for &sampler in used {
+    /// Gives each sampler a stage reads a slot of its own, and answers what the text has of their
+    /// textures.
+    fn samplers(&mut self, exe: &Executable, text: &StageText) -> Option<Vec<(usize, Look)>> {
+        let mut looks = Vec::new();
+        for &sampler in &text.samplers {
             let unit = exe.unit(sampler);
             let texture = &exe.linked.samplers[sampler].texture;
             let target = match (texture.dim, texture.array) {
@@ -187,7 +187,8 @@ impl<'a> Shader<'a> {
                 (Dim::Buffer, _) => texture::BUFFER_SLOT as u32,
                 _ => 0,
             };
-            let compares = if texture.shadow { COMPARES } else { 0 };
+            let named = text.coarse.contains(&sampler);
+            let compares = if texture.shadow { COMPARES | if named { COARSE } else { 0 } } else { 0 };
             let numbers = match texture.sampled {
                 Base::Uint => texels::UNSIGNED,
                 Base::Int => texels::SIGNED,
@@ -206,14 +207,16 @@ impl<'a> Shader<'a> {
                 }
             };
             self.names[slot] = name;
-            self.slots[TEXTURES_AT + slot] = word | key << 8;
-            let channels = key & !(texture::DEPTH_KEY | texture::COMPARE_KEY);
-            if channels != 0 {
-                let lane = |i: u32| b"rgba01"[((channels - 1) >> (3 * i) & 7) as usize];
-                swizzles.push((sampler, [lane(0), lane(1), lane(2), lane(3)]));
+            self.slots[TEXTURES_AT + slot] = keyed(word, key);
+            looks.push((sampler, if texture.shadow { texture::coarse_look(key) }
+                else { texture::look(key, numbers) }));
+            let id = self.state[texture::binding(unit, target as usize)] as usize;
+            if named && texture.dim == Dim::Cube && unsafe { sampler::mips(self.state, unit, id) } {
+                glsl::lose("a smaller level of a cube of depths compared by textureLod, textureGrad or \
+                    a bias, or of whole numbers: the largest is read");
             }
         }
-        Some(swizzles)
+        Some(looks)
     }
 
     /// The scene's values a stage reads.
@@ -421,6 +424,12 @@ impl<'a> Shader<'a> {
     /// An attribute of any type from the vec4s of its locations, a column each. The program's `own`
     /// has without an array the value glVertexAttrib gave it, and no colour or normal.
     fn attribute(&mut self, to: &str, ty: &Type, at: usize, own: bool) -> Option<()> {
+        if let Type::Array(made) = ty {
+            let step = slots(&made.0) as usize;
+            return (0..made.1 as usize).try_for_each(|k| {
+                self.attribute(&format!("{to}[{k}]"), &made.0, at + k * step, own)
+            });
+        }
         let (base, cols, rows) = match *ty {
             Type::Scalar(base) => (base, 1, 1),
             Type::Vector(base, rows) => (base, 1, rows as usize),

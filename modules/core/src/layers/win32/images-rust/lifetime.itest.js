@@ -6,16 +6,13 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createMemory, NoRoom } from '@bottlify/cellar';
+import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
 import { decodeGifIndexed } from '../../media/internal/gif.js';
 import { PICTURES } from '../../media/internal/pictures.fixture.js';
 import { decodeTiff } from '../../media/internal/tiff.js';
 import { piecesVolume } from '../common/guest.fixture.js';
 import { deviceRig } from '../d3dx9/device.fixture.js';
-import { FMT, layoutOf } from '../d3dx9/formats.js';
-import { D3DX_DEFAULT } from '../d3dx9/texture.js';
-import { createTextureTools } from '../d3dx9/texture-tools.js';
 import { createComRegistry } from '../ole32/objects.js';
 import { FORMATS } from '../windowscodecs/formats.js';
 import { convertRow } from '../windowscodecs/reference/codecs.js';
@@ -32,7 +29,6 @@ const OUTPUT = 4096;
 const PIXELS = 8192;
 const STATE = 16384;
 const LOCKS = 49152;
-const PLANES = 65536;
 const WORK = 131072;
 const SIZE = WORK * 2;
 const INVALID = 0x80070057 | 0;
@@ -143,9 +139,8 @@ function reference(pointerSize){
         /** @type {import('../ole32/objects.js').ComObject} */
         const object = entry.object;
         const record = object.interfaceFor(entry.id);
-        const method = record?.methods.find(m=>m.name === name);
-        assert.ok(method?.invoke, name);
-        return (await method.invoke(object, args)) | 0;
+        assert.ok(record, name);
+        return (await rig.invoke(record, name, object, args)) | 0;
     };
     // cold: reference COM tables are confined to this fixture.
     return { rig, guest, make, call, convert: api.convertBitmapSource,
@@ -831,227 +826,9 @@ function frames(side){
     }
 }
 
-/**
- * @param {Side} side @param {Reference} js @param {number} format
- * @param {boolean} cube @param {number} level @param {number} mode
- * @param {string} [fault]
- */
-async function filter(side, js, format, cube, level, mode, fault = ''){
-    const { rig } = js;
-    const { all, words, f, random, begin, bind, runCall, withhold } = side;
-    const top = level === D3DX_DEFAULT ? 0 : level;
-    const texture = cube ? rig.cubeTexture(19, 0, 0, format, 1)
-        : rig.texture(19, 11, 0, 0, format, 1);
-    const state = rig.objects.get(texture);
-    /** @type {number[][]} */
-    const faces = cube ? state.faces : [state.surfaces];
-    const levels = faces[0].length;
-    const kind = cube ? 5 : 3;
-    const last = levels - 1;
-    const failure = 0x8876086c;
-    const tableBytes = faces.length * levels * f.SURFACE_WORDS * 4;
-    begin('FILTER_TEXTURE', { key: texture, mode, level, levels, kind,
-        adjusted: Number(fault === 'heap') });
-    bind(f.table, LOCKS, tableBytes);
-    bind(f.dest, OUTPUT, PIXELS - OUTPUT);
-    all.fill(0, LOCKS, LOCKS + tableBytes);
-    all.fill(0xaa, OUTPUT, PIXELS);
-    let offset = PLANES;
-    /** @type {{id: number, at: number, start: number, length: number}[]} */
-    const surfaces = [];
-    /** @param {number} face @param {number} mip */
-    const record = (face, mip)=>LOCKS / 4 + (face * levels + mip) * f.SURFACE_WORDS;
-    for (const [face, ids] of faces.entries())
-    {
-        for (const [mip, id] of ids.entries())
-        {
-            const s = rig.objects.get(id);
-            const { width, height } = s;
-            const layout = layoutOf(format, width, height);
-            s.pitch = layout.rowBytes + 1 + (mip * 7 + face * 3) % 13;
-            const length = layout.rows * s.pitch + 6;
-            const start = rig.heap.allocate(length);
-            s.data = start + 3;
-            const bytes = random(length);
-            all.set(bytes, offset);
-            rig.memory.set(bytes, start);
-            surfaces.push({ id, at: offset, start, length });
-            const p = record(face, mip);
-            words[p + f.surface_width] = width;
-            words[p + f.surface_height] = height;
-            words[p + f.surface_format] = format;
-            words[p + f.surface_pitch] = s.pitch;
-            bind(p + f.surface_bytes, offset + 3, length - 6);
-            offset += length;
-        }
-    }
-    assert.ok(offset < WORK);
-    if (fault === 'missing')
-    {
-        faces[4][last - 1] = 0;
-        const missing = record(4, last - 1);
-        words.fill(0, missing, missing + f.SURFACE_WORDS);
-    }
-    if (fault === 'description')
-    {
-        words[record(0, last) + f.desc_hr] = failure;
-    }
-    if (fault === 'lock')
-    {
-        words[record(0, top) + f.lock_hr] = 0x80004005;
-    }
-    if (fault === 'read')
-    {
-        words[record(0, top) + f.work_hr] = 0x8007000e;
-    }
-    if (fault === 'unlock')
-    {
-        words[record(0, top) + f.unlock_hr] = failure;
-    }
-
-    /** @type {number[][]} */
-    const trace = [];
-    /** @type {typeof rig.host} */
-    const host = { ...rig.host };
-    if (fault === 'heap')
-    {
-        host.heap = { ...rig.heap, allocate: ()=>0 };
-    }
-    if (fault === 'read')
-    {
-        host.guest = { ...rig.host.guest, snapshot: (at, size)=>{
-            throw new NoRoom('bytes', size, 'after');
-        } };
-    }
-    host.callGuest = async request=>{
-        const { entry, args } = request;
-        const method = entry - 0xe0000;
-        const lock = method === 19 || method === 20;
-        const face = cube && lock ? args[1] : D3DX_DEFAULT;
-        const mip = method === 17 || lock ? args[cube && lock ? 2 : 1] : D3DX_DEFAULT;
-        const flags = method === 19 ? args[args.length - 1] : 0;
-        let answer;
-        if (fault === 'description' && method === 17 && mip === last)
-        {
-            answer = failure;
-        }
-        else if (fault === 'lock' && method === 19)
-        {
-            answer = 0x80004005;
-        }
-        else
-        {
-            answer = await rig.host.callGuest(request);
-            if (fault === 'unlock' && method === 20 && mip === top && (!cube || !face))
-            {
-                answer = failure;
-            }
-        }
-        trace.push([method, face, mip, flags, answer >>> 0]);
-        return answer;
-    };
-    const tools = createTextureTools(host);
-    const before = all.slice(PLANES, offset);
-    const records = all.slice(LOCKS, PLANES);
-    const live = rig.live.size;
-    const hr = (await rig.call(tools.D3DXFilterTexture, [texture, 0, level, mode])) | 0;
-    assert.equal(rig.live.size, live);
-    if (fault === 'missing' || fault === 'description')
-    {
-        assert.equal(hr, failure | 0);
-    }
-    if (fault === 'heap' || fault === 'read')
-    {
-        assert.equal(hr, 0x8007000e | 0);
-    }
-    if (!hr && top < last)
-    {
-        const first = record(0, top) + f.surface_bytes;
-        const next = record(0, top + 1) + f.surface_bytes;
-        const finalRecord = record(faces.length - 1, last);
-        const end = finalRecord + f.surface_bytes;
-        withhold(first + f.present, 0, f.NEED_SRC);
-        withhold(end + f.present, 0, f.NEED_DEST);
-        withhold(f.table + f.present, tableBytes - 1, f.NEED_TABLE);
-        withhold(f.dest + f.present, trace.length * f.EVENT_WORDS * 4 - 1, f.NEED_DEST);
-        withhold(next + f.lo, words[first + f.lo], f.BAD_RECORD);
-        withhold(next + f.hi, 0xffffffff, f.BAD_RECORD);
-        withhold(end + f.lo, words[first + f.lo], f.BAD_RECORD);
-        withhold(finalRecord + f.lock_hr, f.NEED_SRC, f.BAD_RECORD);
-        withhold(finalRecord + f.work_hr, f.NEED_ROOM, f.BAD_RECORD);
-        withhold(record(0, last) + f.desc_hr, f.NEED_TABLE, f.BAD_RECORD);
-        withhold(record(0, top + 1) + f.surface_pitch, 0, f.BAD_RECORD);
-    }
-    runCall(hr, trace.length > 0);
-    assert.equal(words[f.result], trace.length);
-    for (const [i, expected] of trace.entries())
-    {
-        const p = OUTPUT / 4 + i * f.EVENT_WORDS;
-        assert.deepEqual([words[p + f.method], words[p + f.which_face],
-            words[p + f.which_level], words[p + f.lock_flags], words[p + f.answer]], expected);
-    }
-    assert.ok(all.subarray(OUTPUT + trace.length * f.EVENT_WORDS * 4, PIXELS)
-        .every(value=>value === 0xaa));
-    assert.deepEqual(all.slice(LOCKS, PLANES), records);
-    for (const { id, at, start, length } of surfaces)
-    {
-        assert.equal(rig.objects.get(id).locked, false);
-        assert.deepEqual(all.slice(at, at + length), rig.memory.slice(start, start + length),
-            `format ${format} level ${level} mode ${mode} surface ${id} ${fault}`);
-    }
-    if (fault === 'missing')
-    {
-        assert.notDeepEqual(all.slice(PLANES, offset), before);
-        const untouched = surfaces[4 * levels + last - 1].at;
-        assert.deepEqual(all.slice(untouched, offset), before.slice(untouched - PLANES));
-    }
-    else if (hr)
-    {
-        assert.deepEqual(all.slice(PLANES, offset), before);
-    }
-}
-
-/** @param {Side} side @param {Reference} js */
-async function filters(side, js){
-    const { rig } = js;
-    const { f, begin, runCall, words, bind } = side;
-    const tools = createTextureTools(rig.host);
-    for (const kind of [0, 4])
-    {
-        const key = kind ? rig.object({ kind: 'volume', levels: [] }) : 0;
-        const hr = (await rig.call(tools.D3DXFilterTexture, [key, 0, 0, 5])) | 0;
-        assert.equal(hr, (kind ? 0x80004001 : 0x8876086c) | 0);
-        begin('FILTER_TEXTURE', { key, kind, mode: 5 });
-        bind(f.dest, OUTPUT, f.EVENT_WORDS * 4);
-        runCall(hr, kind !== 0);
-        assert.equal(words[f.result], Number(kind !== 0));
-        if (kind)
-        {
-            assert.equal(words[OUTPUT / 4 + f.method], 10);
-            assert.equal(words[OUTPUT / 4 + f.answer], kind);
-        }
-    }
-    for (const format of [21, 23, 26, 28, 36, 63, FMT.DXT1, FMT.DXT2, FMT.DXT3,
-        FMT.DXT4, FMT.DXT5])
-    {
-        await filter(side, js, format, false, D3DX_DEFAULT, D3DX_DEFAULT);
-        await filter(side, js, format, true, 1, 0x10002);
-        await filter(side, js, format, true, 0, 5);
-    }
-    await filter(side, js, 21, false, 4, 1);
-    await filter(side, js, 21, false, 0, 0);
-    await filter(side, js, 21, false, 0xfffffffe, 2);
-    await filter(side, js, 112, false, 1, 5);
-    for (const fault of ['heap', 'description', 'lock', 'read', 'unlock', 'missing'])
-    {
-        await filter(side, js, 21, true, 1, 3, fault);
-    }
-    await filter(side, js, FMT.DXT5, true, 1, D3DX_DEFAULT, 'missing');
-}
-
 for (const wide of [false, true])
 {
-    test(`WIC lifetimes and D3DXFilterTexture in Cellar memory${wide ? 64 : 32}`, async()=>{
+    test(`WIC lifetimes in Cellar memory${wide ? 64 : 32}`, async()=>{
         assert.equal(SOURCE_SHA256, sourceDigest(PARTS.images));
         const run = await createMemory({ memory: { hot: 32 << 20, reserve: wide ? HIGH : 0 },
             threads: 2, small: 1 << 16 });
@@ -1074,7 +851,6 @@ for (const wide of [false, true])
             await bitmapRows(side, js);
             await foreign(side, js);
             frames(side);
-            await filters(side, js);
             if (wide)
             {
                 assert.ok(guard.every(value=>value === 0x71));

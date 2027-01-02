@@ -767,6 +767,22 @@ test('a run goes on after a call that stops the core, wherever in the run that i
     }
 });
 
+test('a report says since which swap a window has two pictures', async t=>{
+    const { gl } = await glslPair(t);
+    gl.attach({ width: 64, height: 32, depthBits: 24, doubleBuffered: true });
+    const frame = clears=>{
+        gl.takeRing(new Uint8Array(Uint32Array.from([...clears ? record('glClear', 0x4000) : [],
+            ...record('glRectf', ...[-1, -1, 1, 1].map(value=>floats(value)[0]))]).buffer));
+        gl.swap();
+    };
+    frame(true);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 0);
+    frame(false);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 2);
+});
+
 test('a run that is whole leaves no place to go on from', ()=>{
     const { play, wasm } = sink({ mapping: null }, true);
     play(0, record('glClear', 0x4000), record('glClear', 0x4000));
@@ -7549,6 +7565,50 @@ test('a shader nested as deep as one compiles is drawn, in a pipeline too, and c
         void main(){ one = ${nested('float(gl_WorkGroupID.x)')}; }`]));
     gl.glDispatchCompute(1, 1, 1);
     written();
+    assert.deepEqual(lost, []);
+});
+
+test('an assembled colour is held from nought to one where every target has it so', async t=>{
+    const [, { call, bytes, fake }] = await libraries(t);
+    const text = '!!ARBfp1.0\nMUL result.color, fragment.color, {4., -2., 1., 1.};\nEND';
+    bytes.set(new TextEncoder().encode(text), 0x2000);
+    call('glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, 1);
+    call('glProgramStringARB', GL.FRAGMENT_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB, text.length,
+        0x2000);
+    call('glEnable', GL.FRAGMENT_PROGRAM_ARB);
+    call('glGenFramebuffers', 1, 512);
+    call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
+    // Sixteen bits are kept as halves, and hold no more than one for all that.
+    for (const [format, held] of [[GL.RGBA8, true], [0x805b, true], [0x8814, false],
+        [0x881a, false], [0x8c3a, false]])
+    {
+        call('glBindTexture', GL.TEXTURE_2D, 1);
+        call('glTexImage2D', GL.TEXTURE_2D, 0, format, 4, 4, 0, GL.RGBA, GL.FLOAT, 0);
+        call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, 1, 0);
+        call('glRectf', ...floats(-1, -1, 1, 1));
+        call('glFlush');
+        assert.equal(call('glGetError'), 0);
+        const { code } = fake.of('createRenderPipeline').at(-1).descriptor.fragment.module
+            .descriptor;
+        assert.equal(code.includes('col=clamp('), held, `0x${format.toString(16)}`);
+    }
+});
+
+test('an attribute that is an array has a location each element, and is listed as one', async t=>{
+    const { gl, lost } = await glslPair(t);
+    const program = glslProgram(gl, `#version 330
+        in mat2 m[2]; uniform int i;
+        void main(){ gl_Position = vec4(m[0][i], m[1][i]); }`, `#version 330
+        out vec4 c; void main(){ c = vec4(1.0); }`);
+    const first = gl.glGetAttribLocation(program, 'm');
+    assert.ok(first >= 0);
+    assert.deepEqual(['m[0]', 'm[1]', 'm[2]', 'm[1][0]'].map(name=>
+        gl.glGetAttribLocation(program, name)), [first, first + 2, -1, -1]);
+    const { name, size, type } = gl.glGetActiveAttrib(program, 0);
+    assert.deepEqual([name, size, type], ['m[0]', 2, 0x8b5a]);
+    gl.glUseProgram(program);
+    gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    gl.glFinish();
     assert.deepEqual(lost, []);
 });
 

@@ -337,6 +337,7 @@ function endingMemory(ends){
             free += bytes + 15 & ~15;
             return at;
         }, free: ()=>{} },
+        callGuest: async()=>1,
         vtables: { publish: object=>{
             published.push(object);
             return 0x10 + published.length * 16;
@@ -363,9 +364,9 @@ test('names that end just short of the end of their memory are read without read
         const ends = [0x4000, 0x6000, 0x8000, 0xa000, 0xc000];
         const m = endingMemory(ends);
         const out = 0x200;
-        assert.equal(m.fns.D3DXCreateFontA.handler([0x900, 16, 0, 400, 1, 0, 0, 0, 0, 0,
+        assert.equal(await m.fns.D3DXCreateFontA.handler([0x900, 16, 0, 400, 1, 0, 0, 0, 0, 0,
             m.before('Tahoma', ends[0]), out]), 0);
-        assert.equal(m.fns.D3DXCreateFontW.handler([0x900, 16, 0, 400, 1, 0, 0, 0, 0, 0,
+        assert.equal(await m.fns.D3DXCreateFontW.handler([0x900, 16, 0, 400, 1, 0, 0, 0, 0, 0,
             m.before('Arial', ends[1], true), out]), 0);
         assert.deepEqual(m.published.map(font=>font.state.desc.faceName), ['Tahoma', 'Arial']);
 

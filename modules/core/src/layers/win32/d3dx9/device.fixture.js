@@ -31,7 +31,8 @@ const NAMES = {
         8: 'GetDisplayMode', 9: 'GetCreationParameters', 23: 'CreateTexture',
         24: 'CreateVolumeTexture', 25: 'CreateCubeTexture', 26: 'CreateVertexBuffer',
         27: 'CreateIndexBuffer',
-        28: 'CreateRenderTarget', 29: 'CreateDepthStencilSurface',
+        28: 'CreateRenderTarget', 29: 'CreateDepthStencilSurface', 32: 'GetRenderTargetData',
+        34: 'StretchRect', 36: 'CreateOffscreenPlainSurface',
         37: 'SetRenderTarget', 38: 'GetRenderTarget', 39: 'SetDepthStencilSurface',
         40: 'GetDepthStencilSurface', 41: 'BeginScene', 42: 'EndScene', 47: 'SetViewport',
         48: 'GetViewport', 57: 'SetRenderState', 59: 'CreateStateBlock', 65: 'SetTexture',
@@ -44,7 +45,9 @@ const NAMES = {
     cube: { 1: 'AddRef', 2: 'Release', 3: 'GetDevice', 10: 'GetType', 13: 'GetLevelCount',
         17: 'GetLevelDesc', 18: 'GetCubeMapSurface', 19: 'LockRect', 20: 'UnlockRect' },
     volume: { 1: 'AddRef', 2: 'Release', 10: 'GetType', 13: 'GetLevelCount',
-        17: 'GetLevelDesc', 19: 'LockBox', 20: 'UnlockBox' },
+        17: 'GetLevelDesc', 18: 'GetVolumeLevel', 19: 'LockBox', 20: 'UnlockBox' },
+    slices: { 1: 'AddRef', 2: 'Release', 3: 'GetDevice', 8: 'GetDesc', 9: 'LockBox',
+        10: 'UnlockBox' },
     surface: { 1: 'AddRef', 2: 'Release', 3: 'GetDevice', 10: 'GetType', 12: 'GetDesc',
         13: 'LockRect', 14: 'UnlockRect' },
     indices: { 1: 'AddRef', 2: 'Release', 11: 'Lock', 12: 'Unlock', 13: 'GetDesc' },
@@ -166,8 +169,8 @@ export function deviceRig(options = {}){
             const d = Math.max(1, depth >> level);
             const rowPitch = pitchOf(format, w);
             const slicePitch = rowPitch * rowsOf(format, h);
-            return { width: w, height: h, depth: d, rowPitch, slicePitch, locked: false,
-                data: heap.allocate(slicePitch * d) };
+            return object({ kind: 'slices', width: w, height: h, depth: d, format, usage, pool,
+                rowPitch, slicePitch, locked: false, data: heap.allocate(slicePitch * d) });
         });
         return object({ kind: 'volume', usage, format, pool, levels: chain });
     };
@@ -202,9 +205,33 @@ export function deviceRig(options = {}){
     };
     /** @param {number} at @param {any} self */
     const lock = (at, self)=>{
+        if (self.unlockable)
+        {
+            return 0x8876086c;
+        }
         self.locked = true;
         put(at, self.pitch);
         putPointer(at + pointer, self.data);
+        return 0;
+    };
+    /** D3DVOLUME_DESC. @param {number} at @param {any} level */
+    const volumeDesc = (at, level)=>{
+        putAll(at, [level.format, 2, level.usage, level.pool, level.width, level.height,
+            level.depth]);
+        return 0;
+    };
+    /**
+     * D3DLOCKED_BOX, at the box's own first texel.
+     *
+     * @param {number} at @param {any} level @param {number} box
+     */
+    const lockBox = (at, level, box)=>{
+        const [left, top, , , front] = box === 0 ? [0, 0, 0, 0, 0]
+            : [0, 4, 8, 12, 16].map(o=>view.getUint32(box + o, true));
+        level.locked = true;
+        putAll(at, [level.rowPitch, level.slicePitch]);
+        putPointer(at + 8, level.data + front * level.slicePitch + top * level.rowPitch
+            + left * (pitchOf(level.format, 4) / 4));
         return 0;
     };
     /** @param {number} at @param {any} self */
@@ -271,6 +298,15 @@ export function deviceRig(options = {}){
             {
                 case 6:
                     putPointer(args[1], addRef(d3d));
+                    return 0;
+                case 32: {
+                    const [from, to] = [args[1], args[2]].map(at=>objects.get(at));
+                    memory.copyWithin(to.data, from.data, from.data + from.pitch * from.height);
+                    return 0;
+                }
+                case 36:
+                    putPointer(args[5], surface({ width: args[1], height: args[2],
+                        format: args[3], usage: 0, pool: args[4] }));
                     return 0;
                 case 8:
                     putAll(args[2], [640, 480, 60, 22]);
@@ -372,32 +408,45 @@ export function deviceRig(options = {}){
         }
         if (self.kind === 'volume')
         {
-            const level = self.levels[args[1]];
+            const slices = self.levels[args[1]];
+            if (slot === 10 || slot === 13)
+            {
+                return slot === 10 ? 4 : self.levels.length;
+            }
+            if (!slices)
+            {
+                return 0x8876086c;
+            }
+            const level = objects.get(slices);
             switch (slot)
             {
-                case 10:
-                    return 4;
-                case 13:
-                    return self.levels.length;
                 case 17:
-                    if (!level)
-                    {
-                        return 0x8876086c;
-                    }
-                    putAll(args[2], [self.format, 2, self.usage, self.pool, level.width,
-                        level.height, level.depth]);
+                    return volumeDesc(args[2], level);
+                case 18:
+                    putPointer(args[2], addRef(slices));
                     return 0;
                 case 19:
-                    if (!level)
-                    {
-                        return 0x8876086c;
-                    }
-                    level.locked = true;
-                    putAll(args[2], [level.rowPitch, level.slicePitch]);
-                    putPointer(args[2] + 8, level.data);
-                    return 0;
+                    return lockBox(args[2], level, args[3]);
                 case 20:
                     level.locked = false;
+                    return 0;
+                default:
+                    return 0;
+            }
+        }
+        if (self.kind === 'slices')
+        {
+            switch (slot)
+            {
+                case 3:
+                    putPointer(args[1], addRef(device));
+                    return 0;
+                case 8:
+                    return volumeDesc(args[1], self);
+                case 9:
+                    return lockBox(args[1], self, args[2]);
+                case 10:
+                    self.locked = false;
                     return 0;
                 default:
                     return 0;
@@ -712,8 +761,8 @@ export function deviceRig(options = {}){
         view.getFloat32(at + i * 4, true));
 
     return { memory, view, heap, host, caller, device, objects, calls, diverged, invoke, call,
-        texture, cubeTexture, surface, mesh, object, putFloats, floats, live, guestFunction,
-        published, method: (/** @type {number} */ at, /** @type {number} */ slot,
+        texture, cubeTexture, volumeTexture, surface, mesh, object, putFloats, floats, live,
+        guestFunction, published, method: (/** @type {number} */ at, /** @type {number} */ slot,
             /** @type {number[]} */ rest)=>callGuest({ entry: view.getUint32(view.getUint32(at,
             true) + slot * pointer, true), args: [at, ...rest], thread: caller }),
         get viewport(){

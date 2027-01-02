@@ -235,10 +235,13 @@
  *     registry, the setup library, DxDiag and the DirectX libraries' file
  *     versions name its DirectX -- 7.0, 8.1, or 9.0c for 9 and 10. Absent,
  *     every library and DirectX 9.0c; any other name is refused.
- * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
+ * @property {{ network?: any,
+ *     http?: import('./layers/win32/common/http-exchange.js').HttpTransport
+ *     | import('./process/http-module.js').HttpModule, trustedRoots?: (Uint8Array | string)[],
  *     handleWords?: boolean, userWords?: boolean | string[],
  *     faultWatch?: { module: string, asked?: object },
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
+ *     `http` answers a request of WinINet's or WinHTTP's (docs/core/api.md, Network).
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
  *     embedder's own. Absent, Winsock runs over the loopback adapter and

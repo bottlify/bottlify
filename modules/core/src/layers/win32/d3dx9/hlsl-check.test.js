@@ -417,6 +417,28 @@ float4 main(){
     assert.deepEqual(errors(tie), ["X3067: 'pick': ambiguous function call"]);
 });
 
+test('user functions: half, float and double are one type and three overloads', ()=>{
+    const src = `
+float pick(float x){ return 1; }
+float pick(half x){ return 2; }
+float pick(double x){ return 3; }
+half2 h; double d; float f;
+float4 main() : COLOR {
+    return float4(pick(f), pick(h.x), pick(d), pick((half)f));
+}`;
+    const r = compile(src, { entry: 'main' });
+    assert.deepEqual(r.diagnostics.filter(one=>one.severity === 'error'), []);
+    const body = /** @type {any} */ (r.program.decls.at(-1)).body;
+    const made = body.stmts.at(-1).value ?? body.stmts.at(-1).expr;
+    assert.deepEqual(made.args.map((/** @type {any} */ one)=>one.target.fn.overloadKey),
+        ['pick(float)', 'pick(float half)', 'pick(float double)', 'pick(float half)']);
+    assert.deepEqual(errors(`${src} float pick(half y){ return 4; }`),
+        ["X3003: redefinition of 'pick'"]);
+    assert.deepEqual(errors('float pick(half x){ return 2; } float pick(double x){ return 3; } '
+        + 'float4 main(float f : COLOR) : COLOR { return pick(f); }'),
+    ["X3067: 'pick': ambiguous function call"]);
+});
+
 test('user functions: arguments are converted, out and inout stay l-values', ()=>{
     const r = compile(`
 void f(float a, out float2 o, inout float3 io){ o = a; io += a; }

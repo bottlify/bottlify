@@ -88,6 +88,7 @@ export async function openGl(device, size, whole = false){
     const call = (name, args)=>{
         // What one call points at lies together.
         let next = BYTES;
+        answered = args.some(arg=>arg?.answer) ? 0 : answered;
         const put = (/** @type {ArrayLike<number>} */ values)=>{
             const place = next;
             bytes.set(values, place);
@@ -152,7 +153,7 @@ export async function openGl(device, size, whole = false){
         return { pixels, error, said: [...said],
             answer: [...bytes.subarray(ANSWER, ANSWER + answered)] };
     };
-    return Object.assign(play, {
+    return Object.assign(play, { said,
         /** One call, and what it answers. @param {string} name @param {...any} args */
         call: (name, ...args)=>call(name, args),
         /** The bytes the last call that gives some gave. */

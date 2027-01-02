@@ -13,7 +13,7 @@ use super::*;
 use super::kept::{self, Kept};
 use shader_language::wgsl_blocks::STORAGE_BINDING;
 use shader_language::types::{Base, Type};
-use shader_language::wgsl::{self, Memory, Options, Passed, Plan, StageText};
+use shader_language::wgsl::{self, Look, Memory, Options, Passed, Plan, StageText};
 use shader_language::wgsl_passes::GeometryPass;
 
 /// Where a draw's uniforms lie, in words.
@@ -123,10 +123,10 @@ impl Executable {
             }
             // A compute stage has its blocks as they are, a fragment stage where it must.
             let mut bound = stage == Stage::Compute;
-            let mut text = self.text(stage, &|_| None, bound);
+            let mut text = self.text(stage, &|_| Look::default(), bound);
             if stage == Stage::Fragment && text.as_ref().map_or(true, |text| self.stores(text)) {
                 bound = true;
-                text = self.text(stage, &|_| None, bound);
+                text = self.text(stage, &|_| Look::default(), bound);
             }
             let mut text = text?;
             if bound {
@@ -204,15 +204,15 @@ impl Executable {
     /// A stage's text, with the channels of each sampler's texture over what it reads; `bound`
     /// where its storage blocks are in their buffers, not in copies among the uniforms.
     pub fn text(
-        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
+        &self, stage: Stage, look: &dyn Fn(usize) -> Look, bound: bool,
     ) -> Result<StageText, String> {
-        self.text_passing(stage, swizzle, bound, &[], false)
+        self.text_passing(stage, look, bound, &[], false)
     }
 
     /// The same of a geometry stage with what each of its vertices is passed on with; `limited`
     /// where only the device knows how many it takes.
     pub fn text_passing(
-        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
+        &self, stage: Stage, look: &dyn Fn(usize) -> Look, bound: bool,
         fields: &[Passed], limited: bool,
     ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
@@ -222,7 +222,7 @@ impl Executable {
             storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
             apart: true,
             tessellates: true,
-            swizzle,
+            look,
             geometry: (stage == Stage::Geometry).then_some(GeometryPass {
                 fields,
                 limited,

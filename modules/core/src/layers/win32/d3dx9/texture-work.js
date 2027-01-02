@@ -6,8 +6,7 @@
 
 import { roomDenied } from '../../../system/byte-range.js';
 import { asyncImageWork } from '../common/image-work.js';
-import { FMT, layoutOf } from './formats.js';
-import { texelsOf } from '../images-rust/texels.js';
+import { layoutOf } from './formats.js';
 
 /** @typedef {import('../common/image-work.js').Work} Work */
 /** @typedef {import('../common/guest.js').Guest} Guest */
@@ -66,32 +65,65 @@ export function writeRows(guest, bits, pitch, rows, bytes){
 }
 
 /**
- * A surface copy keeps the original bits. Conversion consumes the lock
- * synchronously and keeps only the decoded plane through subsequent calls.
- * @param {Guest} guest @param {Work} work @param {number} bits @param {number} pitch
- * @param {{ format: number, width: number, height: number }} area @param {boolean} [copy]
+ * Where a level lies: at an address of the program's, or in bytes of ours.
+ *
+ * @typedef {{ pitch: number, slicePitch: number } & ({ bits: number, held?: undefined }
+ *     | { held: Uint8Array, bits?: undefined })} Place
  */
-export function readLevel(guest, work, bits, pitch, { format, width, height }, copy = false){
+/** @typedef {import('./convert-level.js').Shape} Shape */
+
+/**
+ * A level's texels, packed: in place where they lie so and need not outlive their lock.
+ *
+ * @param {Guest} guest @param {Place} place @param {Shape} shape @param {Work} work
+ * @param {boolean} kept  Whether they are to be there after it.
+ */
+export function readPlace(guest, { bits, held, pitch, slicePitch }, shape, work, kept){
+    const { width, height, format, depth = 1 } = shape;
     const layout = layoutOf(format, width, height);
     const { rowBytes, rows } = layout;
-    if (copy || format === FMT.A8R8G8B8)
+    const slice = rowBytes * rows;
+    const packed = (rows === 1 || pitch === rowBytes) && (depth === 1 || slicePitch === slice);
+    if (held)
     {
-        return readRows(guest, bits, pitch, layout, work.allocate(rows * rowBytes));
+        if (packed)
+        {
+            return held.subarray(0, slice * depth);
+        }
+        const out = work.allocate(slice * depth);
+        for (let row = 0; row < rows * depth; row++)
+        {
+            const at = Math.floor(row / rows) * slicePitch + row % rows * pitch;
+            out.set(held.subarray(at, at + rowBytes), row * rowBytes);
+        }
+        return out;
     }
-    const pixels = work.allocate(width * height * 4);
-    const level = { format, width, height };
-    const to = { format: FMT.A8R8G8B8, width, height };
-    const length = pitch * (rows - 1) + rowBytes;
-    const there = pitch >= rowBytes ? guest.contiguous(bits, length) : null;
-    const texels = texelsOf(guest.run);
+    const there = packed && !kept ? guest.contiguous(bits, slice * depth) : null;
     if (there)
     {
-        return texels.transfer(there, level, pitch, pixels, to, width * 4);
+        return there;
     }
-    // Its pages lie apart, or its rows run upwards: packed first.
-    const mark = work.head;
-    const packed = readRows(guest, bits, pitch, layout, work.allocate(rows * rowBytes));
-    texels.transfer(packed, level, rowBytes, pixels, to, width * 4);
-    work.rewind(mark);
-    return pixels;
+    const out = work.allocate(slice * depth);
+    for (let z = 0; z < depth; z++)
+    {
+        readRows(guest, bits + z * slicePitch, rows === 1 ? rowBytes : pitch, layout,
+            out.subarray(z * slice, (z + 1) * slice));
+    }
+    return out;
+}
+
+/**
+ * @param {Guest} guest @param {Place} place  The program's. @param {Shape} shape
+ * @param {Uint8Array} bytes
+ */
+export function writePlace(guest, { bits, pitch, slicePitch }, { width, height, format, depth = 1 },
+    bytes)
+{
+    const { rows } = layoutOf(format, width, height);
+    const slice = bytes.length / depth;
+    for (let z = 0; z < depth; z++)
+    {
+        writeRows(guest, /** @type {number} */ (bits) + z * slicePitch, pitch, rows,
+            bytes.subarray(z * slice, (z + 1) * slice));
+    }
 }

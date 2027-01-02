@@ -8,7 +8,7 @@
 //! which the calls of every version read.
 use super::*;
 use shader_language::builtins::Role;
-use shader_language::link::{LinkedStage, Stages, Subroutines};
+use shader_language::link::{slots, LinkedStage, Stages, Subroutines};
 use shader_language::shader::Storage;
 use shader_language::types::{self, Base, Dim, Texture, Type};
 
@@ -352,9 +352,10 @@ impl Executable {
     fn attributes(&self) -> Vec<Resource> {
         let program = &self.linked;
         let add = |name: &str, ty: &Type, location: i32| {
-            Resource::new(Some(name.into()), &[
-                (TYPE, enumerant(ty) as i32),
-                (ARRAY_SIZE, 1),
+            let (inner, size) = element(ty);
+            Resource::new(Some(listed(name, ty.is_array())), &[
+                (TYPE, enumerant(inner) as i32),
+                (ARRAY_SIZE, size),
                 (LOCATION, location),
                 (PER_PATCH, 0),
                 (COMPONENT, 0),
@@ -621,12 +622,14 @@ const OF_OUTPUT: u32 = 2;
 const OF_INDEX: u32 = 3;
 
 fn location(program: &Program, kind: u32, name: &str) -> i32 {
-    if kind == OF_ATTRIBUTE {
-        let found = program.attributes.iter().find(|one| &*one.name == name);
-        return found.map_or(-1, |one| one.location as i32);
-    }
     let Some((base, index)) = element_of(name) else { return -1 };
     let k = index.unwrap_or(0);
+    if kind == OF_ATTRIBUTE {
+        let Some(one) = program.attributes.iter().find(|one| &*one.name == base) else { return -1 };
+        let (inner, size) = element(&one.ty);
+        let none = k >= size as u32 || index.is_some() && !one.ty.is_array();
+        return if none { -1 } else { (one.location + k * slots(inner)) as i32 };
+    }
     let (at, size, array) = if kind == OF_UNIFORM {
         let Some(one) = program.uniforms.iter().find(|one| one.base == base) else { return -1 };
         (one.location, one.size, one.array)

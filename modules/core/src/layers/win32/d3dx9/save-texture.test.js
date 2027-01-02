@@ -23,6 +23,7 @@ import { liesIn } from '../../../system/buffer-now.js';
 const D3DERR_INVALIDCALL = 0x8876086c;
 const E_NOTIMPL = 0x80004001;
 const IFF_BMP = 0;
+const IFF_TGA = 2;
 const IFF_PNG = 3;
 const IFF_DDS = 4;
 const IFF_DIB = 6;
@@ -99,7 +100,7 @@ test('a DDS file of a format with no masks names it by its four-character code',
     const view = new DataView(dxt.buffer);
     assert.equal(view.getUint32(80, true), 0x4, 'DDPF_FOURCC');
     assert.equal(view.getUint32(84, true), FMT.DXT5);
-    assert.equal(view.getUint32(20, true), 16, 'the linear size of the top level');
+    assert.equal(view.getUint32(20, true), 0, 'no linear size, as D3DX leaves it');
     assert.equal(readImage(dxt).format, FMT.DXT5);
     const half = writeDds(113, [{ width: 1, height: 1, bytes: new Uint8Array(8) }]);
     assert.equal(new DataView(half.buffer).getUint32(84, true), 113);
@@ -119,13 +120,13 @@ test('BMP and DIB keep the first level, with alpha beside the colour when it has
         assert.deepEqual([...bmp.subarray(54 + 16, 54 + 20)], [0, 1, 2, 3]);
         assert.equal(await r.call(saver.D3DXSaveTextureToFileInMemory,
             [r.heap.allocate(4), IFF_DIB, texture, 0]), 0);
-        assert.equal(given[1].length, bmp.length - 14, 'a DIB has no file header');
+        assert.deepEqual(given[1], bmp, 'a DIB is written as the same file');
         const opaque = writeBmp(new Uint8Array(3 * 4).fill(9), 3, 1, false);
         assert.equal(new DataView(opaque.buffer).getUint16(28, true), 24);
         assert.equal(opaque.length, 54 + 12, 'rows padded to four bytes');
     });
 
-test('other image formats, cube textures and missing pointers are refused', async()=>{
+test('other image formats and missing pointers are refused', async()=>{
     const { r, saver, texture, name, written } = setup();
     assert.equal(await r.call(saver.D3DXSaveTextureToFileA, [name, IFF_PNG, texture, 0]),
         E_NOTIMPL);
@@ -174,6 +175,135 @@ test('a surface is saved as one level: its rectangle, or all of it, read through
         assert.equal(await r.call(saver.D3DXSaveSurfaceToFileW, [wide, IFF_BMP, top, 0, 0]), 0);
         assert.equal(readImage(/** @type {Uint8Array} */ (written.get('w.bmp'))).width, 4);
     });
+
+test('a rectangle of nothing is a file of a header alone; one turned over is refused', async()=>{
+    const { r, saver, texture, given } = setup();
+    const [top] = r.objects.get(texture).surfaces;
+    const [rect, out] = [r.heap.allocate(16), r.heap.allocate(4)];
+    const save = async(/** @type {number} */ iff, /** @type {number[]} */ sides)=>{
+        sides.forEach((v, i)=>r.view.setInt32(rect + i * 4, v, true));
+        return r.call(saver.D3DXSaveSurfaceToFileInMemory, [out, iff, top, 0, rect]);
+    };
+    for (const [iff, header] of [[IFF_DDS, 128], [IFF_BMP, 54], [IFF_TGA, 18]])
+    {
+        for (const sides of [[0, 0, 0, 0], [0, 0, 0, 2], [1, 1, 3, 1]])
+        {
+            assert.equal(await save(iff, sides), 0);
+            assert.equal(given.pop()?.length, header);
+        }
+        assert.equal(await save(iff, [2, 0, 1, 2]), D3DERR_INVALIDCALL);
+        assert.equal(await save(iff, [-1, 0, 1, 2]), D3DERR_INVALIDCALL);
+    }
+    assert.ok(!r.calls.some(c=>c[0] === 'LockRect'), 'nothing to lock for');
+});
+
+test('TGA is top down, its alpha beside the colour for a format that has one', async()=>{
+    const { r, saver, texture, given } = setup();
+    const out = r.heap.allocate(4);
+    const save = (/** @type {number} */ source, palette = 0)=>
+        r.call(saver.D3DXSaveTextureToFileInMemory, [out, IFF_TGA, source, palette]);
+    assert.equal(await save(texture), 0);
+    assert.deepEqual([...given[0].subarray(0, 22)],
+        [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 2, 0, 32, 0x28, 0, 1, 2, 3]);
+    assert.equal(given[0].length, 18 + 4 * 2 * 4);
+    const packed = r.texture(3, 1, 1, 0, FMT.R5G6B5, 1);
+    r.view.setUint16(r.objects.get(r.objects.get(packed).surfaces[0]).data, 0xf800, true);
+    assert.equal(await save(packed), 0);
+    assert.deepEqual([...given[1].subarray(16)], [24, 0x20, 0, 0, 255, 0, 0, 0, 0, 0, 0],
+        'rows are not padded');
+    const indexed = r.texture(1, 1, 1, 0, FMT.P8, 1);
+    const palette = r.heap.allocate(1024);
+    r.memory.set([10, 20, 30, 40], palette);
+    assert.equal(await save(indexed, palette), 0);
+    assert.deepEqual([...given[2].subarray(16)], [32, 0x28, 30, 20, 10, 40]);
+});
+
+test('a cube map is saved face by face as DDS, its first face as a picture', async()=>{
+    const { r, saver, given } = setup();
+    const cube = r.cubeTexture(2, 2, 0, FMT.A8R8G8B8, 1);
+    r.objects.get(cube).faces.forEach((/** @type {number[]} */ levels, /** @type {number} */ face)=>
+        levels.forEach((at, level)=>r.memory.fill(face * 16 + level,
+            r.objects.get(at).data, r.objects.get(at).data + (level ? 4 : 16))));
+    const out = r.heap.allocate(4);
+    assert.equal(await r.call(saver.D3DXSaveTextureToFileInMemory, [out, IFF_DDS, cube, 0]), 0);
+    const image = readImage(given[0]);
+    assert.deepEqual(image.faces?.map(levels=>levels.map(l=>[l.width, l.data[0]])),
+        [0, 1, 2, 3, 4, 5].map(face=>[[2, face * 16], [1, face * 16 + 1]]));
+    assert.equal(await r.call(saver.D3DXSaveTextureToFileInMemory, [out, IFF_BMP, cube, 0]), 0);
+    assert.equal(given[1].length, 54 + 16);
+    assert.ok(given[1].subarray(54).every(byte=>byte === 0));
+});
+
+test('a volume is saved slice by slice as DDS, its first slice as a picture', async()=>{
+    const { r, saver, given, name, written } = setup();
+    const volume = r.volumeTexture(2, 2, 3, 2, 0, FMT.A8R8G8B8, 1);
+    const level = r.objects.get(r.objects.get(volume).levels[0]);
+    for (let z = 0; z < 3; z++)
+    {
+        r.memory.fill(z + 1, level.data + z * 16, level.data + z * 16 + 16);
+    }
+    const out = r.heap.allocate(4);
+    assert.equal(await r.call(saver.D3DXSaveTextureToFileInMemory, [out, IFF_DDS, volume, 0]), 0);
+    assert.deepEqual(readImage(given[0]).volume?.map(slices=>slices.map(s=>s.data[0])),
+        [[1, 2, 3], [0]]);
+    const part = r.heap.allocate(24);
+    const [slices] = r.objects.get(volume).levels;
+    const box = (/** @type {number[]} */ sides)=>
+        sides.forEach((v, i)=>r.view.setUint32(part + i * 4, v, true));
+    box([0, 0, 2, 2, 1, 3]);
+    assert.equal(argBytesOf(saver.D3DXSaveVolumeToFileInMemory), 20);
+    const save = (/** @type {number} */ iff)=>
+        r.call(saver.D3DXSaveVolumeToFileInMemory, [out, iff, slices, 0, part]);
+    assert.equal(await save(IFF_DDS), 0);
+    assert.deepEqual(readImage(given[1]).volume?.map(level_=>level_.map(s=>s.data[0])), [[2, 3]]);
+    assert.equal(await save(IFF_TGA), 0);
+    assert.deepEqual([...given[2].subarray(18)], new Array(16).fill(2));
+    box([0, 0, 2, 2, 2, 3]);
+    assert.equal(await r.call(saver.D3DXSaveVolumeToFileA, [name, IFF_DDS, slices, 0, part]), 0);
+    const flat = readImage(/** @type {Uint8Array} */ (written.get('shot.dds')));
+    assert.deepEqual([flat.depth, flat.levels[0].data[0]], [undefined, 3],
+        'one slice is no volume');
+    box([0, 0, 2, 2, 2, 4]);
+    assert.equal(await save(IFF_DDS), D3DERR_INVALIDCALL);
+});
+
+test('a surface that will not lock is read through a copy the device makes', async()=>{
+    for (const kind of ['texture', 'surface'])
+    {
+        const { r, saver, texture, given } = setup();
+        const { surfaces } = r.objects.get(texture);
+        surfaces.forEach((/** @type {number} */ at)=>{
+            r.objects.get(at).unlockable = true;
+        });
+        const out = r.heap.allocate(4);
+        assert.equal(await (kind === 'texture'
+            ? r.call(saver.D3DXSaveTextureToFileInMemory, [out, IFF_DDS, texture, 0])
+            : r.call(saver.D3DXSaveSurfaceToFileInMemory, [out, IFF_DDS, surfaces[0], 0, 0])), 0);
+        assert.deepEqual(readImage(given[0]).levels.map(l=>[...l.data.subarray(0, 3)]),
+            [[0, 1, 2], [100, 101, 102]].slice(0, kind === 'texture' ? 2 : 1));
+        assert.deepEqual(surfaces.map((/** @type {number} */ at)=>r.objects.get(at).refs),
+            [1, 1], 'the surface asked for is let go');
+        assert.equal(r.objects.get(r.device).refs, 1);
+    }
+});
+
+test('an indexed DDS file keeps its palette and its indices', async()=>{
+    const { r, saver, given } = setup();
+    const indexed = r.texture(2, 1, 1, 0, FMT.P8, 1);
+    r.memory.set([1, 0], r.objects.get(r.objects.get(indexed).surfaces[0]).data);
+    const palette = r.heap.allocate(1024);
+    r.memory.set([1, 2, 3, 4, 5, 6, 7, 8], palette);
+    const out = r.heap.allocate(4);
+    const save = (/** @type {number} */ colours)=>r.call(saver.D3DXSaveTextureToFileInMemory,
+        [out, IFF_DDS, indexed, colours]);
+    assert.equal(await save(palette), 0);
+    assert.equal(given[0].length, 128 + 1024 + 2);
+    const [level] = readImage(given[0]).levels;
+    assert.deepEqual([...level.data], [1, 0]);
+    assert.deepEqual([...level.palette?.subarray(0, 8) ?? []], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(await save(0), D3DERR_INVALIDCALL);
+    assert.match(r.diverged.at(-1)?.[1] ?? '', /no palette/);
+});
 
 test('P8 reads split palette entries in place and colour textures ignore the palette', async()=>{
     const { r, saver, texture, given } = setup();
@@ -279,7 +409,7 @@ test('a bitmap converts one pitched pixel or block row at a time, including its 
         assert.equal(await r.call(saver.D3DXSaveTextureToFileInMemory,
             [r.heap.allocate(4), IFF_BMP, texture, 0]), 0);
         const expected = writeBmp(decodeTexels(format, encoded, width, height), width, height,
-            format === FMT.A8R8G8B8 || format === FMT.DXT5);
+            format !== FMT.R5G6B5);
         assert.deepEqual(given.pop(), expected);
         assert.equal(run.count(), kept);
     }

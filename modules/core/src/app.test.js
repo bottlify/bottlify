@@ -2201,18 +2201,23 @@ test('a graphics resource starts on a 16-byte boundary where the heap\'s next bl
     assert.ok(offBoundary > 0, 'the heap alone hands out blocks off the boundary');
 });
 
-test('freeze pauses a running program while it shows a frame, and ends only its own pause', ()=>{
+test('freeze pauses a running program while it shows a frame, and ends its own pause', async()=>{
     /** @type {any[]} */
     const posted = [];
     const worker = { handlers: {}, link: /** @type {any} */ ({
-        tell: (/** @type {string} */ target, /** @type {string} */ method,
+        call: async(/** @type {string} */ target, /** @type {string} */ method,
             /** @type {any[]} */ args)=>
         {
             assert.deepEqual([target, method], ['graphics', 'debug']);
             posted.push(args[0]);
+            if (refused)
+            {
+                throw new Error('refused');
+            }
         },
     }) };
     let paused = false;
+    let refused = false;
     /** @type {string[]} */
     const told = [];
     const control = {
@@ -2222,57 +2227,35 @@ test('freeze pauses a running program while it shows a frame, and ends only its 
     };
     const debug = liveDumpOf(worker, control);
     // A program left running would present new frames, each the one shown again.
-    debug.freeze(true);
+    await debug.freeze(true);
     assert.equal(paused, true);
-    debug.freeze(true);
-    debug.freeze(false);
+    await debug.freeze(true);
+    await debug.freeze(false);
     assert.equal(paused, false);
     assert.deepEqual(told, ['pause', 'resume']);
     assert.deepEqual(posted.map(each=>each.freeze), [true, true, false]);
     // Someone else's pause is theirs to end.
     control.pause();
-    debug.freeze(true);
-    debug.freeze(false);
+    await debug.freeze(true);
+    await debug.freeze(false);
     assert.equal(paused, true);
     assert.deepEqual(told, ['pause', 'resume', 'pause']);
+    // A program is not left paused for a frame nothing shows.
+    control.resume();
+    refused = true;
+    await assert.rejects(debug.freeze(true), /refused/);
+    assert.equal(paused, false);
 });
 
-test('pixel reads await pause acknowledgement and never resume an existing pause', async()=>{
-    const seen = /** @type {string[]} */ ([]);
+test('a pixel is asked of a running program, and of a paused one refused', async()=>{
     let paused = false;
-    let acknowledge = ()=>{};
-    const ready = new Promise(resolve=>{
-        acknowledge = ()=>resolve(undefined);
-    });
     const worker = { handlers: {}, link: /** @type {any} */ ({
-        call: async(/** @type {string} */ target, /** @type {string} */ method,
-            /** @type {any[]} */ args)=>
-        {
-            assert.deepEqual([target, method], ['graphics', 'debug']);
-            seen.push('read');
-            return args[0].pick.x;
-        },
-    }) };
-    const debug = liveDumpOf(worker, {
-        pause: ()=>assert.fail('the process must acknowledge its pause'),
-        pauseForPick: async()=>{
-            seen.push('pause');
-            paused = true;
-            await ready;
-        },
-        resume: ()=>{ paused = false; seen.push('resume'); },
-        paused: ()=>paused,
-    });
-    const first = debug.pick(17);
-    const second = debug.pick(18);
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(seen, ['pause']);
-    acknowledge();
-    assert.deepEqual(await Promise.all([first, second]), [17, 18]);
-    assert.deepEqual(seen, ['pause', 'read', 'read', 'resume']);
+        call: async(/** @type {any[]} */ ...[, , [{ pick }]])=>pick }) };
+    const refuse = ()=>assert.fail('the next frame is what is read');
+    const debug = liveDumpOf(worker, { pause: refuse, resume: refuse, paused: ()=>paused });
+    assert.deepEqual(await debug.pick(17, 3), { x: 17, y: 3 });
     paused = true;
-    assert.equal(await debug.pick(19), 19);
-    assert.equal(paused, true);
+    await assert.rejects(debug.pick(17, 3), /pick: the program is paused/);
 });
 
 test('an iPhone translates without wasm tail calls; phones and Safari run on one core', ()=>{

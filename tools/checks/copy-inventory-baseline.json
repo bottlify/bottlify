@@ -859,6 +859,9 @@
    "guest -> supplied destination": 1,
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/win32/common/http-exchange.js": {
+   "host -> guest (writeMemory)": 1
+  },
   "src/layers/win32/common/image-work.js": {
    "guest -> unverified destination": 1
   },
@@ -945,15 +948,15 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/d3dx10/texels.js": {
-   "block into block (.set)": 2
+   "block into block (.set)": 1
   },
   "src/layers/win32/d3dx9/compile-cache.js": {
    "block copied (.slice)": 3,
    "block into block (.set)": 3
   },
   "src/layers/win32/d3dx9/constants.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 4
+   "guest -> host, string": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/d3dx9/effect-binary.js": {
    "block copied (.slice)": 3,
@@ -987,11 +990,21 @@
   "src/layers/win32/d3dx9/image-cache.js": {
    "block into block (.set)": 2
   },
+  "src/layers/win32/d3dx9/image-source.js": {
+   "block copied (.slice)": 1
+  },
   "src/layers/win32/d3dx9/images.js": {
    "block into block (.set)": 1
   },
+  "src/layers/win32/d3dx9/levels.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/d3dx9/line.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
+  },
+  "src/layers/win32/d3dx9/load-level.js": {
+   "block into block (.set)": 2,
+   "guest -> unverified destination": 1
   },
   "src/layers/win32/d3dx9/mesh-object.js": {
    "guest -> unverified destination": 1,
@@ -1005,7 +1018,6 @@
   },
   "src/layers/win32/d3dx9/save-texture.js": {
    "block into block (.set)": 1,
-   "guest -> host, string": 1,
    "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 2
   },
@@ -1016,12 +1028,11 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/d3dx9/texture-work.js": {
+   "block into block (.set)": 1,
    "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/d3dx9/texture.js": {
-   "block into block (.set)": 1,
-   "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/dbghelp/functions.js": {
@@ -2129,20 +2140,37 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/windowscodecs/encode.js": {
+   "block copied (.slice)": 1,
    "block into block (.set)": 1
   },
   "src/layers/win32/windowscodecs/encoders.js": {
+   "block into block (.set)": 1,
    "guest -> host, string": 2
   },
   "src/layers/win32/windowscodecs/frames.js": {
    "block into block (.set)": 2
   },
+  "src/layers/win32/windowscodecs/gif.js": {
+   "block into a JS array ([...])": 1,
+   "block into block (.set)": 1
+  },
   "src/layers/win32/windowscodecs/info.js": {
    "guest -> host, string": 1
+  },
+  "src/layers/win32/windowscodecs/jpeg.js": {
+   "block copied (.slice)": 1,
+   "block into a JS array ([...])": 3,
+   "block into block (.set)": 1
+  },
+  "src/layers/win32/windowscodecs/lzw.js": {
+   "block into block (.set)": 1
   },
   "src/layers/win32/windowscodecs/objects.js": {
    "guest -> host, string": 3,
    "host -> guest (writeMemory)": 3
+  },
+  "src/layers/win32/windowscodecs/png.js": {
+   "block into block (.set)": 2
   },
   "src/layers/win32/windowscodecs/reference/codecs.js": {
    "block into block (.set)": 1
@@ -2151,12 +2179,22 @@
    "block into block (.set)": 2,
    "guest -> unverified destination": 1
   },
+  "src/layers/win32/windowscodecs/strips.js": {
+   "block into a JS array ([...])": 2,
+   "block into block (.set)": 1
+  },
+  "src/layers/win32/windowscodecs/tiff.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/winhttp/functions.js": {
    "guest -> host, string": 4
   },
+  "src/layers/win32/winhttp/requests.js": {
+   "guest -> host, string": 2
+  },
   "src/layers/win32/wininet/functions.js": {
    "guest -> host, string": 4,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/winmm/functions.js": {
    "host -> guest (writeMemory)": 1

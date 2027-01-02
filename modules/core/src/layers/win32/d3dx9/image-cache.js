@@ -99,10 +99,11 @@ export function decodedFrom(plain, file){
 }
 
 /** @typedef {{width: number, height: number, depth?: number, mips: number,
- *     format: number, colorKey: number}} Request */
-const FIELDS = /** @type {const} */ (['width', 'height', 'depth', 'mips', 'format', 'colorKey']);
+ *     format: number, colorKey: number, filter?: number, mipFilter?: number}} Request */
+const FIELDS = /** @type {const} */ (['width', 'height', 'depth', 'mips', 'format', 'colorKey',
+    'filter', 'mipFilter']);
 export const INFO_WORDS = 7;
-const VERSION = 0x31435844;
+const VERSION = 0x32435844;
 const HEADER = struct([
     ['info', 'u32', INFO_WORDS], ['version', 'u32'], ['file', 'u32'], ['kind', 'u32'],
     ['request', 'u32', FIELDS.length], ['width', 'u32'], ['height', 'u32'], ['depth', 'u32'],
