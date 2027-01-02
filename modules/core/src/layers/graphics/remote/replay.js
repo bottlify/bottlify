@@ -2749,6 +2749,11 @@ export function createRecording(options){
                     return method.apply(target, args);
                 }
             }
+            if (polling && counting.never?.(target))
+            {
+                // No count is to come: this side knows the answer.
+                return method.apply(target, args);
+            }
             if (polling && countOf(target)?.told === false)
             {
                 transport.heard?.();

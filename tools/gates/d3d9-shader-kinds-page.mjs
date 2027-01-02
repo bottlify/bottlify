@@ -9,6 +9,7 @@
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { FILE, from, indexed, to, writer }
     from '../../modules/core/src/layers/graphics/d3d9-core/shader-kinds.fixture.js';
+import { draws } from './d3d9-draws-page.mjs';
 import { reads } from './d3d9-reads-page.mjs';
 import { record } from './d3d9-record.mjs';
 
@@ -199,14 +200,16 @@ export async function run(){
         } });
     }
     await reads(all.shown);
+    await draws(all.shown);
     return all.figures;
 }
 
 /**
  * @typedef {{ vertex: Uint32Array, vertices: number[][], want: number[], type?: number,
- *     make: (probe: any) => number[][] }} Picture  `vertices`: three of the same length, their
- *     place in the first 16 bytes and a TEXCOORD0 of `type` after it; `make`: makes what the draw
- *     reads and answers the records that bind it; `want`: rgba in bytes
+ *     make: (probe: any) => number[][], draw?: number[] }} Picture  `vertices`: three of the same
+ *     length, their place in the first 16 bytes and a TEXCOORD0 of `type` after it; `make`: makes
+ *     what the draw reads and answers the records that bind it; `draw`: in place of the triangle's;
+ *     `want`: rgba in bytes
  */
 /** A target drawn into a picture at a time, by the core. @param {any} gpu @param {any} module */
 function drawing(gpu, module){
@@ -214,7 +217,9 @@ function drawing(gpu, module){
     const WIDTH = 4;
     const { failures } = figures;
     /** @param {string} name @param {Picture} picture */
-    const shown = async(name, { vertex, vertices, want, type = 3, make })=>{
+    const shown = async(name, { vertex, vertices, want, type = 3, make,
+        draw = record('DrawPrimitive', 4, 0, 1) })=>
+    {
         gpu.pushErrorScope('validation');
         const probe = createProbeSync(gpu, module, WIDTH, WIDTH, {});
         try
@@ -231,7 +236,7 @@ function drawing(gpu, module){
                 record('SetRenderState', 22, 1), record('SetRenderState', 7, 0),
                 record('SetVertexDeclaration', LAYOUT),
                 record('SetStreamSource', 0, BUFFER, 0, stride), record('SetVertexShader', 1),
-                ...made, record('DrawPrimitive', 4, 0, 1), record('EndScene')];
+                ...made, draw, record('EndScene')];
             const words = Uint32Array.from(calls.flat());
             probe.input.set(new Uint8Array(words.buffer));
             probe.replay(words.byteLength);
