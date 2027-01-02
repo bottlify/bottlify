@@ -24,7 +24,7 @@ const [PAGE_NOACCESS, PAGE_READWRITE, COMMIT] = [1, 4, 0x3000];
 /** Four pages the reads go to, the last of them closed. */
 const AREA = 0x20000000;
 const OPEN_BYTES = 0x3000;
-const SIZES = { 'a.bin': 400_000, 'b.bin': 40_001, 'c.bin': 7 };
+const SIZES = { 'a.bin': 100_000, 'b.bin': 40_001, 'c.bin': 7 };
 const JOURNAL = 'C:\\journal.bin';
 const SEEDS = 24;
 
@@ -82,7 +82,7 @@ function stepsOf(seed, bits){
         const live = Object.keys(open).filter(one=>open[one] !== null);
         const handle = live[draw(live.length)] ?? 'h0';
         const of = { of: handle };
-        const what = draw(50);
+        const what = draw(46);
         if (what < 18)
         {
             const count = [1, 4, 4, 12, 64, 500, 500, 4096, 9000, 20_000, 0][draw(11)];
@@ -172,24 +172,6 @@ function stepsOf(seed, bits){
         {
             told('FlushFileBuffers', [of]);
         }
-        else if (what > 45)
-        {
-            // An archive's entry: its head, then what it holds by pieces of ten thousand or so.
-            const from = draw(SIZES[/** @type {keyof typeof SIZES} */ (open[handle] ?? 'a.bin')]);
-            const piece = 7000 + draw(5000);
-            // Of what is there by now, the last size, and mostly of none.
-            draw(4) && told('GetFileSize', [of, { to: 'v:high' }]);
-            told('SetFilePointer', [of, from, draw(3) ? 0 : { to: 'v:high' }, 0]);
-            steps.push({ note: 'high' });
-            for (const count of [30, ...Array(2 + draw(9)).fill(piece)])
-            {
-                reads++;
-                told('ReadFile', [of, AREA, count, { to: 'v:count' }, 0]);
-                steps.push({ note: 'count' },
-                    { sweep: 'area', at: 0, stride: 16, count: Math.ceil(count / 16) });
-                count === 30 && told('SetFilePointer', [of, draw(40), 0, 1]);
-            }
-        }
         else if (open.w === null)
         {
             // Read, written at that place by a call or through a mapping, and read again there,
@@ -245,26 +227,6 @@ function notedBy(steps, word){
         && one.call !== 'GetLastError');
 }
 
-/** An archive's entries read as a game reads them: the head, a seek past the name, the pieces. */
-function entriesOf(){
-    const draw = drawsOf(3);
-    const of = { of: 'h' };
-    /** @type {any[]} */
-    const steps = [{ call: 'VirtualAlloc', with: [AREA, 4 * 4096, COMMIT, PAGE_READWRITE],
-        into: 'area' }, { call: 'CreateFileA', with: [{ text: 'C:\\a.bin' }, READ, 3, 0, 3, 0, 0],
-        into: 'h' }];
-    for (let entry = 0; entry < 50; entry++)
-    {
-        const piece = 9000 + draw(3000);
-        steps.push({ call: 'SetFilePointer', with: [of, draw(SIZES['a.bin'] - 130_000), 0, 0] },
-            { call: 'ReadFile', with: [of, AREA, 30, { to: 'v:count' }, 0] },
-            { call: 'SetFilePointer', with: [of, 20 + draw(30), 0, 1] },
-            ...Array(10).fill({ call: 'ReadFile', with: [of, AREA, piece, { to: 'v:count' }, 0] }),
-            { note: 'count' });
-    }
-    return steps;
-}
-
 const filesOf = ()=>Object.fromEntries(
     Object.entries(SIZES).map(([name, size])=>[name, patterned(size)]));
 
@@ -288,13 +250,6 @@ async function run(executable, guest, files = filesOf(), more = {}){
         await cleanup();
     }
 }
-
-test('of an archive\'s entries read by pieces the host is asked for a read in three', async()=>{
-    const executable = programOf(32, entriesOf());
-    const [guest, host] = [await run(executable, true), await run(executable, false)];
-    assert.deepEqual(guest.words, host.words);
-    assert.ok(host.reads >= 540 && guest.reads < host.reads / 3, `${guest.reads} of ${host.reads}`);
-});
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {

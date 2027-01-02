@@ -7,15 +7,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CHANGE_KINDS, CHANGE_WORDS } from '../../../system/change-kinds.js';
-import {
-    BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, READERS, SIZE_LOW, WINDOW,
-} from './file-guest.js';
-import { LARGE_BYTES, ROWS, WINDOW_BYTES, createFileRows, watchWriters } from './file-rows.js';
+import { CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, READERS, SIZE_LOW, WINDOW }
+    from './file-guest.js';
+import { WINDOW_BYTES, createFileRows, watchWriters } from './file-rows.js';
 
 /** Where the handles' words are. */
-const TABLE = 0x10000000;
-/** What every file has. */
-const SIZE = 300_000;
+const TABLE = 0x100000;
 
 /** Rows over a memory of words, and files of so many bytes. `changes`: the process's change words.
  * @param {{ alone?: boolean, changes?: Int32Array | null }} [how] */
@@ -38,9 +35,9 @@ function world({ alone = true, changes = null } = {}){
             finish = resolve;
         }),
         readInto: (/** @type {any} */ _node, /** @type {number} */ at, /** @type {number} */ length)=>
-            Math.max(0, Math.min(length, SIZE - at)),
+            Math.max(0, Math.min(length, 50_000 - at)),
         changeKind: (/** @type {any} */ node)=>node.path.length,
-        sizeOf: ()=>SIZE }), /** @type {any} */ ({
+        sizeOf: ()=>50_000 }), /** @type {any} */ ({
         cut: (/** @type {any} */ node, /** @type {number} */ size)=>rows.cut(node, size),
         written: (/** @type {any} */ node)=>rows.written(node),
         takeAll: ()=>rows.takeAll() }));
@@ -60,15 +57,15 @@ function world({ alone = true, changes = null } = {}){
     /** @param {string} path @param {any} [more] */
     const open = (path, more = {})=>({ node: volume.open(path, { write: more.write }), position: 0,
         terms: { shareWrite: true }, ...more });
-    /** A read of the host's, as ReadFile makes one: whether the guest has bytes of the next.
+    /** A read of the host's, as ReadFile makes one: whether the guest has the next.
      * @param {any} file @param {number} at @param {number} [count] @param {number} [handle] */
     const read = (file, at, count = 64, handle = 4)=>{
         given.clear();
         rows.taken(file);
         const got = rows.read(file, at, count, 0x9000);
         file.position = at + (got < 0 ? count : got);
-        rows.give(handle, file);
-        return given.has(handle) && guest.u32(given.get(handle) + LENGTH) > 0;
+        got >= 0 && rows.give(handle, file);
+        return given.has(handle);
     };
     return { guest, rows, given, volume, open, read, view(/** @type {boolean} */ is){
         viewed = is;
@@ -85,12 +82,17 @@ test('a row given again is of a generation it never had, even while the guest ha
     {
         read(file, (turn * 700) % 40_000);
         const row = given.get(4);
+        if (row === undefined)
+        {
+            // Back at the file's start, far from the last.
+            continue;
+        }
         const generation = guest.u32(row + GENERATION);
         assert.equal(generation & HOST, 0);
         assert.ok(!seen.has(generation), `turn ${turn}: ${generation} once more`);
         seen.add(generation);
-        assert.deepEqual([guest.u32(row + SIZE_LOW), guest.u32(row + LENGTH) <= LARGE_BYTES],
-            [SIZE, true]);
+        assert.deepEqual([guest.u32(row + SIZE_LOW), guest.u32(row + LENGTH) <= WINDOW_BYTES],
+            [50_000, true]);
         // The guest goes on by ten, and the host asks after it.
         const before = file.position;
         guest.set32(row + PLACE, guest.u32(row + PLACE) + 10);
@@ -107,9 +109,9 @@ test('a window is filled by the second read near another; none for a far one, an
     const file = open('C:\\a');
     assert.equal(read(file, 0), false, 'the first by itself');
     assert.equal(read(file, 64), true);
-    assert.equal(read(file, 200_000), false, 'far');
-    assert.equal(read(file, 199_000), true);
-    assert.equal(read(file, 199_000, LARGE_BYTES / 2 + 1), false, 'more than is worth a window');
+    assert.equal(read(file, 40_000), false, 'far');
+    assert.equal(read(file, 39_000), true);
+    assert.equal(read(file, 0, WINDOW_BYTES + 1), false, 'more than a window holds');
     assert.deepEqual([rows.diagnostics().large, rows.diagnostics().far], [1, 2]);
     const tried = (/** @type {any} */ one)=>read(one, 0) || read(one, 64);
     assert.equal(tried(open('C:\\a', { write: true })), true, 'one that may write it');
@@ -123,56 +125,6 @@ test('a window is filled by the second read near another; none for a far one, an
     assert.equal(beside.read(other, 0) || beside.read(other, 64), false);
     assert.equal(beside.rows.diagnostics().beside, 2);
 });
-
-test('a window is large where reads follow one another or are of much at a time, and another'
-    + ' open\'s once its own is over', ()=>{
-    const { open, read, given, guest, rows } = world();
-    const length = ()=>guest.u32(given.get(4) + LENGTH);
-    const window = ()=>guest.u32(given.get(4) + WINDOW);
-    const small = open('C:\\a');
-    read(small, 0);
-    read(small, 64);
-    assert.equal(length(), WINDOW_BYTES, 'the first');
-    const first = window();
-    read(small, 64 + WINDOW_BYTES);
-    assert.equal(length(), LARGE_BYTES, 'past its end');
-    const much = open('C:\\b');
-    read(much, 100_000, 30);
-    read(much, 100_030, 9000);
-    assert.equal(length(), LARGE_BYTES, 'of nine thousand at a time');
-    const its = window();
-    rows.closed(much);
-    for (const [path, count, was] of /** @type {[string, number, number][]} */ ([
-        ['C:\\c', 9000, its], ['C:\\d', 64, first]]))
-    {
-        const next = open(path);
-        read(next, 0, count);
-        read(next, count, count);
-        assert.equal(window(), was, `${path}: one nobody has`);
-    }
-});
-
-test('of a read by itself the guest has the file pointer and no bytes, and seeks anywhere with it',
-    ()=>{
-        const { open, read, given, guest, rows } = world();
-        const file = open('C:\\a');
-        assert.equal(read(file, 100_000), false);
-        const row = given.get(4);
-        assert.deepEqual([PLACE, BASE_LOW, LENGTH, SIZE_LOW].map(at=>guest.u32(row + at)),
-            [0, 100_064, 0, SIZE]);
-        // As the guest seeks to a thousand: before the window's start, so it wraps.
-        guest.set32(row + PLACE, 1000 - 100_064);
-        rows.taken(file);
-        assert.equal(file.position, 1000);
-        // A place past 4 GiB in a file below that is the host's whole.
-        read(file, 2 ** 32 + 7);
-        rows.taken(file);
-        assert.equal(file.position, 2 ** 32 + 71);
-        // A cut is told of by the rows alone where no process has change words.
-        read(file, 200_000);
-        rows.cut(file.node, 49_000);
-        assert.equal(guest.u32(row + GENERATION) & HOST, HOST);
-    });
 
 test('a write of the file by any handle empties its windows, and one that waited does so again as'
     + ' it is done', async()=>{
@@ -219,7 +171,7 @@ test('beside another process a window stands while its file\'s word does, then i
         assert.equal(guest.u32(row + CHANGE_WAS), 1);
         // A length set to what it is empties nothing.
         const { emptied } = rows.diagnostics();
-        /** @type {any} */ (volume).truncate(file.node, SIZE);
+        /** @type {any} */ (volume).truncate(file.node, 50_000);
         assert.equal(rows.diagnostics().emptied, emptied);
         /** @type {any} */ (volume).truncate(file.node, 49_000);
         assert.equal(rows.diagnostics().emptied, emptied + 1);
@@ -239,24 +191,24 @@ test('beside another process a window stands while its file\'s word does, then i
 
 test('more opens than rows: the one longest unused gives its row up, its file pointer kept', ()=>{
     const { rows, open, guest, given, read } = world();
-    const files = Array.from({ length: ROWS + 4 }, (_, k)=>open(`C:\\${k}`));
+    const files = Array.from({ length: 20 }, (_, k)=>open(`C:\\${k}`));
     const places = new Set();
     files.forEach((file, k)=>{
         read(file, 0);
         read(file, 36 + k);
         places.add(given.get(4));
     });
-    assert.equal(places.size, ROWS);
+    assert.equal(places.size, 16);
     assert.deepEqual(files.map(({ position })=>position), files.map((_, k)=>100 + k));
     guest.set32(given.get(4) + PLACE, 500);
     rows.takeAll();
-    assert.equal(files[ROWS + 3].position, ROWS + 3 + 36 + 500, 'the last had a row still');
+    assert.equal(files[19].position, 19 + 36 + 500, 'the last had a row still');
 });
 
 test('a row that goes to another file is named by none of its handles any more, and a word that is'
     + ' another object\'s by then is left as it is', ()=>{
     const { rows, open, guest, given, read } = world();
-    const files = Array.from({ length: ROWS + 1 }, (_, k)=>open(`C:\\${k}`));
+    const files = Array.from({ length: 17 }, (_, k)=>open(`C:\\${k}`));
     const had = files.map((file, k)=>{
         read(file, 0, 64, 4 * k + 4);
         assert.equal(read(file, 64, 64, 4 * k + 4), true);
@@ -270,9 +222,9 @@ test('a row that goes to another file is named by none of its handles any more, 
         }
         return row;
     });
-    assert.equal(had[ROWS], had[0], 'the last has the first\'s row');
+    assert.equal(had[16], had[0], 'the seventeenth has the first\'s row');
     const word = (/** @type {number} */ handle)=>guest.u32(TABLE + handle);
-    assert.deepEqual([4, 0x200, 0x204, 4 * ROWS + 4].map(word), [0, 0, 0x5001, had[0]]);
+    assert.deepEqual([4, 0x200, 0x204, 4 * 17].map(word), [0, 0, 0x5001, had[0]]);
     rows.takeAll();
     assert.deepEqual(files.map((_, k)=>word(4 * k + 4)), files.map(()=>0));
 });
@@ -292,14 +244,14 @@ test('nothing is written in a window a call in the guest is reading yet: the row
     const lie = [first];
     for (let turn = 1; turn <= 4; turn++)
     {
-        lie.push(filled(turn % 2 === 0 ? 0 : 200_000));
+        lie.push(filled(turn % 2 === 0 ? 0 : 40_000));
     }
     assert.ok(lie.every(at=>at !== 0) && new Set(lie).size === 5, `${lie}: each another`);
-    assert.equal(filled(200_000), 0, 'a reader that never ends leaves the reads to the host');
+    assert.equal(filled(40_000), 0, 'a reader that never ends leaves the reads to the host');
     guest.set32(row + READERS, 0);
     assert.ok(lie.includes(filled(0)), 'one of those there are');
     guest.set32(row + READERS, 1);
-    assert.ok(lie.includes(filled(200_000)), 'and no more is taken of the program\'s memory');
+    assert.ok(lie.includes(filled(40_000)), 'and no more is taken of the program\'s memory');
 });
 
 test('bytes that come late for a window that was not waited for go into no window', ()=>{

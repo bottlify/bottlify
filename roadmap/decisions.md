@@ -3755,7 +3755,7 @@ draws all its text in its one font, from the left. What an RTF stream says of fo
 Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
 controls share. *2026-12-25.*
 
-**A370. A file read in small pieces is read by the guest itself, from 16 to 64 KB of it in its memory.**
+**A370. A file read in small pieces is read by the guest itself, from 16 KB of it in its memory.**
 ReadFile, SetFilePointer, GetFileSize and their Ex forms were a call of the host each: The Sims 2
 made 473 695 reads on its way to a house, 362 713 of 1 KB or less. An open handle, one that may
 write too, has a window from its second read near another on (`kernel32/file-rows.js`); a read
@@ -3780,13 +3780,6 @@ Sims 2 has a second process and changes files some 200 000 times to her 470 573 
 drive would have stood still for none, and until these words she had one window in all. An open two
 processes share the pointer of has no window, nor a file a view of the program's writes, nor any
 where the memory is not the run's and another process is there. *2026-12-31.*
-
-A window of 16 KB answered 7 in a hundred of Call of Duty 4's 10,677 reads: an archive's entry is a head of
-30 bytes, a seek, and pieces of 9 to 12 KB, each of which filled a window for itself. One is 64 KB where a
-read is of more than 4 KB or a second window follows the first, and there are 32 of them, made as they are
-asked for and handed on, 2 MB at the most. Of a read by itself the guest has the file pointer alone, so a
-seek is its own wherever it goes. The same pattern in node, 2,961 reads and 800 seeks: 2,959 reads
-came to the host, 1,019 now, and no seek. *2027-01-02.*
 
 **A371. The workers of a canvas end as the page says that it is over, or a second after it is off the
 page.** A canvas gives its control to a worker once, so the worker outlives its program for the next

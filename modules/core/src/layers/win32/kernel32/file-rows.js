@@ -6,14 +6,11 @@
 
 /**
  * The open files the guest reads by itself (`file-guest.js`): a few rows in its memory, each a
- * window of a file and an open's file pointer. An open has one from a read of the host's until
- * the host does anything else with it, which takes the row, and the pointer, first (`taken`); of
- * a read by itself it has the pointer alone, so that the guest seeks by itself.
- */
-/*
- * A file being written, by whatever handle, has its windows emptied (`watchWriters`); one that a
- * view of the program's writes with no call has none. What another process changes, or this one
- * by another name, the file's change word tells, the host and the guest alike.
+ * window of a file and an open's file pointer. An open has one from a near read of the host's until
+ * the host does anything else with it, which takes the row, and the pointer, first (`taken`). A
+ * file being written, by whatever handle, has its windows emptied (`watchWriters`); one that a view
+ * of the program's writes with no call has none. What another process changes, or this one by
+ * another name, the file's change word tells, the host and the guest alike.
  */
 
 import {
@@ -23,17 +20,10 @@ import {
 import { CHANGE_KINDS } from '../../../system/change-kinds.js';
 import { guestTarget } from './vfs.js';
 
-export const ROWS = 32;
+const ROWS = 16;
 const ROW_BYTES = 48;
-/** What a large window has, for reads that follow one another: of every row one, 2 MiB. A window's
- * memory is another open's once its own reads elsewhere. */
-export const LARGE_BYTES = 65536;
-/** A read of more than this has a large window at once, as a small one would hold three of it. */
-const LARGE_FROM = 4096;
-/** And one of more than this none: its bytes would be copied twice for it alone. */
-const LONGEST = LARGE_BYTES / 2;
 /** How many windows a row leaves to readers that have not ended: a thread that ends in its call
- * never does. One is kept by its address, its lowest bit said for a large one. */
+ * never does. */
 const LEFT_TO_READERS = 4;
 export const WINDOW_BYTES = 16384;
 /** FILE_NO_INTERMEDIATE_BUFFERING, of a handle's mode. */
@@ -43,16 +33,13 @@ const UNBUFFERED = 0x8;
 /** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
  *     mode?: number, terms?: { shareWrite?: boolean }, sharesPointer?: boolean,
  *     window?: { leave: (file: any) => void } | null }} File */
-/** @typedef {{ at: number, window: number, room: number, left: number[], file: File | null,
+/** @typedef {{ at: number, window: number, left: number[], spare: number[], file: File | null,
  *     key: string, base: number,
- *     length: number, given: boolean, allowed: boolean, follows: boolean, used: number,
- *     near: number, size: number, kind: number,
- *     named: number, was: number, words: number[] }} Row  `room`: what its window has, 0 for none.
- *     `allowed`: the last read found that the guest may have it. `follows`: a window was filled
- *     near the last. `near`: where it was last read. `size`:
+ *     length: number, given: boolean, used: number, near: number, size: number, kind: number,
+ *     named: number, was: number, words: number[] }} Row  `near`: where it was last read. `size`:
  *     the file's, as it was given. `kind`: its change word, as the names stood at `named`; `was`:
  *     what that said. `words`: where the words of handles are that were had to name it. `left`: the
- *     windows a call in the guest may be copying out of yet */
+ *     windows a call in the guest may be copying out of yet; `spare`: those none is */
 
 const nothing = ()=>{};
 /** Where bytes go that nobody wants. */
@@ -106,7 +93,8 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
     /** cold: once. @returns {Row[]} */
     const place = ()=>{
         const at = allocate(ROWS * ROW_BYTES + 8);
-        if (at === 0)
+        const windows = at === 0 ? 0 : allocate(ROWS * WINDOW_BYTES);
+        if (windows === 0)
         {
             return []; // cold: once
         }
@@ -116,10 +104,12 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             const row = first + k * ROW_BYTES;
             guest.fill(row, 0, ROW_BYTES);
             guest.set32(row + GENERATION, HOST);
+            guest.set32(row + WINDOW, windows + k * WINDOW_BYTES);
             // cold: once a row
-            return { at: row, window: 0, room: 0, left: [], file: null, key: '', base: 0,
-                length: 0, given: false, allowed: false, follows: false, used: 0, near: 0,
-                size: 0, kind: -1, named: 0, was: 0, words: [] };
+            return { at: row, window: windows + k * WINDOW_BYTES, left: [], spare: [],
+                file: null, key: '', base: 0,
+                length: 0, given: false, used: 0, near: 0, size: 0, kind: -1, named: 0, was: 0,
+                words: [] };
         });
     };
     /** The host's from now on, its open's pointer as the guest left it. @param {Row} row */
@@ -135,9 +125,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         compareExchange(row.at + GENERATION, generation, (generation | HOST) >>> 0);
         if (row.file !== null)
         {
-            // A seek before the window wraps, as the guest seeks in a file below 4 GiB alone.
-            const at = row.base + guest.u32(row.at + PLACE);
-            row.file.position = row.base < 2 ** 32 && row.size < 2 ** 32 ? at % 2 ** 32 : at;
+            row.file.position = row.base + guest.u32(row.at + PLACE);
         }
     };
     /** @param {Row} row */
@@ -156,13 +144,6 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         row.file = null;
         row.length = 0;
         row.key = '';
-        row.allowed = false;
-        row.follows = false;
-        if (!readBy(row) && row.room > 0)
-        {
-            spareOf(row.room).push(row.window);
-            row.room = 0;
-        }
     };
     /** @param {File} file */
     const rowOf = file=>{
@@ -226,51 +207,25 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         guest.set32(row.at + CHANGE_WAS, row.was);
     };
 
-    /** Windows no row has, small and large. */
-    const spare = /** @type {number[]} */ ([]);
-    const spareLarge = /** @type {number[]} */ ([]);
-    /** @param {number} room */
-    const spareOf = room=>(room === LARGE_BYTES ? spareLarge : spare);
-    /** The windows left to readers are any row's again: there is no reader. @param {Row} row */
-    const readBy = row=>{
-        if (guest.u32(row.at + READERS) !== 0)
+    /** A window of the row's that no call in the guest is reading. @param {Row} row */
+    const windowFor = row=>{
+        if (guest.u32(row.at + READERS) === 0)
         {
+            // Nor any of those left to them.
+            while (row.left.length > 0)
+            {
+                row.spare.push(/** @type {number} */ (row.left.pop()));
+            }
             return true;
         }
-        while (row.left.length > 0)
-        {
-            const kept = /** @type {number} */ (row.left.pop());
-            spareOf(kept % 2 === 1 ? LARGE_BYTES : WINDOW_BYTES).push(kept - kept % 2);
-        }
-        return false;
-    };
-    /** A window of the row's that no call in the guest is reading, large where that is wanted and
-     * there is room for one. @param {Row} row @param {number} room @returns {boolean} */
-    const windowFor = (row, room)=>{
-        const isRead = readBy(row);
-        if (!isRead && row.room >= room)
-        {
-            return true;
-        }
-        if (isRead && row.left.length === LEFT_TO_READERS)
+        const next = row.spare.pop()
+            ?? (row.left.length < LEFT_TO_READERS ? allocate(WINDOW_BYTES) : 0);
+        if (next === 0)
         {
             return false;
         }
-        const next = spareOf(room).pop() ?? allocate(room);
-        if (next === 0)
-        {
-            return room > WINDOW_BYTES && windowFor(row, WINDOW_BYTES);
-        }
-        if (isRead)
-        {
-            row.left.push(row.window + (row.room === LARGE_BYTES ? 1 : 0));
-        }
-        else if (row.room > 0)
-        {
-            spareOf(row.room).push(row.window);
-        }
+        row.left.push(row.window);
         row.window = next;
-        row.room = room;
         guest.set32(row.at + WINDOW, next);
         return true;
     };
@@ -278,18 +233,18 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
     /**
      * The window from `at` on, as much of it as is here: a read that would wait is not waited for.
      *
-     * @param {Row} row @param {File} file @param {number} at @param {number} room
+     * @param {Row} row @param {File} file @param {number} at
      */
-    const fill = (row, file, at, room)=>{
+    const fill = (row, file, at)=>{
         row.length = 0;
-        if (!windowFor(row, room))
+        if (!windowFor(row))
         {
             return false;
         }
         // Before the bytes: a change made since is told by it.
         lookAt(row, file.node);
         target.aim(row.window);
-        const read = files().readInto(file.node, at, row.room, target.put);
+        const read = files().readInto(file.node, at, WINDOW_BYTES, target.put);
         if (typeof read !== 'number')
         {
             // What comes later is the cache's, and nobody's here: a window by then is another
@@ -318,13 +273,9 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
          * @returns {number} how many bytes went to the buffer, or -1: read as if there were none
          */
         read(file, at, count, to){
-            let row = rowOf(file);
-            if (row !== null)
+            if (count > WINDOW_BYTES || count === 0)
             {
-                row.allowed = false;
-            }
-            if (count === 0)
-            {
+                counts.large += count === 0 ? 0 : 1;
                 return -1;
             }
             if (changes === undefined)
@@ -340,6 +291,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             {
                 return -1;
             }
+            let row = rowOf(file);
             if (row === null)
             {
                 row = oldest();
@@ -351,50 +303,37 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
                 file.window = api;
             }
             row.used = ++uses;
-            row.allowed = true;
             const held = row.length > 0 && stands(row) && at >= row.base
                 && at + count <= row.base + row.length;
-            const isNear = Math.abs(at - row.near) <= LARGE_BYTES;
+            const isNear = Math.abs(at - row.near) <= WINDOW_BYTES;
             row.near = at;
-            if (!held && (count > LONGEST || !isNear))
+            if (!held && !isNear)
             {
                 // A read by itself: a window for it alone would cost more than it.
-                count > LONGEST ? counts.large++ : counts.far++;
+                counts.far++;
                 row.length = 0;
-                row.follows = false;
                 return -1;
             }
-            if (!held)
+            if (!held && !fill(row, file, at))
             {
-                const room = row.follows || count > LARGE_FROM ? LARGE_BYTES : WINDOW_BYTES;
-                row.follows = true;
-                if (!fill(row, file, at, room))
-                {
-                    counts.waits++;
-                    return -1;
-                }
+                counts.waits++;
+                return -1;
             }
             const read = Math.min(count, row.base + row.length - at);
             copy(to, row.window + at - row.base, read);
             return read;
         },
         /**
-         * The open's next reads are the guest's, from its file pointer on, where a window has it;
-         * where none has, its seeks alone.
+         * The open's next reads are the guest's, from its file pointer on, where a window has it.
          * @param {number} handle @param {File} file
          */
         give(handle, file){
             const row = rowOf(file);
             const { position } = file;
-            if (row === null || !row.allowed)
+            if (row === null || row.length === 0 || position < row.base
+                || position > row.base + row.length)
             {
                 return;
-            }
-            if (row.length === 0 || position < row.base || position > row.base + row.length)
-            {
-                row.length = 0;
-                row.base = position;
-                lookAt(row, file.node);
             }
             const size = files().sizeOf?.(file.node);
             if (size === undefined)
@@ -462,7 +401,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             for (let k = 0; k < all.length; k++)
             {
                 const row = all[k];
-                if (row.file !== null && row.key === key
+                if (row.file !== null && row.key === key && row.length > 0
                     && !(row.size === size && stands(row)))
                 {
                     this.written(node);
