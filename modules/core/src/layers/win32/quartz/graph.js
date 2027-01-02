@@ -252,7 +252,8 @@ const TICKS_PER_SECOND = 10_000_000;
  * @property {() => void} play   Runs from where it is; shows the picture.
  * @property {() => void} stop
  * @property {() => void} close  Stops it and lets the clip go.
- * @property {() => 'playing' | 'stopped'} mode
+ * @property {() => boolean | Promise<boolean>} rewind  Back to its start, going on from there
+ *           where it plays; false when its file does not open again.
  * @property {() => { frames: number, shown: number }} position
  * @property {(listener: (() => void) | null) => void} whenEnded
  *           Told once the film reached its end or `stopWhen` stopped it.
@@ -2425,7 +2426,11 @@ function createQuartz(host, base){
                 graph.stopWhen = null;
                 ended?.();
             },
-            mode: ()=>(playing.has(graph) ? 'playing' : 'stopped'),
+            rewind: ()=>{
+                const answer = seekFilm(graph, 0);
+                return typeof answer === 'number' ? answer === S_OK
+                    : answer.then(hr=>hr === S_OK);
+            },
             position: ()=>({ frames: graph.clip?.frameCount ?? 0, shown: graph.shown }),
             whenEnded: listener=>{
                 graph.ended = listener;

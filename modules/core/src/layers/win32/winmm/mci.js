@@ -72,14 +72,16 @@ const DEVICE_VERBS = new Set(['capture', 'configure', 'copy', 'cue', 'cut', 'del
  * @typedef {Answer & { goesOn?: boolean }} Played
  */
 
+/** @template T @typedef {T | Promise<T>} Later  the driver may have a file to open first */
+
 /**
  * A type's driver; `words` are a command's after the device's name, `notify` and
  * `wait` taken off, and a file '' a new one or none.
  *
  * @typedef {Object} Driver
- * @property {(file: string, words: string[]) => Opened | Promise<Opened>} open
- * @property {(device: any, words: string[], wait: boolean, ended: Ended) => Played} play
- * @property {(verb: string, device: any, words: string[]) => Answer} command
+ * @property {(file: string, words: string[]) => Later<Opened>} open
+ * @property {(device: any, words: string[], wait: boolean, ended: Ended) => Later<Played>} play
+ * @property {(verb: string, device: any, words: string[]) => Later<Answer>} command
  * @property {(device: any) => void} close
  */
 
@@ -98,6 +100,7 @@ const DEVICE_VERBS = new Set(['capture', 'configure', 'copy', 'cue', 'cut', 'del
  * @typedef {Object} Play
  * @property {number} hwnd  told when it ends, 0 for none
  * @property {(() => void)[]} waits  the calls that last until it ends
+ * @property {number} over  how it ended, as MM_MCINOTIFY says it, 0 while it has not
  */
 
 /**
@@ -126,8 +129,9 @@ export function createMci(host){
 
     /** @param {Device} device */
     const close = device=>{
-        if (devices.delete(device.id))
+        if (devices.get(device.id) === device)
         {
+            devices.delete(device.id);
             device.driver.close(device.state);
         }
     };
@@ -252,7 +256,8 @@ export function createMci(host){
 
     /** @param {Device} device @param {Play} play @param {boolean} completed */
     const ended = (device, play, completed)=>{
-        notify(play.hwnd, completed ? MCI_NOTIFY_SUCCESSFUL : MCI_NOTIFY_ABORTED, device.id);
+        play.over = completed ? MCI_NOTIFY_SUCCESSFUL : MCI_NOTIFY_ABORTED;
+        notify(play.hwnd, play.over, device.id);
         play.hwnd = 0;
         // Another play in its place keeps the device open.
         if (device.play === play)
@@ -295,31 +300,41 @@ export function createMci(host){
     const playOn = (device, words, { hwnd, asks, wait })=>{
         const before = device.play;
         /** @type {Play} */
-        const play = { hwnd, waits: [] };
+        const play = { hwnd, waits: [], over: 0 };
         device.play = play;
         // Listed first: a film already at its end ends as it is played.
         const waited = wait
             ? new Promise(done=>void play.waits.push(()=>done({ error: 0 }))) : null;
-        const { goesOn, ...answer } = device.driver.play(device.state, words, wait,
-            completed=>ended(device, play, completed));
-        if (answer.error !== 0)
-        {
-            device.play = before;
-            return answer;
-        }
-        if (goesOn && before)
-        {
-            if (asks)
+        // Taken over before the driver is asked: it may wait, and the play end meanwhile.
+        return then(device.driver.play(device.state, words, wait,
+            completed=>ended(device, play, completed)), ({ goesOn, ...answer })=>{
+            if (answer.error !== 0)
             {
-                supersede(device, before);
+                if (device.play === play)
+                {
+                    device.play = before?.over ? null : before;
+                }
+                return answer;
             }
-            else
+            if (goesOn && before)
             {
-                play.hwnd = before.hwnd;
+                if (asks)
+                {
+                    supersede(device, before);
+                }
+                else if (!play.over)
+                {
+                    play.hwnd = before.hwnd;
+                }
+                else
+                {
+                    notify(before.hwnd, play.over, device.id);
+                }
+                const waits = before.waits.splice(0);
+                play.over ? waits.forEach(done=>done()) : play.waits.push(...waits);
             }
-            play.waits.push(...before.waits);
-        }
-        return waited ?? answer;
+            return waited ?? answer;
+        });
     };
 
     /**
@@ -336,22 +351,19 @@ export function createMci(host){
         {
             return playOn(device, words, how);
         }
-        /** @type {Answer} */
-        let answer = { error: 0 };
         if (verb === 'close')
         {
             close(device);
         }
-        else
-        {
-            answer = driver.command(verb, state, words);
-        }
-        if (answer.error === 0 && how.asks)
-        {
-            supersede(device, device.play);
-            notify(how.hwnd, MCI_NOTIFY_SUCCESSFUL, id);
-        }
-        return answer;
+        return then(verb === 'close' ? { error: 0 } : driver.command(verb, state, words),
+            (/** @type {Answer} */ answer)=>{
+                if (answer.error === 0 && how.asks)
+                {
+                    supersede(device, device.play);
+                    notify(how.hwnd, MCI_NOTIFY_SUCCESSFUL, id);
+                }
+                return answer;
+            });
     };
 
     /**
@@ -411,10 +423,14 @@ export function createMci(host){
                 return { error: CORE_VERBS.has(verb) ? MCIERR.CANNOT_USE_ALL
                     : MCIERR.UNRECOGNIZED_COMMAND };
             }
-            const errors = new Set([...devices.values()].map(device=>/** @type {Answer} */ (
-                onDevice(device, verb, words, { ...how, wait: false })).error));
-            errors.delete(0);
-            return { error: errors.size > 1 ? MCIERR.MULTIPLE : [...errors][0] ?? 0 };
+            const answers = [...devices.values()].map(device=>
+                onDevice(device, verb, words, { ...how, wait: false }));
+            return then(answers.some(answer=>answer instanceof Promise) ? Promise.all(answers)
+                : answers, (/** @type {Answer[]} */ each)=>{
+                const errors = new Set(each.map(({ error })=>error));
+                errors.delete(0);
+                return { error: errors.size > 1 ? MCIERR.MULTIPLE : [...errors][0] ?? 0 };
+            });
         }
         const device = byAlias(name);
         if (device)
@@ -442,12 +458,13 @@ export function createMci(host){
                 return { error };
             }
             opened.auto = true;
-            const answer = onDevice(opened, verb, words, how);
-            if (!opened.play)
-            {
-                close(opened);
-            }
-            return answer;
+            return then(onDevice(opened, verb, words, how), answer=>{
+                if (!opened.play)
+                {
+                    close(opened);
+                }
+                return answer;
+            });
         });
     };
 
