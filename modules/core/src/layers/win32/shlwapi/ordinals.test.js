@@ -639,3 +639,41 @@ test('a handle mapped for another process has the room a 64-bit answer takes', a
     assert.equal(await m.fns.SHMapHandle.handler([0x40, 7, 7, 0, 0]), 0x44);
     assert.deepEqual(m.taken, [8]);
 });
+
+testAtWidths('SHCreateWorkerWindow registers WorkerA with a pointer of extra bytes',
+    async pointerSize=>{
+        /** @type {any[]} */
+        const classes = [];
+        /** @type {[string, number, number][]} */
+        const longs = [];
+        const setLong = (/** @type {string} */ name)=>(/** @type {number[]} */ [, index, value])=>{
+            longs.push([name, index, value]);
+            return 0;
+        };
+        const m = machine({
+            'KERNEL32.dll': { GetModuleHandleA: ([name])=>(m.read(name) === 'user32.dll'
+                ? 0x77d00000 : 0x77f00000),
+            GetProcAddress: ([library, name])=>(library === 0x77d00000
+                && m.read(name) === 'DefWindowProcA' ? 0x77d01234 : 0) },
+            'USER32.dll': { GetClassInfoA: ()=>0, LoadCursorA: ()=>0x1f,
+                RegisterClassA: ([at])=>{
+                    const { guest } = m.base;
+                    // WNDCLASSA restated: six fields a pointer wide after the three dwords.
+                    const P = pointerSize;
+                    const two = P === 8 ? 16 : 8;
+                    classes.push({ procedure: guest.ptr(at + P), extra: guest.i32(at + two + 4),
+                        instance: guest.ptr(at + two + 8), cursor: guest.ptr(at + two + 8 + 2 * P),
+                        name: m.read(guest.ptr(at + two + 8 + 5 * P)) });
+                    return 1;
+                },
+                CreateWindowExA: ([, name])=>(m.read(name) === 'WorkerA' ? 0x10040 : 0),
+                SetWindowLongA: setLong('SetWindowLongA'),
+                SetWindowLongPtrA: setLong('SetWindowLongPtrA') },
+        }, pointerSize);
+        assert.equal(await m.fns.SHCreateWorkerWindowA.handler([0x401000, 0, 0, 0, 0, 0x1234]),
+            0x10040);
+        assert.deepEqual(classes, [{ procedure: 0x77d01234, extra: pointerSize,
+            instance: 0x77f00000, cursor: 0x1f, name: 'WorkerA' }]);
+        const name = pointerSize === 8 ? 'SetWindowLongPtrA' : 'SetWindowLongA';
+        assert.deepEqual(longs, [[name, 0, 0x1234], [name, -4, 0x401000]]);
+    });

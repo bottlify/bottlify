@@ -10,6 +10,7 @@ import { longCall } from './long-call.fixture.js';
 import { shapeOf } from '../../../system/signature.js';
 import { guestOver } from './guest.fixture.js';
 import {
+    answered,
     countOf, forwarded, messageOf, numberAt, paramsOf, passedOn, pointerArg,
     pointerWidth, wholeAddress, wholeNumber, wholeAnswer, wideOf, wideParams,
 } from './pointers.js';
@@ -37,6 +38,8 @@ test('a 64-bit integer by value: two dwords to a 32-bit callee, one slot to a 64
     assert.deepEqual(pointerWidth(4).quadword(-1), [0xffffffff, 0xffffffff]);
     assert.deepEqual(pointerWidth(8).quadword(0x1_0000_0002), [0x1_0000_0002n]);
     assert.deepEqual(pointerWidth(8).quadword(-2), [0xffff_ffff_ffff_fffen]);
+    assert.deepEqual([answered(0x80004005), answered(0x1_4000_0000)],
+        [0x80004005 | 0, 0x1_4000_0000]);
     assert.deepEqual(pointerWidth(4).pair(-1, 7), [-1, 7], 'a POINTL is two stack dwords');
     assert.deepEqual(pointerWidth(8).pair(-1, -7), [0xffff_fff9_ffff_ffffn], 'and one slot');
 });

@@ -1059,7 +1059,7 @@ export function createOle2Functions(env){
             let window = (await user32('WindowFromPoint', [x, y])) >>> 0;
             for (let depth = 0; window !== 0 && depth < 64; depth++)
             {
-                const target = (await user32('GetPropW', [window, property])) >>> 0;
+                const target = wholeAddress(await user32('GetPropW', [window, property]));
                 if (target !== 0)
                 {
                     return target;

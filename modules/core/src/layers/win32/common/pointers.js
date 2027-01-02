@@ -355,3 +355,11 @@ export const forwarded = (args, index, signed = false)=>{
     return (high >>> 0) === said ? (signed ? low | 0 : low)
         : BigInt(high >>> 0) << 32n | BigInt(low);
 };
+
+/**
+ * What another library's export answered its caller here: an address past 4 GiB as it is, all
+ * else the dword the bridge would widen.
+ *
+ * @param {number} answer
+ */
+export const answered = answer=>(answer >= 2 ** 32 ? answer : answer | 0);

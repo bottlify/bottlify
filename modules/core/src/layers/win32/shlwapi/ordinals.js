@@ -18,13 +18,13 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { asCaller } from '../after-wait.js';
-import { wholeAddress } from '../common/pointers.js';
+import { answered, wholeAddress } from '../common/pointers.js';
 import { DISPPARAMS, VARIANT } from '../common/variant.js';
 import { utf16z } from '../common/utf16.js';
 import { variadic } from '../msvcrt/cdecl.js';
 import { slotWordsOf } from '../msvcrt/format.js';
 import { signed } from '../../../system/signature.js';
-import { struct } from '../../../system/layout.js';
+import { WNDCLASSA, struct, write } from '../../../system/layout.js';
 
 /**
  * Each is [ordinal, name]: the number a program imports the function by.
@@ -212,6 +212,9 @@ const ACCEPT_LANGUAGE_KEY = 'Software\\Microsoft\\Internet Explorer\\Internation
 export function createOrdinalFunctions(host){
     const { guest } = host;
     const FDSA = FDSA_INFO.at(guest.pointerSize);
+    const CLASS = WNDCLASSA.at(guest.pointerSize);
+    /** What sets a window's pointer-sized word. */
+    const SET_LONG = guest.pointerSize === 8 ? 'SetWindowLongPtrA' : 'SetWindowLongA';
     /**
      * Another library's function, called with the arguments a program would
      * pass; what it answers, which an asynchronous one answers later.
@@ -224,7 +227,7 @@ export function createOrdinalFunctions(host){
         {
             throw new Error(`shlwapi: ${library}!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await as(()=>target.handler(args))) | 0;
+        return answered(/** @type {number} */ (await as(()=>target.handler(args))));
     };
     /** @param {Caller} as @param {string} name @param {number[]} args */
     const kernel32 = (as, name, args)=>call(as, 'KERNEL32.dll', name, args);
@@ -1093,41 +1096,42 @@ export function createOrdinalFunctions(host){
             /** @param {number[]} args */
             handler: ([procedure, parent, exStyle, style, menu, extra])=>{
                 const as = asCaller(host);
-                return scratch(64, async at=>{
-                    guest.setBytes(at + 40, encodeAnsi('WorkerA\0'));
-                    guest.setBytes(at + 48, encodeAnsi('shlwapi.dll\0'));
-                    const instance = await kernel32(as, 'GetModuleHandleA', [at + 48]);
-                    if (!await user32(as, 'GetClassInfoA', [instance, at + 40, at]))
+                // The class, its name after it, and a library's or a procedure's name.
+                const name = CLASS.SIZE;
+                const text = name + 8;
+                return scratch(text + 32, async at=>{
+                    guest.setBytes(at + name, encodeAnsi('WorkerA\0'));
+                    guest.setBytes(at + text, encodeAnsi('shlwapi.dll\0'));
+                    const instance = await kernel32(as, 'GetModuleHandleA', [at + text]);
+                    if (!await user32(as, 'GetClassInfoA', [instance, at + name, at]))
                     {
                         // The class's procedure is user32's own export, as the
                         // program's GetProcAddress finds it.
-                        guest.setBytes(at, encodeAnsi('user32.dll\0'));
-                        guest.setBytes(at + 16, encodeAnsi('DefWindowProcA\0'));
+                        guest.setBytes(at + text, encodeAnsi('user32.dll\0'));
+                        guest.setBytes(at + text + 16, encodeAnsi('DefWindowProcA\0'));
                         const procedureAddress = await kernel32(as, 'GetProcAddress',
-                            [await kernel32(as, 'GetModuleHandleA', [at]), at + 16]);
-                        const fields = new Uint8Array(40);
-                        const view = new DataView(fields.buffer);
-                        view.setUint32(4, procedureAddress >>> 0, true);
-                        view.setUint32(12, 4, true);
-                        view.setUint32(16, instance >>> 0, true);
-                        const cursor = await user32(as, 'LoadCursorA', [0, IDC_ARROW]);
-                        view.setUint32(24, cursor >>> 0, true);
-                        view.setUint32(36, at + 40, true);
-                        guest.setBytes(at, fields);
+                            [await kernel32(as, 'GetModuleHandleA', [at + text]), at + text + 16]);
                         if (!procedureAddress)
                         {
                             return 0;
                         }
+                        guest.fill(at, 0, CLASS.SIZE);
+                        guest.setPtr(at + CLASS.lpfnWndProc, wholeAddress(procedureAddress));
+                        guest.set32(at + CLASS.cbWndExtra, guest.pointerSize);
+                        guest.setPtr(at + CLASS.hInstance, wholeAddress(instance));
+                        write(guest, at, CLASS, 'hCursor', await user32(as, 'LoadCursorA',
+                            [0, IDC_ARROW]));
+                        guest.setPtr(at + CLASS.lpszClassName, at + name);
                         await user32(as, 'RegisterClassA', [at]);
                     }
                     const hwnd = (await user32(as, 'CreateWindowExA', [exStyle | WS_EX_WINDOWEDGE,
-                        at + 40, 0, style, 0, 0, 0, 0, parent, menu, instance, 0])) >>> 0;
+                        at + name, 0, style, 0, 0, 0, 0, parent, menu, instance, 0])) >>> 0;
                     if (hwnd)
                     {
-                        await user32(as, 'SetWindowLongA', [hwnd, 0, extra]);
+                        await user32(as, SET_LONG, [hwnd, 0, extra]);
                         if (wholeAddress(procedure) !== 0)
                         {
-                            await user32(as, 'SetWindowLongA', [hwnd, GWLP_WNDPROC, procedure]);
+                            await user32(as, SET_LONG, [hwnd, GWLP_WNDPROC, procedure]);
                         }
                     }
                     return hwnd;
