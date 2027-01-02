@@ -1,6 +1,6 @@
 # The worker reads OpenGL's ring where it lies, and what the engine still does of it
 
-Status: step 1 done, 2 and 3 a plan. 2027-01-02. The words, the places and the order between the two
+Status: step 1 done, 2 tried in one form and being made in another, 3 a plan. 2027-01-02. The words, the places and the order between the two
 threads are [`ring-read-in-place.md`](ring-read-in-place.md)'s, which Direct3D 7 to 9 follow already; here
 is only what OpenGL adds. The aim is less JavaScript and less garbage on the engine's thread, not frames.
 
@@ -48,8 +48,11 @@ the 24 draws of client arrays. In a browser and in a game: not measured.
    the same switch: `'compare'`, `'place'`, `'copy'`. *Gate:* `gl-threads-contract.itest.js`
    and its kin, 40 seeded programs compared and 40 played in place, to the GPU's every read; `gl64.itest.js`,
    a worker of its own with the ring written over twenty times.
-2. **No loop of JavaScript over records.** The core goes over the run here anyway: it says what the run
-   writes into and where the long lists are. *Gate:* the two walks over seeded runs.
+2. **One pass of the core, no walk of JavaScript.** The same walk made in Rust before the run is played was no
+   faster ([`negative-results.md`](negative-results.md), 2027-01-02): what costs is the reading. So the core
+   says both as it plays the run here, and the worker is told of the run after it. Then the ranges whose bytes
+   are still the program's (`kept-ranges.js`) go to the core too, on both sides. At most 0.65 % of the engine's
+   thread in Doom 3: it is done for the JavaScript, not for the frames. *Gate:* the two walks over seeded runs.
 3. **The core here goes over the run only when something is asked of it.** What the worker read is cleared,
    so what is skipped has to be had otherwise: the block for what the routines keep, and for the rest either
    more words of it (each a store in the guest at every call) or the worker's answer (a wait at every

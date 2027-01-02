@@ -211,23 +211,21 @@ test('the Rust batch publishes only surviving bindings and preserves storage cha
     assert.equal(core.reset(64, 64), 0);
     const com = core.com_changes()/4;
     assert.equal(core.create_vertex_buffer(7, 256, 512, 0, 0), 0);
-    assert.equal(core.add_storage(7, 4096, 1), 0);
-    assert.equal(core.add_storage(7, 8192, 0), 0);
+    assert.equal(core.storage(7, 4096, 3), 0);
+    assert.equal(core.storage(7, 8192, 0), 0);
     const words = new Uint32Array(core.memory.buffer);
     /** @param {string} name @param {...any} args */
     const record = (name, ...args)=>[commandSlot(name), 8+4*args.length, ...args];
     /** @type {any[]} */
     const seen = [];
     let refs = 0;
-    const vb = {
-        hold(){ refs++; },
-        letGo(){ refs--; },
-        // A buffer's own, of its class: the object's tells the core, which knows of this one.
-        __proto__: {
-            /** @param {any} address */
-            Rename(address){ seen.push(['rename', address]); return 0; },
-        },
-    };
+    // A buffer's calls are its class's, which the bindings go by.
+    const vb = new class {
+        hold(){ refs++; }
+        letGo(){ refs--; }
+        /** @param {any} address */
+        Rename(address){ seen.push(['rename', address]); return 0; }
+    }();
     const apply = bindings({
         /** @param {any} slot @param {any} buffer @param {any} at @param {any} stride */
         SetStreamSource(slot, buffer, at, stride){

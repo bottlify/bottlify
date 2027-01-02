@@ -272,6 +272,11 @@ export function typedArguments(plan, args, high){
     }
 }
 
+/** The dwords at RSP before an x86-64 call's fifth slot: its return address, the home space. */
+const LONG_STACK_WORDS = 10;
+/** The dwords from RSP on that a call of `slots` has there. @param {number} slots */
+export const longStackWords = slots=>(slots > 4 ? LONG_STACK_WORDS + (slots - 4) * 2 : 2);
+
 /**
  * Reads an x86-64 call's arguments as the x64 convention passes them - the
  * first four slots in RCX, RDX (kept in R11), R8 and R9, a float among them in
@@ -286,26 +291,29 @@ export function typedArguments(plan, args, high){
  * @param {{ readU32(address: number): number }} memory
  * @param {number} rsp  the trap's RSP, its return address there
  * @param {(number | bigint)[]} args @param {number[]} high
+ * @param {ArrayLike<number> | null} [stack]  the dwords from RSP on, read at once: none read here
  */
-export function readLongArguments(plan, cpu, memory, rsp, args, high){
+export function readLongArguments(plan, cpu, memory, rsp, args, high, stack = null){
     const { kinds, word: first, words: sizes, count } = plan;
     for (let slot = 0; slot < kinds.length; slot++)
     {
         const kind = kinds[slot];
         const word = first[slot];
         const words = sizes[slot];
-        const stack = rsp + 8 + 0x20 + (slot - 4) * 8;
+        const onStack = rsp + 8 + 0x20 + (slot - 4) * 8;
+        const at = LONG_STACK_WORDS + (slot - 4) * 2;
         if (kind === ArgumentKind.STRUCT)
         {
             // The caller's copy, wherever its address is: a stack lies below
             // 4 GiB, and a copy the caller keeps past it is read there.
-            const at = slot < 4
+            const copy = slot < 4
                 ? addressOf(cpu.readRegHalf(REGISTERS[slot], false) >>> 0,
                     cpu.readRegHalf(REGISTERS[slot], true) >>> 0)
-                : addressOf(memory.readU32(stack), memory.readU32(stack + 4) >>> 0);
+                : stack !== null ? addressOf(stack[at] >>> 0, stack[at + 1] >>> 0)
+                    : addressOf(memory.readU32(onStack), memory.readU32(onStack + 4) >>> 0);
             for (let k = 0; k < words && word + k < count; k++)
             {
-                args[word + k] = at === 0 ? 0 : memory.readU32(at + k * 4) | 0;
+                args[word + k] = copy === 0 ? 0 : memory.readU32(copy + k * 4) | 0;
             }
             continue;
         }
@@ -326,10 +334,15 @@ export function readLongArguments(plan, cpu, memory, rsp, args, high){
             low = cpu.readRegHalf(REGISTERS[slot], false);
             upper = cpu.readRegHalf(REGISTERS[slot], true) >>> 0;
         }
+        else if (stack !== null)
+        {
+            low = stack[at] | 0;
+            upper = stack[at + 1] >>> 0;
+        }
         else
         {
-            low = memory.readU32(stack) | 0;
-            upper = memory.readU32(stack + 4) >>> 0;
+            low = memory.readU32(onStack) | 0;
+            upper = memory.readU32(onStack + 4) >>> 0;
         }
         high[word] = upper;
         args[word] = valueOf(kind, low, upper);

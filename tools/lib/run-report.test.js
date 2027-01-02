@@ -800,10 +800,10 @@ test('the calls an executor waited for are told by name, and their absence by wh
 test('the calls that held a frame are told from the level on, the longest first, by what', ()=>{
     const [READ, ALLOC, LOAD] = ['ReadFile', 'VirtualAlloc', 'LoadLibraryA'].map(name=>
         `KERNEL32.dll!${name}`);
-    const calls = [{ name: READ, at: 900, ms: 300, later: true },
-        { name: ALLOC, at: 3000, ms: 18, later: false },
-        { name: LOAD, at: 2502, ms: 30, later: false },
-        { name: READ, at: 2533, ms: 10, later: false }];
+    const calls = [{ name: READ, at: 900, ms: 300, engineMs: 0 },
+        { name: ALLOC, at: 3000, ms: 18, engineMs: 18 },
+        { name: LOAD, at: 2502, ms: 30, engineMs: 30 },
+        { name: READ, at: 2533, ms: 10, engineMs: 10 }];
     const asked = [{ name: READ, at: 2500, ms: 45.25 }];
     assert.deepEqual(describeLongCalls({ count: 4, calls, asked }, 1000), [
         'calls of 8 ms or more once it played: 3, 0.09 s, 4 in the run (second, call, ms, by'

@@ -2197,7 +2197,7 @@ test('a quadword argument is one x64 slot, split into the two dwords the handler
     /** @type {any} */ (stack.dispatcher).memory = {
         writer: ()=>-1,
         /** @param {number} address */
-        readU32: address=>words.get(address) ?? 0, writeU32: ()=>{} };
+        readU32: address=>words.get(address) ?? 0, writeU32: ()=>{}, readU32sInto: intoBy(words) };
     stack.dispatcher.register(2, { name: 'X!Late', ...STDCALL, argBytes: 32, quadwords: [5],
         /** @param {number[]} args */
         handler: args=>(seen.push(args.slice()), 0) });
@@ -2206,6 +2206,48 @@ test('a quadword argument is one x64 slot, split into the two dwords the handler
 
     assert.throws(()=>dispatcher.register(3, { name: 'X!Short', ...STDCALL, argBytes: 8,
         quadwords: [1], handler: ()=>0 }), /quadwords/, 'a quadword needs two dwords');
+});
+
+/** The dwords of `words` from an address on, as the memory layer reads a span.
+ * @param {Map<number, number>} words
+ * @returns {(address: number, count: number, into: number[], at: number) => void} */
+const intoBy = words=>(address, count, into, at)=>{
+    for (let word = 0; word < count; word++)
+    {
+        into[at + word] = (words.get(address + word * 4) ?? 0) | 0;
+    }
+};
+
+test('a 64-bit call\'s return address and stack arguments are one read of the memory', ()=>{
+    const words = new Map([[LONG_RSP, 0x401234], [LONG_RSP + 4, 1]]);
+    for (let slot = 4; slot < 8; slot++)
+    {
+        words.set(LONG_RSP + 8 + slot * 8, slot + 1);
+    }
+    const { dispatcher } = machine64({ registers: { rcx: 1n, r11: 2n, r8: 3n, r9: 4n }, words });
+    const memory = /** @type {any} */ (dispatcher).memory;
+    /** @type {string[]} */
+    const reads = [];
+    const { readU32 } = memory;
+    memory.readU32 = (/** @type {number} */ address)=>{
+        reads.push('dword');
+        return readU32(address);
+    };
+    memory.readU32sInto = (/** @type {any} */ ...args)=>{
+        reads.push('span');
+        intoBy(words)(args[0], args[1], args[2], args[3]);
+    };
+    /** @type {number[]} */
+    let seen = [];
+    dispatcher.register(1, { name: 'X!Eight', ...STDCALL, argBytes: 32,
+        /** @param {number[]} args */
+        handler: args=>{
+            seen = args.slice();
+            return 0;
+        } });
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(reads, ['span']);
 });
 
 test('a float or a double among the first four is read from the XMM register of its slot', ()=>{
@@ -2242,7 +2284,7 @@ test('a float or a double among the first four is read from the XMM register of 
     /** @type {any} */ (stack.dispatcher).memory = {
         writer: ()=>-1,
         /** @param {number} address */
-        readU32: address=>words.get(address) ?? 0, writeU32: ()=>{} };
+        readU32: address=>words.get(address) ?? 0, writeU32: ()=>{}, readU32sInto: intoBy(words) };
     /** @type {any} */ (stack.dispatcher).cpu.readXmm = ()=>Uint32Array.of(0, 0, 0, 0);
     stack.dispatcher.register(3, { name: 'X!Late', ...STDCALL, argBytes: 32,
         floats: { 4: 'f32', 5: 'f64' },
@@ -2271,7 +2313,7 @@ test('a structure passed by value is a pointer in one x64 slot, read into its dw
     /** @type {any} */ (dispatcher).memory = {
         writer: ()=>-1,
         /** @param {number} address */
-        readU32: address=>words.get(address) ?? 0, writeU32: ()=>{} };
+        readU32: address=>words.get(address) ?? 0, writeU32: ()=>{}, readU32sInto: intoBy(words) };
     /** @type {number[][]} */
     const seen = [];
     dispatcher.register(1, { name: 'X!Guids', ...STDCALL, argBytes: 56,

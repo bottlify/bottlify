@@ -1630,7 +1630,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const info =
                 program ? (pixelModule?.textured ? pixelModule : null) : pixelModule.mixed ??= {
                     reads: pixelModule.reads, salt: 1 << 21,
-                    signature: 'mixed/' + pixelModule.signature,
+                    signature: 'mixed/' + pixelModule.signature, asBound: pixelModule.asBound,
                     explicit: pixelModule.explicit };
             sampled = images.binding(info, state, at,
                 program ? vertex.bind : groupLayout, pixel.bind, vtf);
@@ -2178,6 +2178,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const reads = meta.slice(8, 8 + meta[1]), explicit = meta[41];
         which.modules.set(id, { shared, explicit, locations: meta[40], program, reads,
             legacy: Boolean(varies) && old, textured: meta[1] > 0,
+            asBound: which === pixel && (tokens[0] >>> 8 & 255) === 1,
             signature: reads.join(',') + '/' + explicit, tokens: varies ? kept : null,
             variants: varies ? new Map() : null });
     }
@@ -2206,6 +2207,7 @@ export function createProbeSync(device, compiledModule, width, height,
         legacyStamp: api=>core.legacy_stamp(api) >>> 0,
         legacyStride: core.legacy_stride,
         legacyNormals: core.legacy_normals,
+        legacyInputs: core.legacy_inputs,
         /** @param {number} id @param {number | null} value */
         setImageKey: (id, value)=>checked(core.set_image_key(id, +(value !== null), value ?? 0)),
         /** @param {any} apply @param {any} objects */
@@ -2486,22 +2488,10 @@ export function createProbeSync(device, compiledModule, width, height,
             drain(carry ? 'a frame shown' : 'a frame kept', carry);
             return backBuffer ? images.surface(unsigned(backBuffer), false).gpu : texture;
         },
-        /**
-         * @param {number} id @param {number} length @param {number} usage @param {number} fvf
-         * @param {number} pool
-         */
-        createVertexBuffer(id, length, usage, fvf, pool){
-            checked(core.create_vertex_buffer(unsigned(id), unsigned(length), unsigned(usage),
-                unsigned(fvf), unsigned(pool)));
-        },
-        /**
-         * @param {number} id @param {number} length @param {number} usage
-         * @param {any} indexFormat @param {number} pool
-         */
-        createIndexBuffer(id, length, usage, indexFormat, pool){
-            checked(core.create_index_buffer(unsigned(id), unsigned(length), unsigned(usage),
-                unsigned(indexFormat), unsigned(pool)));
-        },
+        /** @param {number[]} given  its id, length, usage, FVF and pool */
+        createVertexBuffer: (...given)=>checked(core.create_vertex_buffer(...given.map(unsigned))),
+        /** @param {number[]} given  its id, length, usage, format and pool */
+        createIndexBuffer: (...given)=>checked(core.create_index_buffer(...given.map(unsigned))),
         /** @param {number} id */
         lock(id, offset = 0, size = 0, flags = 0, address = 0){
             const at = this.lockedAt(id, offset, size, address, flags);
@@ -2519,14 +2509,9 @@ export function createProbeSync(device, compiledModule, width, height,
         unlock: (id, address = 0)=>checked(core.unlock(unsigned(id), address)),
         /** @param {number} id */
         releaseBuffer: id=>checked(core.release_buffer(unsigned(id))),
-        /** @param {number} id @param {number} address */
-        addStorage: (id, address, initial = false)=>checked(core.add_storage(unsigned(id), address,
-            Number(initial))),
-        /** The buffer on another of its storages, by a call outside every run.
+        /** A buffer's that comes, is moved onto by a call, goes, or is its first: `what` 0 to 3.
          * @param {number} id @param {number} address */
-        renameBuffer: (id, address)=>checked(core.rename_buffer(unsigned(id), address)),
-        /** @param {number} id @param {number} address */
-        dropStorage: (id, address)=>checked(core.drop_storage(unsigned(id), address)),
+        storage: (id, address, what = 0)=>checked(core.storage(unsigned(id), address, what)),
         /** @param {number} id @param {any} data */
         createVertexDeclaration(id, data){
             if (!(data instanceof Uint8Array) || data.length > core.decl_capacity())

@@ -19,8 +19,10 @@
  * seconds since the first frame, to read a load apart from play.
  *
  * Where the program's thread runs on an executor it is that one's profile that is cut, and where
- * it waits, the engine's thread and then the graphics worker say for what (`along`). On a fake
- * GPU the card's own work is in no name.
+ * it waits, the engine's thread and then the graphics worker say for what (`along`). Where these
+ * three sleep too, somebody not read here may be at work: the browser's GPU process, a translator,
+ * a file's reader, or nobody, the program waiting for a time. What the program waited for is in
+ * the report's `slowFrames` by name. On a fake GPU the card's own work is in no name.
  */
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -238,6 +240,9 @@ export function timeline(profile){
 /** What a thread does while another works for it. */
 const ASLEEP = /^(wait: |event loop: idle)/;
 
+/** None of the three threads read was at work: of others' nothing is known here. */
+const UNSEEN = 'the program waits: no thread seen here at work';
+
 /**
  * The program's thread followed over the others: where it runs, its own line; where it waits,
  * what the engine's thread did then; and where that slept too, whether the graphics worker was
@@ -298,7 +303,7 @@ export function along(program, engine, graphics){
             put(time, !ASLEEP.test(asked.name) ? `the engine's thread, asked: ${asked.name}`
                 : !ASLEEP.test(drawn.name) ? 'the program waits: graphics at work'
                     : /waitForAnswer/.test(own) ? 'the program waits: an answer on its way'
-                        : 'the program waits: all threads asleep');
+                        : UNSEEN);
             time = Math.min(asked.until, drawn.until, end);
         }
     }

@@ -20,10 +20,11 @@ const LOSSES = 3;
 /**
  * A block to unpack: `from`, its packed bytes, and `into`, its room, both in the run's memory;
  * a stored block's the same; `crc`: what the packed bytes' checksum is to be, null for one not
- * checked; `wanted`: whether a read waits for it.
+ * checked; `isWanted`: whether a read waits for it, asked at each turn: one fetched ahead may be
+ * wanted by then, and behind the rest of its request it held a read for tens of milliseconds.
  *
  * @typedef {{ codec: number, from: Uint8Array, into: Uint8Array, crc: number | null,
- *     wanted: boolean }} Packed
+ *     isWanted: () => boolean }} Packed
  */
 
 /**
@@ -80,7 +81,13 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
         {
             if (!out.has(slot))
             {
-                const at = Math.max(0, queue.findIndex(job=>job.wanted));
+                const wanted = queue.findIndex(job=>job.isWanted());
+                if (wanted < 0 && out.size > 0)
+                {
+                    // One ahead at a time: a read that comes next waits for no more of them.
+                    break;
+                }
+                const at = Math.max(0, wanted);
                 const [job] = queue.splice(at, 1);
                 out.set(slot, job);
                 worker.desk.give(slot, { codec: job.codec, from: job.from.byteOffset,
@@ -307,7 +314,7 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
             }
             // `begin` may have found no room for its words.
             if (!isShared(packed.from) || !isShared(packed.into) || worker === null
-                || !takes(packed.wanted))
+                || !takes(packed.isWanted()))
             {
                 return Promise.resolve(null);
             }

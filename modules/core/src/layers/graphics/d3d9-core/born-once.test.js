@@ -318,3 +318,29 @@ test('another build and another machine have the pipelines made before the first
     // But for two that find out what the GPU does with a depth bias: ours, asked once a device.
     assert.deepEqual([given.asked, given.ready, given.refused], [asked, asked - 2, 0]);
 });
+
+test('a shader of version 1 over a flat texture and over a cube is two texts, by two names', ()=>{
+    const { gpu, ready, probe, play } = device('a build');
+    // ps_1_1: tex t0; mov r0, t0. It says no kind: it reads the one that is bound.
+    const [OLD, CUBE] = [700, 701];
+    probe.createPixelShader(OLD, Uint32Array.of(0xffff0101, 0x42, 0xb00f0000, 1, 0x800f0000,
+        0xb0e40000, 0xffff));
+    probe.createCubeTexture(CUBE, 8, 1, 0, A8R8G8B8, 1);
+    for (const texture of [TEXTURES[0], CUBE, TEXTURES[0]])
+    {
+        play([record('BeginScene'), record('SetRenderTarget', 0, 1),
+            record('SetTexture', 0, texture), record('SetStreamSource', 0, BUFFER, 0, 20),
+            record('SetVertexDeclaration', LAYOUT), record('SetVertexShader', VS),
+            record('SetPixelShader', OLD), record('DrawPrimitive', 5, 0, 2), record('EndScene')]);
+    }
+    probe.flush();
+    const { pipelines } = JSON.parse(new TextDecoder().decode(ready.recipes()));
+    const names = pipelines.map((/** @type {any} */ [key])=>JSON.parse(key).fragment.module);
+    assert.equal(new Set(names).size, 2, names.join(' '));
+    const texts = gpu.of('createShaderModule').map((/** @type {any} */ one)=>one.descriptor.code)
+        .filter((/** @type {string} */ code)=>code.includes('fn ps_main'));
+    assert.ok(texts.some((/** @type {string} */ code)=>code.includes('texture_cube'))
+        && texts.some((/** @type {string} */ code)=>code.includes('texture_2d')));
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});

@@ -777,15 +777,13 @@ pub unsafe extern "C" fn release_buffer(id: u32) -> i32 {
     status((*addr_of_mut!(BUFFERS)).release(id, &state))
 }
 
+/// A storage of a buffer that comes, is moved onto outside a run, goes, or is its first: 0 to 3.
 #[no_mangle]
-pub unsafe extern "C" fn add_storage(id: u32, address: f64, initial: u32) -> i32 {
-    status((*addr_of_mut!(BUFFERS)).add_storage(id, address, initial != 0))
-}
-#[no_mangle]
-pub unsafe extern "C" fn rename_buffer(id: u32, address: f64) -> i32 {
-    status((*addr_of_mut!(BUFFERS)).rename(id, address))
-}
-#[no_mangle]
-pub unsafe extern "C" fn drop_storage(id: u32, address: f64) -> i32 {
-    status((*addr_of_mut!(BUFFERS)).drop_storage(id, address))
+pub unsafe extern "C" fn storage(id: u32, address: f64, what: u32) -> i32 {
+    let buffers = &mut *addr_of_mut!(BUFFERS);
+    status(match what {
+        1 => buffers.rename(id, address),
+        2 => buffers.drop_storage(id, address),
+        _ => buffers.add_storage(id, address, what == 3),
+    })
 }

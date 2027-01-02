@@ -37,6 +37,26 @@ export function declaration(elements){
 }
 
 /**
+ * What is said of a shader the compiler refused: every draw with it is lost.
+ *
+ * @param {{ id: number, pixel: boolean, code: number, word: number, opcode: number }} failure
+ */
+export const refusedShader = ({ id, pixel, code, word, opcode })=>
+    `${pixel ? 'pixel' : 'vertex'} shader ${id} was not drawn (compiler error ${code} at word ${
+        word}, opcode ${opcode})`;
+
+/** What a shader's reads call the kinds of texture, by the core's numbers. */
+const KINDS = ['', '', 'flat', 'cube', 'volume'];
+
+/**
+ * What is said of a texture bound where a shader declares another kind: its reads are black.
+ *
+ * @param {number} stage @param {number} bound @param {number} declared
+ */
+export const unlikeTexture = (stage, bound, declared)=>`a ${KINDS[bound]} texture at stage ${stage}`
+    + ` is read as black: the shader declares a ${KINDS[declared]} one`;
+
+/**
  * Wrap successful creation and lifetime calls on the COM side of the worker.
  *
  * @param {any} obj @param {string} name @param {any} done
@@ -392,32 +412,22 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     function buffer(owner, kind, args){
         resource(owner, 'Buffer', (/** @type {number} */ id)=>{
             probe['create'+kind](id, ...args);
-            probe.addStorage(id, owner.base, true);
+            probe.storage(id, owner.base, 3);
             memory.add(id, owner.base, owner.length, true);
         });
         const id = identify(owner);
         memory.attach(probe, owner, id);
-        /** Tells the core of a storage the program's side had or gave back.
-         * @param {string} name @param {(answer: any, address: number) => void} done */
-        const told = (name, done)=>{
-            const own = owner[name];
+        // Dynamic buffers alone. A move in a run its record tells the core (`bindings.mjs`).
+        owner.usage & 0x200 && ['AddStorage', 'Rename', 'DropStorage'].forEach((name, what)=>{
             owner[name] = function(/** @type {number} */ address){
-                const answer = own.call(this, address);
-                answer && done(answer, address);
-                return answer;
+                const said = Object.getPrototypeOf(this)[name].call(this, address);
+                const at = what === 0 ? said : address;
+                (what === 1 ? said === 0 : said) && probe.storage(id, at, what);
+                said && what === 0 && memory.add(id, at, owner.length, false);
+                said && what === 2 && memory.release({ storages: [at] }, id);
+                return said;
             };
-        };
-        told('AddStorage', address=>{
-            probe.addStorage(id, address);
-            memory.add(id, address, owner.length, false);
         });
-        told('DropStorage', (_, address)=>{
-            probe.dropStorage(id, address);
-            memory.drop(id, address);
-        });
-        // The core knows of a move in a run by its record, and then calls the class's `Rename`
-        // (`bindings.mjs`): this one is the host's, between two.
-        after(owner, 'Rename', ()=>probe.renameBuffer(id, owner.base));
     }
     for (const kind of ['VertexBuffer', 'IndexBuffer'])
     {

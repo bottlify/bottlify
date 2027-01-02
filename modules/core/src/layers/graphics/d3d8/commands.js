@@ -461,44 +461,6 @@ export function commandSet(slots, table){
         return named;
     };
 
-    /**
-     * The records with the objects they name given by number, where they lie.
-     *
-     * @param {Uint32Array} run  whole records, of a copy of the caller's
-     * @param {readonly any[]} objects  in `runCommands`'s order
-     * @param {(object: any) => number} numberOf
-     * @param {Uint32Array} tally  counts the calls, by slot
-     * @returns {number} how many calls there are
-     */
-    const numbered = (run, objects, numberOf, tally)=>{
-        let next = 0;
-        let calls = 0;
-        READ.all = run;
-        for (let at = 0; at < run.length; calls++)
-        {
-            const entry = bySlot[run[at]];
-            const length = run[at + 1] >>> 2;
-            if (entry === undefined || length === 0)
-            {
-                break;
-            }
-            tally[run[at]]++;
-            READ.at = at + ARGS;
-            const named = entry.objects ?? NO_OBJECTS;
-            for (let k = 0; k < named.length; k++)
-            {
-                run[at + ARGS + named[k]] = numberOf(objects[next++]);
-            }
-            const copied = entry.copiedObjects?.(argOf) ?? 0;
-            for (let index = 0; index < copied; index++)
-            {
-                run[at + ARGS + entry.args + index] = numberOf(objects[next++]);
-            }
-            at += length;
-        }
-        READ.all = EMPTY_WORDS;
-        return calls;
-    };
     /** @param {number} slot */
     const commandName = slot=>names.get(/** @type {CommandEntry} */ (bySlot[slot])) ?? `${slot}`;
 
@@ -810,7 +772,7 @@ export function commandSet(slots, table){
     };
 
     return { COMMANDS: table, commandSlot, commandName, commandObjects, walkedBytes: ()=>walked,
-        namedArguments, numbered,
+        namedArguments,
         runCommands, leftOut, appliesBlocks, tokensApplied };
 }
 

@@ -10,7 +10,7 @@ use super::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 
 const PTR: usize = texture::END;
-const DRAW: usize = PTR + 1;
+pub(super) const DRAW: usize = PTR + 1;
 const READ: usize = PTR + 2;
 const RB: usize = PTR + 3;
 const DIRTY: usize = PTR + 4;

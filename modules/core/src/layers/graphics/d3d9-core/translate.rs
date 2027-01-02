@@ -1533,6 +1533,17 @@ o4_0=vec4f(screen.x-1.0,screen.y+1.0,v0.z,1.0)*clipW;"
 struct Legacy {
     written: u32,
 }
+/// What a version 8 declaration loads into each register of a vertex shader, as Direct3D 9 names
+/// it: usage, and its number in the next byte. The register's own number says it.
+const LOADED: [u32; 16] = [
+    0, 1, 2, 3, 4, 10, 0x10a, 5, 0x105, 0x205, 0x305, 0x405, 0x505, 0x605, 0x705, 0x100,
+];
+/// Whether the device is Direct3D 8's.
+static mut BY_REGISTER: bool = false;
+#[no_mangle]
+pub unsafe extern "C" fn legacy_inputs() {
+    BY_REGISTER = true;
+}
 impl Legacy {
     fn lower(&mut self, i: &mut Instruction, info: &mut Info) -> Result {
         if i.token & 0x0f000000 != 0 {
@@ -1540,6 +1551,7 @@ impl Legacy {
         }
         let op = i.token & 65535;
         let v = info.version;
+        let loaded = !v.pixel && unsafe { BY_REGISTER };
         if v.pixel && v.minor == 4 && op == 0xfffd {
             i.token = 0;
             return Ok(());
@@ -1555,6 +1567,9 @@ impl Legacy {
             }
         }
         if op == 31 {
+            if loaded && kind(i.dest) == 1 && index(i.dest) < 16 {
+                i.declaration = LOADED[index(i.dest)];
+            }
             return Ok(());
         }
         if !v.pixel && op == 1 && kind(i.dest) == 3 {
@@ -1620,6 +1635,11 @@ impl Legacy {
         }
         for s in &mut i.sources[..i.count as usize] {
             let n = index(*s);
+            if loaded && kind(*s) == 1 && n < 16 && info.input[n] == NONE {
+                info.input[n] = LOADED[n];
+                info.input_order[n] = info.inputs;
+                info.inputs += 1;
+            }
             if v.pixel && kind(*s) == 1 && n < 2 && info.input[n] == NONE {
                 info.input[n] = 10 | (n as u32) << 8;
                 info.input_order[n] = n as u32;
@@ -1668,11 +1688,7 @@ fn translate(
     let v = decoder.version;
     if !(matches!((v.major, v.minor), (2, 0 | 1) | (3, 0))
         || v.major == 1
-            && if v.pixel {
-                (1..=4).contains(&v.minor)
-            } else {
-                v.minor == 1
-            })
+            && v.minor <= if v.pixel { 4 } else { 1 })
     {
         return Err(Error::Version);
     }
@@ -1747,7 +1763,10 @@ fn translate(
     for &slot in &info.sampler_list[..info.samples] {
         let kind = info.style[slot] >> 24;
         if kind != 0 {
-            if !matches!((info.sampler[slot], kind), (2, 4) | (4, 2)) {
+            // A program of version 1 names no kind: it reads what is bound.
+            if !(matches!((info.sampler[slot], kind), (2, 4) | (4, 2))
+                || v.major == 1 && kind == 3)
+            {
                 return Err(Error::Layout);
             }
             info.sampler[slot] = kind;

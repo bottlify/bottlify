@@ -311,10 +311,11 @@ export const POLLS_BETWEEN = 128;
 /** Who holds `SHADOW.HELD`: a routine in the guest, or the host. */
 export const HELD_GUEST = 1;
 export const HELD_HOST = 2;
-/** The looks a routine gives another's hold before it leaves for the host (`takeHeld`): 1.4 to
- * 1.9 ns each where measured, so some 2 us, where the way to the host takes a program's thread
- * about 180 and has the host hold the lock against the next. */
-export const HELD_TRIES = 1000;
+/** The looks a routine gives a hold before it leaves for the host (`takeHeld`): 1.4 to 1.9 ns each
+ * where measured, so some 0.2 ms, about what the way to the host takes a program's thread. The
+ * host has the lock for 8 us in the median and 60 in nine of ten, and a routine that goes to it for
+ * that has it play the ring and hold the lock again, against the next one. */
+export const HELD_TRIES = 100_000;
 
 /** The bits of `SHADOW.DRAWABLE`. */
 export const DRAW = Object.freeze({

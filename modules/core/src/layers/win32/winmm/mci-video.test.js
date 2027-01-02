@@ -46,7 +46,8 @@ function silentClip({ frameCount = 4, fps = 10, width = 640, height = 100 } = {}
  * MCI over the video driver and quartz's own film, with a file system of one film and
  * a keyboard whose keys the test holds.
  *
- * @param {{ files?: Record<string, ReturnType<typeof silentClip>> }} [options]
+ * @param {{ files?: Record<string, ReturnType<typeof silentClip>
+ *     | (()=>ReturnType<typeof silentClip> | null)> }} [options]
  */
 function driver({ files = { 'media\\intro.avi': silentClip() } } = {}){
     /** @type {string[]} */
@@ -57,7 +58,8 @@ function driver({ files = { 'media\\intro.avi': silentClip() } } = {}){
         video: {
             open: async name=>{
                 opened.push(name);
-                return files[name] ?? null;
+                const file = files[name];
+                return typeof file === 'function' ? file() : file ?? null;
             },
         },
     });
@@ -191,6 +193,137 @@ test('a paused play goes on to its end, and one stopped short of it is told as a
         tick();
     }
     assert.deepEqual(posted, [[0x55, 0x3b9, 1, 1]], 'and at its end, once');
+});
+
+/** A film each opening of whose file is a clip of its own, until `gone`. */
+function reopened(){
+    const state = { gone: false };
+    const made = driver({ files: { 'media\\intro.avi': ()=>(state.gone ? null : silentClip()) } });
+    /** The pictures shown over so many ticks, by their numbers. @param {number} ticks */
+    const pictures = async ticks=>{
+        /** @type {number[]} */
+        const seen = [];
+        for (let at = 0; at < ticks; at++)
+        {
+            const shown = made.tick();
+            shown?.bgra && seen.push(shown.bgra[0]);
+            // The file opened again is a promise or two away.
+            await new Promise(done=>setImmediate(done));
+        }
+        return seen;
+    };
+    return { ...made, state, pictures };
+}
+const OPEN = 'open media\\intro.avi type avivideo alias intro parent 1';
+const NOTIFY = { ok: 1, superseded: 2, aborted: 4 };
+
+test('a film sought to its start plays from there, and a seek ends a play', async()=>{
+    for (const start of ['start', '0'])
+    {
+        const { send, pictures, posted, opened } = reopened();
+        await send(OPEN);
+        await send('play intro');
+        assert.deepEqual(await pictures(6), [1, 2, 3, 4]);
+        assert.deepEqual(await send('status intro position'), { error: 0, text: '4' });
+        assert.deepEqual(await send(`seek intro to ${start} wait`), { error: 0 });
+        assert.equal(opened.length, 2);
+        assert.deepEqual(await send('status intro position'), { error: 0, text: '0' });
+        assert.deepEqual(await pictures(3), [], 'it stands there until it is played');
+        await send('play intro notify');
+        assert.deepEqual(await pictures(3), [1, 2]);
+        await send(`seek intro to ${start}`);
+        assert.deepEqual(posted, [[0x55, 0x3b9, NOTIFY.aborted, 1]]);
+        assert.deepEqual(await send('status intro mode'), { error: 0, text: 'stopped' });
+        assert.deepEqual(await pictures(3), []);
+    }
+});
+
+test('play from 0 starts the film again, over a play too, whose wait it takes', async()=>{
+    const { send, pictures, posted } = reopened();
+    await send(OPEN);
+    let waited = false;
+    const first = send('play intro wait').then(answer=>{
+        waited = true;
+        return answer;
+    });
+    assert.deepEqual(await pictures(3), [1, 2]);
+    assert.deepEqual(await send('play intro from 0 notify'), { error: 0 });
+    assert.deepEqual(await send('status intro mode'), { error: 0, text: 'playing' });
+    assert.equal(waited, false);
+    assert.deepEqual(await pictures(6), [1, 2, 3, 4]);
+    assert.deepEqual(await first, { error: 0 });
+    assert.deepEqual(posted, [[0x55, 0x3b9, NOTIFY.ok, 1]]);
+    assert.deepEqual(await send('play intro from 0'), { error: 0 });
+    assert.deepEqual(await pictures(6), [1, 2, 3, 4], 'and from its end');
+});
+
+test('play repeat goes round until it is stopped, and is told of then', async()=>{
+    const { send, pictures, posted } = reopened();
+    await send(OPEN);
+    await send('play intro repeat notify');
+    const seen = await pictures(18);
+    assert.deepEqual(seen.slice(0, 10), [1, 2, 3, 4, 1, 2, 3, 4, 1, 2]);
+    assert.deepEqual(await send('status intro mode'), { error: 0, text: 'playing' });
+    assert.deepEqual(posted, []);
+    await send('pause intro');
+    assert.deepEqual(await pictures(6), []);
+    await send('resume intro');
+    assert.ok((await pictures(6)).length > 0);
+    await send('stop intro');
+    assert.deepEqual(posted, [[0x55, 0x3b9, NOTIFY.aborted, 1]]);
+    assert.deepEqual(await pictures(6), []);
+});
+
+test('a film stopped or closed while its file is opened again does not play', async()=>{
+    for (const verb of ['stop', 'close'])
+    {
+        const { send, mci, tick, pictures, posted } = reopened();
+        await send(OPEN);
+        await send('play intro');
+        await pictures(6);
+        const again = mci.send(mciWords('play intro from 0 notify'), 0x55);
+        mci.send(mciWords(`${verb} intro`), 0);
+        assert.deepEqual(await again, { error: 0 });
+        assert.deepEqual(posted, [[0x55, 0x3b9, NOTIFY.aborted, 1]], verb);
+        tick();
+        assert.deepEqual(await pictures(6), [], verb);
+    }
+});
+
+test('a file that does not open again fails the command and ends what waited', async()=>{
+    const { send, state, pictures, posted } = reopened();
+    await send(OPEN);
+    await send('play intro notify');
+    await pictures(3);
+    state.gone = true;
+    assert.deepEqual(await send('play intro from 0'), { error: MCIERR.FILE_NOT_FOUND });
+    assert.deepEqual(posted.splice(0), [[0x55, 0x3b9, NOTIFY.aborted, 1]]);
+    assert.deepEqual(await send('seek intro to start'), { error: MCIERR.FILE_NOT_FOUND });
+    state.gone = false;
+    await send('play intro repeat notify');
+    state.gone = true;
+    await pictures(8);
+    assert.deepEqual(posted, [[0x55, 0x3b9, NOTIFY.aborted, 1]], 'a repeat too');
+    assert.deepEqual(await send('status intro mode'), { error: 0, text: 'stopped' });
+});
+
+test('a place a film cannot go to is refused, and what plays goes on', async()=>{
+    const { send, pictures, divergences } = reopened();
+    await send(OPEN);
+    await send('play intro');
+    await pictures(3);
+    for (const [command, error] of /** @type {[string, number][]} */ ([
+        ['seek intro to 3', MCIERR.UNSUPPORTED_FUNCTION],
+        ['seek intro to end', MCIERR.UNSUPPORTED_FUNCTION],
+        ['play intro from 1', MCIERR.UNSUPPORTED_FUNCTION],
+        ['seek intro to 5', MCIERR.OUTOFRANGE], ['play intro from -1', MCIERR.OUTOFRANGE],
+        ['seek intro to there', MCIERR.BAD_INTEGER], ['seek intro', MCIERR.MISSING_PARAMETER]]))
+    {
+        assert.deepEqual(await send(command), { error }, command);
+    }
+    assert.ok(divergences.some(line=>line.includes('refused')));
+    assert.deepEqual(await pictures(4), [3, 4]);
+    assert.deepEqual(await send('seek intro to end'), { error: 0 }, 'where it is');
 });
 
 test('films are the video driver\'s, and nothing else', async()=>{

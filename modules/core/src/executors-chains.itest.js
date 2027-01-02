@@ -614,9 +614,15 @@ test('a thread reads one time-stamp counter on every executor: never back, which
     // behind by as long, every read there went back, and a game timing its
     // frames by it slept as long.
     const ROUNDS = 100;
-    // rdtsc; if edx:eax is below [last], inc [backward]; [last] = edx:eax
+    /** The exit code's highest byte: the program came to its own end. */
+    const DONE = 0x5a;
+    // lock inc [inside]; if that is not 1, inc [both]; rdtsc; if edx:eax is below [last],
+    // inc [backward]; [last] = edx:eax; lock dec [inside]
     /** @param {(name: string) => number} at */
     const read = at=>[
+        0xf0, 0xff, 0x05, ...u32(at('inside')), //         lock inc dword [inside]
+        0x83, 0x3d, ...u32(at('inside')), 1, //            cmp dword [inside], 1
+        0x74, 6, 0xff, 0x05, ...u32(at('both')), //        je alone; inc dword [both]
         0x0f, 0x31, //                                     rdtsc
         0x3b, 0x15, ...u32(at('last') + 4), //             cmp edx, [last+4]
         0x77, 16, //                                       ja keep
@@ -626,17 +632,20 @@ test('a thread reads one time-stamp counter on every executor: never back, which
         0xff, 0x05, ...u32(at('backward')), //             back: inc dword [backward]
         0xa3, ...u32(at('last')), //                       keep: mov [last], eax
         0x89, 0x15, ...u32(at('last') + 4), //             mov [last+4], edx
+        0xf0, 0xff, 0x0d, ...u32(at('inside')), //         lock dec dword [inside]
     ];
     const executable = buildProgram(['CreateEventA', 'CreateThread', 'ResumeThread', 'SetEvent',
         'SetThreadAffinityMask', 'Sleep', 'WaitForSingleObject', 'ExitProcess'],
     { go: [0, 0, 0, 0], done: [0, 0, 0, 0], first: [0, 0, 0, 0], last: new Array(8).fill(0),
-        backward: [0, 0, 0, 0] }, ({ call, at, start })=>{
+        backward: [0, 0, 0, 0], inside: [0, 0, 0, 0], both: [0, 0, 0, 0],
+        unasked: [0, 0, 0, 0] }, ({ call, at, start })=>{
         /** CreateEventA(NULL, FALSE, FALSE, NULL), the handle to `slot`. @param {string} slot */
         const event = slot=>[0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00,
             ...call('CreateEventA'), 0xa3, ...u32(at(slot))];
-        /** WaitForSingleObject([slot], INFINITE) @param {string} slot */
+        /** WaitForSingleObject([slot], INFINITE); test eax, eax; jz on; inc [unasked]
+         * @param {string} slot */
         const wait = slot=>[0x6a, 0xff, 0xff, 0x35, ...u32(at(slot)),
-            ...call('WaitForSingleObject')];
+            ...call('WaitForSingleObject'), 0x85, 0xc0, 0x74, 6, 0xff, 0x05, ...u32(at('unasked'))];
         /** SetEvent([slot]) @param {string} slot */
         const set = slot=>[0xff, 0x35, ...u32(at(slot)), ...call('SetEvent')];
         const round = [...read(at), ...set('go'), ...wait('done'), 0x4e]; // ...; dec esi
@@ -651,7 +660,10 @@ test('a thread reads one time-stamp counter on every executor: never back, which
                 0xff, 0x35, ...u32(at('first')), ...call('ResumeThread'),
                 0xbe, ...u32(ROUNDS), //             mov esi, ROUNDS
                 ...round, 0x0f, 0x85, ...u32(-(round.length + 6) >>> 0), // jnz round
-                0xff, 0x35, ...u32(at('backward')), ...call('ExitProcess'),
+                // A byte each, the highest a mark: eax = [unasked] << 16 | [both] << 8 | [backward]
+                0xa1, ...u32(at('unasked')), 0xc1, 0xe0, 8, 0x03, 0x05, ...u32(at('both')),
+                0xc1, 0xe0, 8, 0x03, 0x05, ...u32(at('backward')), 0x05, ...u32(DONE << 24),
+                0x50, ...call('ExitProcess'),
             ],
             worker: [...turn, 0xe9, ...u32(-(turn.length + 5) >>> 0)], // jmp turn
         };
@@ -659,13 +671,17 @@ test('a thread reads one time-stamp counter on every executor: never back, which
     const app = await createApp({ executable, cpu: atOnce(2) });
     try
     {
-        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 0,
-            'reads that went back from the one before');
+        const code = (await app.run({ timeoutMs: 60_000 })) >>> 0;
+        assert.equal(code >>> 24, DONE, `it ended by itself: 0x${code.toString(16)}`);
+        // Two that read at once say nothing of the counter: a wait let one by without its signal.
+        assert.deepEqual({ answeredOtherwise: code >>> 16 & 0xff, bothInside: code >>> 8 & 0xff,
+            wentBack: code & 0xff }, { answeredOtherwise: 0, bothInside: 0, wentBack: 0 });
         const tables = await app.diagnostics();
         const kernel = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'kernel');
         const shared = JSON.parse((kernel?.metrics?.scheduler ?? kernel?.metrics)
             ?.sharedTime ?? '{}');
-        assert.ok(shared.elsewhereRetired > 0, 'the worker ran on the other executor');
+        assert.ok(shared.elsewhereRetired > 0,
+            `the worker ran on the other executor: ${JSON.stringify(shared)}`);
     }
     finally
     {
