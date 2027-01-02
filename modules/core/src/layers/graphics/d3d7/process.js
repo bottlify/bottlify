@@ -23,6 +23,7 @@
 import { D3D_OK, DDERR_INVALIDPARAMS } from './constants.js';
 import { D3DFOG, D3DLIGHTTYPE, D3DMCS, D3DRS, D3DTS } from '../d3d8/constants.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
+import { IDENTITY } from '../d3d8/matrix.js';
 import { bitsFloat } from '../../../system/floats.js';
 
 /** @typedef {ReturnType<typeof import('../d3d9-core/processor.mjs').makeProcessor>} Processor */
@@ -85,10 +86,12 @@ const DEGENERATE_DEPTH = 0.001;
  *     or an execute buffer's own array of them
  *
  * @typedef {Object} ProcessingState  The device's state as a vertex sees it.
- * @property {(type: number) => ArrayLike<number>} transform  By D3D8 number.
+ *     Data alone: an object with functions is a device's to what records one (`remote/replay.js`).
+ * @property {ReadonlyMap<number, ArrayLike<number>>} transforms  By D3D8 number, those set.
  * @property {{ x: number, y: number, width: number, height: number,
  *   minDepth: number, maxDepth: number }} viewport
- * @property {(state: number) => number} renderState
+ * @property {ReadonlyMap<number, number>} renderStates  Those set.
+ * @property {boolean} lit  Whether vertices are lit, which each version says its own way.
  * @property {boolean} [normalsByWorld]  A device of Direct3D 1 to 6: a normal moves
  *           by the world and view matrices themselves, not their inverse transpose.
  * @property {any[]} lights    The enabled ones, as D3DLIGHT7.
@@ -306,9 +309,11 @@ export function processVertices(request){
         /** @type {string} */ name)=>layout.attributes.find(attribute=>attribute.name === name);
     const copying = (request.flags & D3DPV_DONOTCOPYDATA) === 0;
 
-    const view = state.transform(D3DTS.VIEW);
-    const projection = state.transform(D3DTS.PROJECTION);
-    const blend = state.renderState(D3DRS.VERTEXBLEND);
+    const transformOf = (/** @type {number} */ type)=>state.transforms.get(type) ?? IDENTITY;
+    const renderState = (/** @type {number} */ which)=>state.renderStates.get(which) ?? 0;
+    const view = transformOf(D3DTS.VIEW);
+    const projection = transformOf(D3DTS.PROJECTION);
+    const blend = renderState(D3DRS.VERTEXBLEND);
     // The weights a vertex carries, up to as many as the state blends by. A
     // format with none is read as if it had them right after the position,
     // whatever bytes are there (Wine's test_process_vertices, as Windows
@@ -317,13 +322,13 @@ export function processVertices(request){
     const weights = blend >= 1 && blend <= 3
         ? (carriedWeights > 0 ? Math.min(blend, carriedWeights) : blend) : 0;
     const worldViews = Array.from({ length: weights + 1 },
-        (_, index)=>multiply(state.transform(D3DTS.WORLD + index), view));
+        (_, index)=>multiply(transformOf(D3DTS.WORLD + index), view));
 
     const vp = state.viewport;
     const depthRange = vp.maxDepth > vp.minDepth ? vp.maxDepth - vp.minDepth : DEGENERATE_DEPTH;
 
     const lighting = (request.vertexOp & D3DVOP.LIGHT) !== 0
-        && state.renderState(D3DRS.LIGHTING) !== 0;
+        && state.lit;
     // What only lighting reads, made only for a lit draw: inverting matrices
     // and carrying lights into camera space for an unlit one was work nothing
     // saw, every call.
@@ -341,18 +346,18 @@ export function processVertices(request){
         cameraPosition: transform([light.Position.x, light.Position.y, light.Position.z, 1],
             view).slice(0, 3),
     })) : [];
-    const specularOn = state.renderState(D3DRS.SPECULARENABLE) !== 0;
+    const specularOn = renderState(D3DRS.SPECULARENABLE) !== 0;
     // The vertex fog factor, which Direct3D writes as the specular colour's
     // alpha, by the camera-space depth -- or the distance, with range fog --
     // under the vertex fog mode; the table mode plays no part (Wine's
     // test_fog_process_vertices). Without vertex fog the alpha is the
     // material's.
-    const fogMode = state.renderState(D3DRS.FOGENABLE) !== 0
-        ? state.renderState(D3DRS.FOGVERTEXMODE) : D3DFOG.NONE;
-    const fogStart = bitsFloat(state.renderState(D3DRS.FOGSTART));
-    const fogEnd = bitsFloat(state.renderState(D3DRS.FOGEND));
-    const fogDensity = bitsFloat(state.renderState(D3DRS.FOGDENSITY));
-    const rangeFog = state.renderState(D3DRS.RANGEFOGENABLE) !== 0;
+    const fogMode = renderState(D3DRS.FOGENABLE) !== 0
+        ? renderState(D3DRS.FOGVERTEXMODE) : D3DFOG.NONE;
+    const fogStart = bitsFloat(renderState(D3DRS.FOGSTART));
+    const fogEnd = bitsFloat(renderState(D3DRS.FOGEND));
+    const fogDensity = bitsFloat(renderState(D3DRS.FOGDENSITY));
+    const rangeFog = renderState(D3DRS.RANGEFOGENABLE) !== 0;
     /** @param {number} x @param {number} y @param {number} z @returns {number} 0 to 1 */
     const fogOf = (x, y, z)=>{
         const d = rangeFog ? Math.hypot(x, y, z) : z;
@@ -364,10 +369,10 @@ export function processVertices(request){
     };
     const vertexFog = fogMode === D3DFOG.LINEAR || fogMode === D3DFOG.EXP
         || fogMode === D3DFOG.EXP2;
-    const normalize = state.renderState(D3DRS.NORMALIZENORMALS) !== 0;
-    const localViewer = state.renderState(D3DRS.LOCALVIEWER) !== 0;
-    const colorVertex = state.renderState(D3DRS.COLORVERTEX) !== 0;
-    const sceneAmbient = colourOf(state.renderState(D3DRS.AMBIENT));
+    const normalize = renderState(D3DRS.NORMALIZENORMALS) !== 0;
+    const localViewer = renderState(D3DRS.LOCALVIEWER) !== 0;
+    const colorVertex = renderState(D3DRS.COLORVERTEX) !== 0;
+    const sceneAmbient = colourOf(renderState(D3DRS.AMBIENT));
     const material = state.material;
 
     const destDiffuse = has(to, 'diffuse');
@@ -547,11 +552,11 @@ export function processVertices(request){
                 }
                 return own;
             };
-            const cd = sourceOf(state.renderState(D3DRS.DIFFUSEMATERIALSOURCE), material.Diffuse);
-            const ca = sourceOf(state.renderState(D3DRS.AMBIENTMATERIALSOURCE), material.Ambient);
-            const cs = sourceOf(state.renderState(D3DRS.SPECULARMATERIALSOURCE),
+            const cd = sourceOf(renderState(D3DRS.DIFFUSEMATERIALSOURCE), material.Diffuse);
+            const ca = sourceOf(renderState(D3DRS.AMBIENTMATERIALSOURCE), material.Ambient);
+            const cs = sourceOf(renderState(D3DRS.SPECULARMATERIALSOURCE),
                 material.Specular);
-            const ce = sourceOf(state.renderState(D3DRS.EMISSIVEMATERIALSOURCE),
+            const ce = sourceOf(renderState(D3DRS.EMISSIVEMATERIALSOURCE),
                 material.Emissive);
             const channels = /** @type {const} */ (['r', 'g', 'b']);
             if (destDiffuse)

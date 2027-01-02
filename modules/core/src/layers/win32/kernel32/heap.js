@@ -2133,7 +2133,7 @@ export function createHeapFunctions(host){
      * @param {number} base
      */
     const imageMapped = base=>{
-        // A new mapping at the base: what an earlier one was and was given is gone.
+        // cold: once an image mapped. What an earlier one at the base was and was given is gone.
         imagesAsked.delete(base);
         imageProtections.delete(base);
         const image = imageAt(base);

@@ -80,12 +80,13 @@ function device(spec = {}){
     const white = { r: 1, g: 1, b: 1, a: 1 };
     const black = { r: 0, g: 0, b: 0, a: 0 };
     return {
-        /** @param {number} type */
-        transform: type=>spec.transforms?.[type] ?? IDENTITY,
+        transforms: new Map(Object.entries(spec.transforms ?? {})
+            .map(([type, matrix])=>[Number(type), matrix])),
         viewport: spec.viewport ?? { x: 64, y: 64, width: 128, height: 128,
             minDepth: 0, maxDepth: 1 },
-        /** @param {number} state */
-        renderState: state=>states[state] ?? 0,
+        renderStates: new Map(Object.entries(states)
+            .map(([state, value])=>[Number(state), value])),
+        lit: states[D3DRS.LIGHTING] !== 0,
         lights: spec.lights ?? [],
         material: spec.material
             ?? { Diffuse: white, Ambient: white, Specular: black, Emissive: black, Power: 0 },
