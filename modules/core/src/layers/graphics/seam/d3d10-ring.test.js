@@ -60,7 +60,8 @@ test('a take walks its run once before the device: the unmaps it notes and the o
     const words = new DataView(ram.buffer);
     let next = 0x10000;
     const [first, second] = [0x80000, 0x81000];
-    const buffer = { base: first, length: 64, AddStorages: ()=>second };
+    const buffer = { base: first, length: 64, AddStorages: ()=>second,
+        GetStorageUnread: ()=>false };
     /** @type {any[][]} */
     const handed = [];
     const ring = createDeviceRing({
