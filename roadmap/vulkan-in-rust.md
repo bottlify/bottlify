@@ -53,6 +53,6 @@ Vulkan allows. 1.0 and the surface's extensions alone; a program that asks for 1
 
 ## Open
 
-- **Which program needs it.** None measured here asked for `vulkan-1.dll`. Without one, what matters of 82
-  commands is a guess, and the first real program will say otherwise.
+- **Which program needs it.** Not known here: no run was looked through for who loads `vulkan-1.dll`. Without
+  one, what matters of 82 commands is a guess, and the first real program will say otherwise.
 - Whether d3d10-core's frame can be shared without slowing it: to be tried before piece 3.
