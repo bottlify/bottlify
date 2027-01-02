@@ -110,7 +110,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 const app = await createApp({ executable: program(bits),
                     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                         canvas: gpu.canvas, ...worker ? { openWorker } : {},
-                        adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
+                        adapter: { vendor: 'fake', architecture: '',
+                            description: 'a stand-in' } } });
                 try
                 {
                     app.on('loss', (/** @type {any} */ one)=>said.push(one.detail));

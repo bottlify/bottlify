@@ -2686,6 +2686,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 return DXGI_ERROR_INVALID_CALL;
             }
             const opened = openSurface(texture, discard !== 0);
+            // cold: a device context asked for.
             return opened instanceof Promise ? opened.then(one=>contextOver(texture, one, out))
                 : contextOver(texture, opened, out);
         },
