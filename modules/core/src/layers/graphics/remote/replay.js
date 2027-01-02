@@ -31,7 +31,7 @@ import {
     SENT, WRITTEN_SPANS, pagesAsked, sentFrom, unsentOf, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
-import { RING, ringReads } from './ring-reads.js';
+import { ringReads } from './ring-reads.js';
 import { createDrawPlaces } from './draw-places.js';
 import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
@@ -131,6 +131,10 @@ function handsOutByName(name){
  */
 const RUN = 'commands';
 const RUN_LIST = 1;
+/** The objects a run sent as its place names at the most, and the numbers of its lends, three each:
+ * its record lies in one piece, in less than half the ring of calls. */
+const RUN_OBJECTS_MOST = 65536;
+const RUN_LENT_MOST = 3 * 8192;
 
 /** What an object is, for a message: its class, or some of what it can do. @param {any} object */
 function kindOf(object){
@@ -563,6 +567,7 @@ function visit(value, bind){
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {() => void} ran  a run's was (`RUN_WORD`): a call nobody waits for
  * @property {import('./read-back.js').KeepFrames} [keepFrames]
  * @property {boolean} [readsRings]  whether the played side reads a command ring where it lies
  *     (`ring-reads.js`): a thread of its own, over the run's memory
@@ -804,13 +809,16 @@ export function createRecording(options){
      */
     const called = (wait, name, result = undefined, arrived = undefined, into = undefined)=>{
         const answer = transport.called(wait, name, result, arrived, into);
+        afterCalled();
+        return answer;
+    };
+    const afterCalled = ()=>{
         if (fenceDue)
         {
             fenceDue = false;
             transport.fence();
         }
         writesDue.length > 0 && waitToWrite();
-        return answer;
     };
     /**
      * A range the program's memory holds that the played side reads after no
@@ -2495,11 +2503,6 @@ export function createRecording(options){
         called(WAIT.NONE, MADE);
     };
 
-    /** @type {import('./ring-reads.js').Through} */
-    const throughRing = (at, marks, from, to)=>{
-        writer.ring(RING.THROUGH, at, marks, from, to);
-        transport.recorded();
-    };
     /** The number `refsTo` has in the writer's table, once it has one. */
     let refsToId = -1;
     const countSite = createSite();
@@ -2903,9 +2906,6 @@ export function createRecording(options){
             transport.writing?.();
             placed.clear();
             begins(name);
-            /** The ring the run lies in, where the played side reads it there too. */
-            const ring = running && transport.readsRings === true ? args[0].hand ?? null : null;
-            ring !== null && writer.ring(RING.LIES, ring.lies(), 0, 0, args[0].length);
             const start = writer.size();
             open = name;
             if (nameId < 0)
@@ -2922,11 +2922,6 @@ export function createRecording(options){
             for (let index = 0; index < count; index++)
             {
                 const arg = args[index];
-                if (ring !== null && index === 0 && ringReads.place)
-                {
-                    writer.value(null, refOf);
-                    continue;
-                }
                 if (running && arg instanceof RunMarks)
                 {
                     // Filled by the play here, and told of after it.
@@ -3015,8 +3010,6 @@ export function createRecording(options){
                 if (running)
                 {
                     runNow = ++runs;
-                    inPlaceNow = ring !== null && ringReads.draws && drawPlaces !== null;
-                    lentNow = false;
                 }
                 result = method.apply(target, applied);
                 failed = false;
@@ -3025,7 +3018,6 @@ export function createRecording(options){
             {
                 depth--;
                 runNow = 0;
-                const placedRun = inPlaceNow;
                 const lent = callLent;
                 lent.clear();
                 if (reads.length)
@@ -3049,8 +3041,7 @@ export function createRecording(options){
                     }
                     if (drawn.length)
                     {
-                        inPlaceNow && !lentNow ? drawnInPlace(drawn, lent)
-                            : lendHeld(drawn, lent, 'dynamic');
+                        lendHeld(drawn, lent, 'dynamic');
                     }
                     if (writes.length)
                     {
@@ -3096,9 +3087,7 @@ export function createRecording(options){
                 }
                 marks !== null && marks.count > 0 && writer.marks(marks);
                 open = '';
-                inPlaceNow = false;
                 freeInside();
-                ring?.recorded(throughRing, transport, placedRun ? drawPlaces : null);
                 // Which calls the batches are made of, for a report; a batch
                 // sent while the record was written leaves it uncounted.
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && writer.size() >= start)
@@ -3385,7 +3374,134 @@ export function createRecording(options){
                 nested--;
             }
         };
-        return call;
+        return running && transport.readsRings === true ? runCall(method, call) : call;
+    };
+    /**
+     * `commands`, a run of a program's ring: one that lies where the played side reads it goes as
+     * its place, and any other as the call it is.
+     *
+     * @param {Function} method @param {(...args: any[]) => any} call
+     */
+    const runCall = (method, call)=>/** @this {any} */ function(/** @type {any} */ records,
+        /** @type {any} */ beside, /** @type {any} */ from, /** @type {any} */ to)
+    {
+        const hand = depth === 0 && from === undefined && ringReads.place
+            && !(beside?.length > RUN_OBJECTS_MOST) ? records.hand ?? null : null;
+        const target = hand === null ? undefined : raws.get(this);
+        return target === undefined || transport.ended?.()
+            ? call.call(this, records, beside, from, to)
+            : ranInPlace(target, method, hand, records, beside);
+    };
+    /** What is asked of a run before it is made (`shipPending`). */
+    const runArgs = /** @type {any[]} */ ([null, null]);
+    /** @type {any[][]} */
+    const runObjects = [];
+    /**
+     * A run made here, and its record written once it is (`RUN_WORD`): what it lends is known by
+     * then, and the played side begins no run this side is in.
+     *
+     * @param {any} target @param {Function} method @param {import('./ring-reads.js').RingHand} hand
+     * @param {any} records
+     * @param {readonly any[] | RunMarks | null | undefined} beside  the objects its records name,
+     *     or its marks, filled by the play here
+     */
+    const ranInPlace = (target, method, hand, records, beside)=>{
+        const number = numbers.get(target);
+        if (number === undefined)
+        {
+            throw new Error(`remote: a run of ${kindOf(target)}, which neither side numbers`
+                + ' (`bindAll`)');
+        }
+        givenLocks !== null && givenLocks.target !== null && givenLocks.come();
+        if (pending.waiting.size > 0)
+        {
+            runArgs[0] = records;
+            runArgs[1] = beside;
+            shipPending(target, RUN, runArgs, null);
+            runArgs[0] = runArgs[1] = null;
+        }
+        transport.writing?.();
+        begins(RUN);
+        open = RUN;
+        const marks = beside instanceof RunMarks ? beside : null;
+        const objects = marks === null && Array.isArray(beside) ? beside : null;
+        objects !== null && writer.names(objects, refOf);
+        placed.clear();
+        handed.clear();
+        allocs.clear();
+        writes.clear();
+        reads.clear();
+        drawn.clear();
+        drawnFor++;
+        depth++;
+        runNow = ++runs;
+        inPlaceNow = ringReads.draws && drawPlaces !== null;
+        lentNow = false;
+        let failed = true;
+        try
+        {
+            const made = method.call(target, records,
+                objects === null ? beside : unwrap(objects, runObjects));
+            failed = false;
+            return made;
+        }
+        finally
+        {
+            depth--;
+            runNow = 0;
+            endRun(number, hand, objects === null ? 0 : objects.length, marks, failed);
+        }
+    };
+    /** @param {number} number @param {import('./ring-reads.js').RingHand} hand
+     * @param {number} objects @param {RunMarks | null} marks @param {boolean} failed */
+    const endRun = (number, hand, objects, marks, failed)=>{
+        const lent = callLent;
+        lent.clear();
+        const inPlace = inPlaceNow;
+        reads.length > 0 && lendHeld(reads, lent, RUN);
+        if (promised.any())
+        {
+            transport.lent?.('promised', promised.lend(lent, lendUnpromised));
+        }
+        placed.length > 0 && lendHeld(placed, lent, 'arguments');
+        if (!failed && drawn.length > 0)
+        {
+            inPlace && !lentNow ? drawnInPlace(drawn, lent) : lendHeld(drawn, lent, 'dynamic');
+        }
+        !failed && writes.length > 0 && lendHeld(writes, lent, 'writes');
+        for (let at = 2; at < lent.length; at += 3)
+        {
+            lent.set(at, lender.sentAs(lent.at(at)));
+        }
+        open = '';
+        inPlaceNow = false;
+        if (lent.length > RUN_LENT_MOST)
+        {
+            // cold: a record lies in one piece, and what is lent ahead is read as its own is.
+            writeLent(lent);
+            lent.clear();
+        }
+        const start = writer.size();
+        // One that failed is taken again, and read through by then.
+        writer.ran(number, hand.run, !failed, objects, marks, lent, allocs);
+        failed || hand.sent(transport, inPlace ? drawPlaces : null);
+        freeInside();
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && writer.size() >= start)
+        {
+            transport.recordedCall?.(RUN, writer.size() - start);
+        }
+        try
+        {
+            transport.ran();
+            afterCalled();
+        }
+        catch (e){
+            if (!failed)
+            {
+                throw e;
+            }
+            // The caller is told of the run's own failure.
+        }
     };
 
     /**

@@ -528,6 +528,16 @@ export function createCommandReader(deps){
             hand?.ends();
             return made;
         }
+        catch (e){
+            if (hand?.isSent() && tape !== null)
+            {
+                // But the worker was given them, and makes them zeros.
+                hand.ends();
+                tail += length;
+                goOn(tape);
+            }
+            throw e;
+        }
         finally
         {
             reading = false;

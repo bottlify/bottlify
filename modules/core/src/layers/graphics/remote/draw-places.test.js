@@ -68,9 +68,9 @@ function made(){
         name: 'IDirect3DDevice9',
         commands: { take: (/** @type {any} */ records)=>{
             draws();
-            records.hand.recorded((/** @type {number} */ at, /** @type {number} */ marks,
-                /** @type {number} */ from, /** @type {number} */ to)=>void sent.push(()=>
-                void readThrough(memory, at, marks, from, to)), {}, places);
+            const { ring, reader, from, to } = records.hand.run;
+            sent.push(()=>void readThrough(memory, ring, reader, from, to));
+            records.hand.sent({}, places);
             return 1;
         } },
     });

@@ -1,6 +1,6 @@
 # What goes between the engine and the graphics worker, in Rust
 
-Status: a plan, no code yet. 2027-01-02. By [`wasm-to-wasm.md`](wasm-to-wasm.md) (who calls whom, who sleeps
+Status: step 1 done as far as it pays, the order of the rest changed by what it measured (below). 2027-01-02. By [`wasm-to-wasm.md`](wasm-to-wasm.md) (who calls whom, who sleeps
 where) and [`ring-read-in-place.md`](ring-read-in-place.md) (a run read where it lies), which are done or agreed.
 
 **The aim:** a record is written by the engine's core and read by the worker's with no JavaScript between: its place in
@@ -19,6 +19,22 @@ Direct3D's bench does not read in place yet, and a game was not profiled since: 
 | `channel.js`, `wire.js` | 7 % | | `device.mjs`, `bridge.mjs`: WebGPU | 14 % |
 | lends and holds (`lending.js`, Cellar's, `page-holds.js`) | 9 % | | `channel.js`, `wire.js`, `replay.js` | 6 % |
 | room and bells in Cellar's JavaScript (`spans.js`, `bell.js`) | 7 % | | lends, `in-place.js` | 2 % |
+
+**Measured since, step 1 done** (`hot-js.mjs`, node 24, a stand-in GPU; three runs each way): one record a run in
+place of three, a path of its own in `replay.js`, and our JavaScript's share is as it was, within the noise:
+
+| thread | was, % | is, % |
+| --- | --- | --- |
+| OpenGL, engine | 46.5 to 47.5 | 47.7 to 48.8 |
+| OpenGL, worker | 16.8 to 18.2 | 16.1 to 17.2 |
+| Direct3D 9, engine | 60.4 to 61.6 | 61.3 to 65.0 |
+| Direct3D 9, worker | 45.4 to 50.0 | 35.9 to 49.0 |
+
+`gl-ring-draws.mjs --rust`: 0.73 to 0.92 us a draw of 64 a run before, 0.63 to 0.87 after, a run of it at 1.34. So
+what a run's record costs is not where the time goes, and Rust that wrote its words would be one more crossing for
+numbers JavaScript has: the record is written by JavaScript till what it holds is Rust's. Of a Direct3D 9 frame's
+engine, `replay.js` is 12.8 % still, lends 4.8 %, `shadow.js` 3.3 %, `page-holds.js` 1.9 %: what its draws read.
+**So step 3 comes next, for Direct3D 9**, then the worker's loop.
 
 ## File by file
 
@@ -52,7 +68,7 @@ late, a worker that ends, memory short; and three faults made on purpose, each f
 as a package does, and each draw's vertices, as the GPU has them, are held to what the program wrote: two ways that
 play by one core may be wrong alike.
 
-1. **`RUN`, written and read by Rust**, for OpenGL and Direct3D 7 to 9. A crate of the graphics over Cellar's `ring` and
+1. **`RUN`**, done, by JavaScript on both sides yet (above), for OpenGL and Direct3D 7 to 9. What was to come: A crate of the graphics over Cellar's `ring` and
    `bell`: `run_sent(...)`, called by the core that went over the run (`markRing` in Rust calls it itself), and its
    reader. Takes the most off: on the engine, a run leaves with one call and no object made.
 2. **The worker's loop.** The next record is taken in wasm, a `RUN` played by the core through the one table, a `CALL`
@@ -69,6 +85,5 @@ Direct3D 7 to 9's and 10 to 11's: their calls in step 4; until then their runs g
 
 ## Open
 
-- Two records of a run are in the worker's hands at once; a `RUN` after the play starts it later by the engine's play of
-  that run. Its cost in frames: step 1 measures it, on a game, before it lands.
+- A `RUN` after the play starts the worker no later: the record before it was held open till the play's end too.
 - The ring of calls holds both forms while steps 1 to 4 go on: the kind tells them apart, and the old reader meets none.

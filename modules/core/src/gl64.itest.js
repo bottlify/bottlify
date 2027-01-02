@@ -124,13 +124,11 @@ test('a program writes its ring round and round while the graphics worker plays 
         const executable = glFramesProgram({ frames: 10, draws: 200, buffered: true, lists: true,
             stream: true });
         for (const [ringReads, said] of /** @type {const} */ ([['copy', /^null$/],
-            ['compare', /[1-9]\d* runs of [1-9]\d{6,} bytes compared, 0 others$/],
             ['place', /^[1-9]\d{6,} bytes played where they lie$/]]))
         {
             const { code, text, divergences, graphics } = await runInGraphicsThread(executable,
                 undefined, 0, { graphics: { ringReads } });
             assert.equal(code, 0, text);
-            // A run that differs from its copy is a loss.
             assert.deepEqual(divergences, [], ringReads);
             assert.match(String(graphics.worker.ringCheck), said, ringReads);
             const told = Number(/ runs of (\d+) bytes told of/.exec(
