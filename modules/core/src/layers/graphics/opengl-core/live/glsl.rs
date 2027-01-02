@@ -9,6 +9,7 @@
 //! the objects: nothing of it may point into one instance's own data.
 use super::*;
 use alloc::{boxed::Box, format, rc::Rc, string::String, vec, vec::Vec};
+use crate::pipelines::Executables;
 use core::cell::UnsafeCell;
 use shader_language::builtins::limits;
 use shader_language::link::{self, Asked, Program};
@@ -78,8 +79,7 @@ const DRAWN: [Stage; 2] = [Stage::Vertex, Stage::Fragment];
 /// The objects a share group has, by their names.
 struct Objects {
     names: Vec<Option<Box<Object>>>,
-    /// Counts executables: a context's pipelines on the GPU are known by it.
-    serial: u32,
+    executables: Rc<Executables>,
 }
 
 #[derive(Default)]
@@ -124,6 +124,7 @@ impl Running {
 
 pub struct Executable {
     serial: u32,
+    group: Rc<Executables>,
     /// Whether its fragment stage is passed a value flat.
     flat: bool,
     /// What the passes before the draw at hand made for it, in the order it has them.
@@ -143,13 +144,14 @@ pub struct Executable {
 }
 
 impl Executable {
-    fn of(linked: Program, serial: u32) -> Box<Executable> {
+    fn of(linked: Program, group: Rc<Executables>) -> Box<Executable> {
         let mut values = vec![0; linked.store_words as usize];
         for &(at, bits) in &linked.defaults {
             values[at as usize] = bits;
         }
         Box::new(Executable {
-            serial,
+            serial: group.next(),
+            group,
             fog: linked.builtin_attributes.iter().any(|name| &**name == "gl_FogCoord"),
             values,
             blocks: linked.blocks.iter().map(|one| one.binding).collect(),
@@ -347,7 +349,7 @@ pub unsafe extern "C" fn glsl_create(s: &mut State, program: bool, kind: u32) ->
     }
     if objects(s).is_none() {
         // Zero is no name.
-        let all = Box::new(Objects { names: vec![None], serial: 0 });
+        let all = Box::new(Objects { names: vec![None], executables: Rc::default() });
         *texture::field(s, OBJECTS) = Box::into_raw(all) as u32;
     }
     let Some(all) = objects(s) else { return 0 };
@@ -581,11 +583,16 @@ pub unsafe extern "C" fn glsl_feedback(
     program.feedback = input(at, bytes).split(|&b| b == 0).take(count).map(text).collect();
 }
 
-unsafe fn next_serial(s: &State) -> u32 {
-    objects(s).map_or(0, |all| {
-        all.serial += 1;
-        all.serial
-    })
+impl Drop for Executable {
+    /// No draw asks for its pipelines again.
+    fn drop(&mut self) {
+        self.group.ends(0x8000_0000 | self.serial);
+    }
+}
+
+/// The executables of the state's group, in its directory where it has one.
+pub(super) fn executables(s: &State) -> Option<&Rc<Executables>> {
+    unsafe { objects(s) }.map(|all| &all.executables)
 }
 
 /// Whether it linked.
@@ -607,7 +614,8 @@ pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) -> bool {
             return false;
         }
     };
-    let exe = Executable::of(made, next_serial(s));
+    let Some(group) = executables(s) else { return false };
+    let exe = Executable::of(made, group.clone());
     let running = program.running.get_or_insert_with(|| {
         Rc::new(Running { program: id, exe: UnsafeCell::new(None) })
     });
@@ -819,7 +827,8 @@ pub unsafe extern "C" fn glsl_walk(call: *mut Walk) -> u32 {
 unsafe fn ready<'a>(s: &mut State) -> Option<&'a mut Executable> {
     if s[RUNNING] == 0 {
         let pipeline = bound(s)? as *mut Pipeline;
-        if !(*pipeline).link(s) {
+        let group = executables(s)?.clone();
+        if !(*pipeline).link(&group) {
             return None;
         }
     }
@@ -1074,6 +1083,7 @@ pub unsafe extern "C" fn validate_pipeline(s: &mut State, id: usize) {
     if !enter(s) {
         return;
     }
+    let group = executables(s).cloned();
     let Some(pipeline) = pipeline_named(s, id) else { return };
     if pipeline.stages.iter().all(Option::is_none) {
         pipeline.validated = false;
@@ -1081,7 +1091,7 @@ pub unsafe extern "C" fn validate_pipeline(s: &mut State, id: usize) {
             pipeline.log = "ERROR: the pipeline has no stage\n".into();
         }
     } else {
-        pipeline.validated = pipeline.link(s);
+        pipeline.validated = group.is_some_and(|group| pipeline.link(&group));
     }
 }
 
@@ -1111,7 +1121,7 @@ impl Pipeline {
 
     /// Links its stages together where they are not yet, each name where its own link put it,
     /// and takes the values of their uniforms.
-    unsafe fn link(&mut self, s: &State) -> bool {
+    unsafe fn link(&mut self, group: &Rc<Executables>) -> bool {
         let serials = owners(&self.stages).map(|one| one.map_or(0, |one| one.serial));
         if self.combined.as_ref().is_none_or(|one| one.of != serials) {
             self.combined = None;
@@ -1137,7 +1147,7 @@ impl Pipeline {
                 Ok(made) => {
                     self.log = String::new();
                     let [values, points] = given(&made, &owners(&self.stages));
-                    let exe = Executable::of(made, next_serial(s));
+                    let exe = Executable::of(made, group.clone());
                     self.combined = Some(Combined { exe, of: serials, values, points });
                 }
                 Err(log) => {

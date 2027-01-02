@@ -66,7 +66,7 @@ const ROOM = Object.freeze({ name: 'gl' });
 const wrongAt = byte=>(byte < 0 ? '' : `wrong at byte ${byte}`);
 const NO_NAMES = Object.freeze([0]);
 /** A context's state past the module's own constants and the stack, which grows down from it. */
-export const STATE_AT = 192 * KB;
+export const STATE_AT = 208 * KB;
 /** The stack a shader is walked in (shader-language/mod.rs STACK). */
 const SHADER_STACK = 1024 * KB;
 /** @type {any} */

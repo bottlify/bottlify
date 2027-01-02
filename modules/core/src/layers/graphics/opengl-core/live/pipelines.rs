@@ -8,8 +8,11 @@
 //! page and the groups of its textures know it by its number: where a table is full another of twice
 //! its size follows it, and its numbers go on from there. The first is the state's own. Where no
 //! other fits the last is filled up, and before the next draw all are let go of: a draw is made for
-//! more time, never lost.
+//! more time, never lost. Those of a program that is gone are let go of before the next draw, and
+//! another is made in their place.
 use super::*;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
 
 pub const WORDS_EACH: usize = 256; // the key's length, the key, what its draws gather
 const TABLES: usize = 7;
@@ -24,8 +27,47 @@ pub struct Table {
     used: usize,
 }
 
+/// In the place of a key's length: one was here, and those looked for past it may be.
+const GONE: u32 = u32::MAX;
+
+/// What executables a share group has made, each of a number of its own, and the last that went, as
+/// their pipelines' keys name them: each context of the group looks at those since it last did, and
+/// one that has missed some lets all of its pipelines go.
+#[derive(Default)]
+pub struct Executables {
+    made: Cell<u32>,
+    ended: Cell<u32>,
+    gone: RefCell<Vec<u32>>,
+}
+const WENT: usize = 1024;
+
+impl Executables {
+    pub fn next(&self) -> u32 {
+        self.made.set(self.made.get() + 1);
+        self.made.get()
+    }
+
+    pub fn ends(&self, program: u32) {
+        let at = self.ended.get() as usize % WENT;
+        let mut gone = self.gone.borrow_mut();
+        if at < gone.len() { gone[at] = program; } else { gone.push(program); }
+        self.ended.set(self.ended.get().wrapping_add(1));
+    }
+
+    /// The last `count`, in order.
+    fn last(&self, count: usize) -> Vec<u32> {
+        let (now, gone) = (self.ended.get() as usize, self.gone.borrow());
+        let mut all: Vec<u32> = (1..=count)
+            .filter_map(|k| gone.get(now.wrapping_sub(k) % WENT).copied()).collect();
+        all.sort_unstable();
+        all
+    }
+}
+
 pub struct More {
     tables: [Table; TABLES],
+    /// How many programs had gone when this context last looked.
+    ended: u32,
     /// How many streams of vertices each reads, and bytes of parameters, of the first table.
     layouts: [[u32; 2]; FIRST],
     crowded: bool,
@@ -82,12 +124,67 @@ pub unsafe fn slots(s: &State, id: usize) -> *const u32 {
     *records.add(place * WORDS_EACH + WORDS_EACH - 1) as *const u32
 }
 
-/// Before a draw looks for its first: all are let go of where there was no room for more of them.
+/// Lets go of the pipelines of programs that went since the last look.
+unsafe fn let_go(s: &mut State, e: *mut encoder::Encoder) {
+    let Some(group) = glsl::executables(s) else { return };
+    let now = group.ended.get();
+    let count = now.wrapping_sub((*e).pipelines.ended) as usize;
+    if count == 0 { return; }
+    (*e).pipelines.ended = now;
+    if count > WENT { return all_go(s, e); }
+    let went = group.last(count);
+    let mut found = false;
+    for table in 0..TABLES {
+        let records = if table == 0 { s.as_mut_ptr().add(PIPELINES) } else { (*e).pipelines.tables[table].at };
+        if records.is_null() { break; }
+        let mut some = false;
+        for place in 0..FIRST << table {
+            let record = records.add(place * WORDS_EACH);
+            if matches!(*record, 0 | GONE) || ![1, 2].iter()
+                .any(|&k| went.binary_search(&*record.add(k)).is_ok()) { continue; }
+            some = true;
+            if !found {
+                // Those that wait are of its groups, and the groups of its textures.
+                drain(s);
+                forget_groups(s);
+                (*e).forget_pipeline();
+                found = true;
+            }
+            let id = place + (FIRST << table) - FIRST;
+            if slots(s, id) as u32 > 1 { emit(103, core::ptr::null(), id as u32, 0); }
+            *record = GONE;
+        }
+        // One with an empty place after it has nothing to be looked for past it: it is empty too.
+        // Twice, as the last place is before the first.
+        let places = FIRST << table;
+        for place in if some { 0..2 * places } else { 0..0 }.rev() {
+            let [here, next] = [place, place + 1].map(|k| records.add((k & (places - 1)) * WORDS_EACH));
+            if *here == GONE && *next == 0 {
+                *here = 0;
+                (*e).pipelines.tables[table].used -= 1;
+            }
+        }
+    }
+}
+
+unsafe fn forget_groups(s: &mut State) {
+    s[GROUPS..texture::NAMES].fill(0);
+    emit(15, s.as_ptr(), 0, 0);
+}
+
+/// Before a draw looks for its first: what no draw asks for again goes, and all do where there was
+/// no room for more of them.
 pub unsafe fn make_room(s: &mut State) {
     let e = s[buffer::PLAN] as *mut encoder::Encoder;
-    if e.is_null() || !(*e).pipelines.crowded { return; }
-    drain(s);
+    if e.is_null() { return; }
+    let_go(s, e);
+    if !(*e).pipelines.crowded { return; }
     glsl::lose("no room for another pipeline: all are let go of and made again");
+    all_go(s, e);
+}
+
+unsafe fn all_go(s: &mut State, e: *mut encoder::Encoder) {
+    drain(s);
     s[GROUPS..texture::NAMES].fill(0);
     emit(15, s.as_ptr(), 0, 1);
     (*e).pipelines.close();
@@ -111,15 +208,20 @@ pub unsafe fn find(s: &mut State, end: usize) -> Option<usize> {
             (*e).pipelines.crowded = true;
         }
         let records = if table == 0 { s.as_mut_ptr().add(PIPELINES) } else { (*e).pipelines.tables[table].at };
+        // The first place one went from, which another takes before an empty one.
+        let mut left = None;
         for step in 0..places {
             let place = (h + step) & (places - 1);
             let record = records.add(place * WORDS_EACH);
+            if *record == GONE { left = left.or(Some(place)); }
             if *record == 0 {
+                if full && left.is_none() { break; }
+                let place = left.unwrap_or(place);
+                let record = records.add(place * WORDS_EACH);
                 let id = place + places - FIRST;
-                if full { break; }
                 *record = words as u32;
                 core::ptr::copy_nonoverlapping(s.as_ptr().add(KEY), record.add(1), words);
-                if !e.is_null() { (*e).pipelines.tables[table].used += 1; }
+                if !e.is_null() && left.is_none() { (*e).pipelines.tables[table].used += 1; }
                 let made = emit(13, s.as_ptr(), 0, id as u32);
                 *record.add(WORDS_EACH - 1) = made;
                 return (made != 0).then_some(id);
