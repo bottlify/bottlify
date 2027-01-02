@@ -56,8 +56,8 @@ const program = bits=>widthProgram(bits, {
         w.call('ExitProcess', [step]);
         w.label(`ok${step}`);
     };
-    const pixel = (/** @type {number} */ x, /** @type {number} */ y,
-        /** @type {number} */ colour)=>{
+    /** @param {number} x @param {number} y @param {number} colour */
+    const pixel = (x, y, colour)=>{
         step++;
         w.call('GetPixel', [held('dc'), x, y]);
         w.keep('seen');

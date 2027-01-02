@@ -411,7 +411,8 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
     const stagedHere = (resource, backing)=>backing.inGuest && backing.guest !== null
         && resource.desc.Usage === D3D10_USAGE.STAGING;
     /** What a copy out of a staging resource reads where the program wrote it, for the side that
-     * makes it: by then the program may have written there again, or let go of it. @param {any} source @param {number} subresource @param {Box | null} box */
+     * makes it: by then the program may have written there again, or let go of it.
+     * @param {any} source @param {number} subresource @param {Box | null} box */
     const noteCopied = (source, subresource, box)=>{
         const backing = backingOf(source);
         if (!recorded || !(backing.lent || (stagedHere(source, backing) && !backing.due)))

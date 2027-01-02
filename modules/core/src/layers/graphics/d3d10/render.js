@@ -2546,7 +2546,8 @@ export function createRenderer(services){
     /** Whether a copy not played yet reads a range of a resource where the program writes it.
      * @param {any} resource @param {any} backing @param {number} address @param {number} length */
     const stillRead = (resource, backing, address, length)=>
-        (backing.lent === true || stagedHere(resource, backing)) && services.guest?.reading?.(address, length) === true;
+        (backing.lent === true || stagedHere(resource, backing))
+            && services.guest?.reading?.(address, length) === true;
 
     /** What a map answers, read before the next. */
     const MAPPED = { data: /** @type {Uint8Array | null} */ (null), rowPitch: 0,

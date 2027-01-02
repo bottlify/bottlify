@@ -25,6 +25,7 @@ export const NOWHERE = Object.freeze({ left: 0, top: 0, right: 0, bottom: 0 });
 const open = new WeakMap();
 
 /** @param {number} hr @returns {Opened} */
+// cold: a device context asked for.
 const refused = hr=>({ hr, address: 0, rowPitch: 0 });
 
 /**
