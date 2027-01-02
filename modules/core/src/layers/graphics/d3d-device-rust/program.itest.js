@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3DFMT_INDEX } from '../d3d8/constants.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED,

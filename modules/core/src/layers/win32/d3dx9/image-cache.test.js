@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3DX_DEFAULT, D3DX_FROM_FILE, createTextureLoader } from './texture.js';
-import { FMT, layoutOf } from './pixels.js';
+import { FMT, layoutOf } from './formats.js';
 import { deviceRig } from './device.fixture.js';
 import { writeDds } from './save-texture.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';

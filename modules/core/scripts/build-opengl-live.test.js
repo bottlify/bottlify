@@ -7019,6 +7019,23 @@ test('a dispatch reads the texture of its sampler, the one drawn into before it 
     assert.deepEqual(lost, []);
 });
 
+test('a uniform block declared and not read is the program\'s to ask about and to bind', async t=>{
+    const { js, gl, lost } = await glslPair(t);
+    const told = [js, gl].map(ctx=>{
+        const id = glslProgram(ctx, 'void main(){gl_Position=gl_Vertex;}', `#version 140
+            layout(std140) uniform Idle { vec4 a; } idle; layout(std140) uniform Read { vec4 r; };
+            out vec4 c; void main(){ c = r; }`);
+        const index = ctx.glGetUniformBlockIndex(id, 'Idle');
+        ctx.glUniformBlockBinding(id, index, 5);
+        ctx.glUseProgram(id);
+        ctx.glRectf(-1, -1, 1, 1);
+        return [index, ctx.glGetUniformBlockIndex(id, 'Read'), ctx.glGetError(),
+            ...ctx.glGetProgramiv(id, 0x8a36)];
+    });
+    assert.deepEqual(told, [[1, 0, 0, 2], [1, 0, 0, 2]]);
+    assert.deepEqual(lost, []);
+});
+
 test('patches are drawn by a tessellator alone, and its room is what the device says was asked',
     async t=>{
         const { js, gl, lost, fake } = await glslPair(t);
@@ -7138,8 +7155,8 @@ test('a draw through a geometry shader is four passes and a draw by what they co
     program(gl, 'gl_Layer = 1;');
     draws(gl, GL.LINES);
     gl.glFinish();
-    assert.match(lost.join(), /chooses a layer or a viewport/);
-    assert.equal(fake.count('drawIndexedIndirect'), 3);
+    assert.deepEqual(lost, []);
+    assert.equal(fake.count('drawIndexedIndirect'), 4, 'a window has no layers to choose from');
 });
 
 test('pixels are copied as with no program where the one in use has uniforms and writes a buffer',
@@ -8635,7 +8652,7 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
     {
         assert.equal(fake.count('draw'), 1);
         assert.ok(fake.of('createShaderModule')[0].descriptor.code
-            .includes(`bitcast<f32>(${floats(.75)[0]}u)`));
+            .includes('0.75f'));
     }
     upload([fs], spirvFixture('refuse_push'));
     for (let i = 0; i < 2; i++)
@@ -8769,7 +8786,7 @@ test('uniform block members and binding points match JS in direct and worker GL'
         [GL.VERTEX_SHADER, `#version 420
             ${common}
             layout(std140) uniform Frame { mat4 view; vec3 eye; float time; } frame;
-            uniform Ignored { float unused; };
+            layout(packed) uniform Ignored { float unused; };
             in vec4 pos;
             void main(){ gl_Position=frame.view*pos*frame.time+lamps[1].colors[0]; }`],
         [GL.FRAGMENT_SHADER, `#version 420
@@ -14736,7 +14753,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.INVALID_ENUM);
         await call('glFinish');
         assert.deepEqual(said, []);
-        // An image it does not write in a draw, which JavaScript does.
+        // An image whose unit has no texture: what is stored is kept nowhere.
         const source = '#version 420\nlayout(rgba8) uniform writeonly image1D kept;'
             + 'void main(){ imageStore(kept, 0, vec4(0.5)); }\0';
         bytes.set(new TextEncoder().encode(source), text);
@@ -14752,7 +14769,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: it has an image of one dimension/);
+        assert.match(said[0], /a shader's image: its unit has no texture/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{

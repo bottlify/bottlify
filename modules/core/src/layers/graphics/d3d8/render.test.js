@@ -29,7 +29,8 @@ import assert from 'node:assert/strict';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { createScratches } from '../../cache/scratch.js';
-import { deviceRooms, testHold, testScratch } from '../../cache/testing.fixture.js';
+import { testHold, testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import {
     D3DBLEND, D3DCLEAR, D3DCMP, D3DFMT, D3DFMT_INDEX, D3DFOG, D3DLIGHTTYPE, D3DLOCK, D3DMCS,
     D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTA, D3DTADDRESS, D3DTEXF, D3DTOP, D3DTS, D3DTSS,
@@ -40,12 +41,13 @@ import { IDENTITY, multiplyMatrices } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
 import {
     LIGHT_FLOATS, UNIFORM_AT, UNIFORM_FLOATS, colorToFloats, expandTexels, eyePosition,
-    gpuFormatOf, normalMatrixFor, normalMatrixOf, viewerDirection, HARDWARE_SAMPLER,
+    normalMatrixFor, normalMatrixOf, viewerDirection, HARDWARE_SAMPLER,
     filledIndices, indicesFrom, listIndices, packLight, pipelineStateOf, samplerFlagsOf,
     screenExtent, transformPosition, uniformBlock, uniformsOf, pixelUniformsOf, fogModeOf,
     fogOf, clipMaskOf, clipPlanesOf, isAffine, samplerDescriptorOf, stageCascade,
     describeConstants, describeDeclaration,
 } from './render.js';
+import { gpuFormatOf } from './kept-format.js';
 import { addressVariantOf, lodBiasOf } from './sampling.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';

@@ -23,9 +23,9 @@ import { linkedGraphics } from './worker.fixture.js';
  * A graphics worker opened with `rust`, asked to bring `api`.
  *
  * @param {import('./apis.js').RustAsked | undefined} rust @param {string} api
- * @param {{ fails?: boolean, shaders?: boolean, left?: string | null }} [how]
+ * @param {{ fails?: boolean }} [how]
  */
-async function brought(rust, api, { fails = false, shaders = false, left = null } = {}){
+async function brought(rust, api, { fails = false } = {}){
     const gpu = createFakeDevice();
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
@@ -51,13 +51,18 @@ async function brought(rust, api, { fails = false, shaders = false, left = null 
     {
         await linking.shows.call('graphics', 'rust', [rust]);
     }
-    await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
-    await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
-    const said = linking.told.filter(({ type })=>type === 'unloaded')
-        .map(({ message })=>message);
-    await served.close?.();
-    await linking.close();
-    return { loaded, said };
+    try
+    {
+        await linking.shows.call('graphics', 'bring', [api]);
+        await linking.shows.call('graphics', 'bring', [api]);
+        return { loaded, said: linking.told.filter(({ type })=>type === 'unloaded')
+            .map(({ message })=>message) };
+    }
+    finally
+    {
+        await served.close?.();
+        await linking.close();
+    }
 }
 
 test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL', async()=>{
@@ -69,27 +74,12 @@ test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL', async(
         }
         assert.deepEqual(await brought(rust, 'opengl'),
             { loaded: rust ? [] : ['opengl'], said: [] });
-        assert.deepEqual(await brought(rust, 'opengl', { shaders: true }),
-            { loaded: rust ? [] : ['opengl'], said: [] });
     }
-    assert.deepEqual(await brought(true, 'opengl', { shaders: true }),
-        { loaded: ['opengl'], said: [] }, 'asked for, it is there whatever the program asks');
-});
-
-test('by what is linked, OpenGL is in Rust unless Rust leaves some of it undrawn', async()=>{
-    assert.deepEqual(await brought(undefined, 'opengl', { shaders: true, left: 'an image' }),
-        { loaded: [], said: [] });
-    assert.deepEqual(await brought(undefined, 'd3d9', { left: 'an image' }),
-        { loaded: ['d3d9'], said: [] });
-    assert.deepEqual(await brought(true, 'opengl', { left: 'an image' }),
-        { loaded: ['opengl'], said: [] }, 'asked for, it is there whatever the program links');
 });
 
 test('one that says no, or names another, has none of it', async()=>{
     assert.deepEqual(await brought(false, 'opengl'), { loaded: [], said: [] });
-    assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
     assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
-    assert.deepEqual(await brought('direct3d9', 'd3d8'), { loaded: [], said: [] });
 });
 
 test('Direct3D 10 and 11 have no other: nothing is asked to be loaded in their place', async()=>{
@@ -97,8 +87,27 @@ test('Direct3D 10 and 11 have no other: nothing is asked to be loaded in their p
     {
         assert.deepEqual(await brought(rust, 'd3d10'), { loaded: [], said: [] }, `${rust}`);
     }
-    assert.deepEqual(await brought('direct3d10', 'd3d9'), { loaded: [], said: [] });
 });
+
+test('Direct3D 7 to 9 are in Rust whatever is asked but false, which only a test does', async()=>{
+    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d9', 'direct3d10', 'opengl']))
+    {
+        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        {
+            assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
+        }
+    }
+    assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
+});
+
+test('where the renderer of Direct3D 7 to 9 does not load it is an error: there is no other',
+    async()=>{
+        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        {
+            await assert.rejects(brought(undefined, api, { fails: true }),
+                new RegExp(`${api} is not drawn: .*renderer.wasm: 404`));
+        }
+    });
 
 test('asked for, it is loaded once, as a library is brought', async()=>{
     assert.deepEqual(await brought(true, 'd3d7'), { loaded: ['d3d7'], said: [] });

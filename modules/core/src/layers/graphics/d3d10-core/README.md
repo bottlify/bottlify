@@ -1,7 +1,7 @@
 # Direct3D 10 and 11 in Rust
 
 All that Direct3D 10 and 11 draw, in the graphics worker or, in a run without one, on the program's own
-thread (`../parts/direct3d10-drawn.js`). Nothing else draws them: the renderer in JavaScript
+thread (`../remote/direct3d10-here.js`). Nothing else draws them: the renderer in JavaScript
 (`../d3d10/render.js`) is the gates' reference.
 
 **Shaders and pipelines.** A compiled program of Shader Model 4 or 5 (DXBC) is translated into WGSL and
@@ -131,7 +131,7 @@ a frame, which waits for it.
 ## In a run
 
 `live.mjs` stands in the device (`../d3d10/device.js`) in the place of the renderer and of what it holds
-bound, on the side that plays (`../parts/direct3d10-drawn.js`). The objects and the rules of the API
+bound, on the side that plays (`../remote/plays-d3d10.js`). The objects and the rules of the API
 stay in JavaScript; each object has a number the core gives (`name`) and ends in the core as it ends
 there, but while a view sees it or, by Direct3D 11, while it is bound. The program's ring goes to the
 core as it is, the objects in it by number; a call beside it becomes the same record. What is bound

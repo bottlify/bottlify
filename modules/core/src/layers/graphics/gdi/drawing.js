@@ -19,7 +19,7 @@ import { unsmoothed } from '../../win32/gdi32/faces.js';
 import { nibOf, penWidth, unitOf } from '../../win32/gdi32/wide.js';
 import { paletteEntryToPixel } from '../../win32/gdi32/structs.js';
 import { DEFAULT_FONT } from './fonts.js';
-import { builtInGlyph, textExtent } from './glyphs.js';
+import { builtInGlyph } from './glyphs.js';
 import { bandsOf, rectsOf } from '../../win32/gdi32/regions.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { createGdiRaster } from './raster-rust/raster.js';
@@ -39,6 +39,10 @@ const BI_RLE8 = 1, BI_RLE4 = 2, BI_BITFIELDS = 3;
 const DIB_ID = 0xfffffffd, COPY_ID = 0xfffffffc, TILE_ID = 0xfffffffb,
     PICTURE_ID = 0xfffffffa;
 const NO_MASKS = Object.freeze([0, 0, 0]);
+/** @type {number[]} */
+const NO_COLOURS = [];
+/** @type {Rect} */
+const NOWHERE = Object.freeze({ left: 0, top: 0, right: 0, bottom: 0 });
 const NO_MOVE = Object.freeze({ left: 0, top: 0, root: null });
 const PATINVERT = 0x005a0049, DSTINVERT = 0x00550009;
 /** What a call that should have returned a COLORREF says when it failed. */
@@ -66,10 +70,37 @@ const rectInto = (to, k, rect)=>{
 };
 /** The pixel a GetPixel asks for. */
 const PIXEL = { left: 0, top: 0, right: 0, bottom: 0 };
+/** A figure filled and outlined. @type {{ fill?: boolean, stroke?: boolean }} */
+const WHOLE = Object.freeze({});
+/** The rings a figure can be made of: of more points than one.
+ * @param {{ x: number, y: number }[][]} rings */
+function figuresOf(rings){
+    for (const ring of rings)
+    {
+        if (ring.length < 2)
+        {
+            // cold: for a figure with a ring of one point, which draws nothing.
+            return rings.filter(one=>one.length > 1);
+        }
+    }
+    return rings;
+}
+/** The box of the call at hand. */
+const SHAPE = { left: 0, top: 0, right: 0, bottom: 0 };
+/** Two corners in either order as `SHAPE`. @param {number} left @param {number} top
+ * @param {number} right @param {number} bottom */
+const shapeOf = (left, top, right, bottom)=>{
+    SHAPE.left = Math.min(left, right);
+    SHAPE.top = Math.min(top, bottom);
+    SHAPE.right = Math.max(left, right);
+    SHAPE.bottom = Math.max(top, bottom);
+    return SHAPE;
+};
 /** What is bound for a surface of no area. */
 const ONE_PIXEL = Object.freeze({ width: 1, height: 1, pitch: 4, topDown: true, bitCount: 32,
     bytes: new Uint8Array(4) });
 /** The drawing state of a context that has none of its own, as a DirectDraw GetDC's. */
+// cold: once a GetDC of a surface.
 const defaultState = ()=>({ pen: 0, brush: 0, font: 0, textColor: 0, bkColor: WHITE,
     bkMode: OPAQUE, rop2: R2_COPYPEN, textAlign: 0, position: { x: 0, y: 0 } });
 
@@ -77,9 +108,18 @@ const defaultState = ()=>({ pen: 0, brush: 0, font: 0, textColor: 0, bkColor: WH
 const holds = (rect, x, y)=>x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 
 /** What holds every rectangle of some. @param {Rect[]} rects @returns {Rect} */
-const boxOf = rects=>rects.reduce((all, one)=>({ left: Math.min(all.left, one.left),
-    top: Math.min(all.top, one.top), right: Math.max(all.right, one.right),
-    bottom: Math.max(all.bottom, one.bottom) }));
+function boxOf(rects){
+    // cold: for a clip of several pieces, once it is set.
+    const box = { ...rects[0] };
+    for (let at = 1; at < rects.length; at++)
+    {
+        box.left = Math.min(box.left, rects[at].left);
+        box.top = Math.min(box.top, rects[at].top);
+        box.right = Math.max(box.right, rects[at].right);
+        box.bottom = Math.max(box.bottom, rects[at].bottom);
+    }
+    return box;
+}
 
 /** Whether a context's clip lets a pixel through. @param {any} context @param {number} x
  * @param {number} y */
@@ -97,11 +137,6 @@ function lets({ clip, clipRects }, x, y){
     }
     return false;
 }
-
-/** Two corners in either order as a rectangle. @returns {Rect} */
-const cornersInOrder = (/** @type {number} */ left, /** @type {number} */ top,
-    /** @type {number} */ right, /** @type {number} */ bottom)=>({ left: Math.min(left, right),
-    top: Math.min(top, bottom), right: Math.max(left, right), bottom: Math.max(top, bottom) });
 
 /**
  * The rectangle a line counts in a DC's bounds: both ends, grown for a geometric pen as Windows
@@ -121,6 +156,7 @@ function lineShape(pen, width, from, to){
             ? square ? Math.floor((inflate * 15 + 1) / 2) : inflate * 5
             : square ? inflate - Math.floor(inflate / 4) : Math.floor((inflate + 1) / 2);
     }
+    // cold: for a context that keeps its bounds.
     return { left: Math.min(from.x, to.x) - by, top: Math.min(from.y, to.y) - by,
         right: Math.max(from.x, to.x) + 1 + by, bottom: Math.max(from.y, to.y) + 1 + by };
 }
@@ -153,6 +189,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
                 { name: 'NoRoom' });
         }
         const buffer = bufferReaching(run.memory, at + bytes);
+        // cold: once a place, and a call asks for none of its own.
         return { at, word: at / 4, bytes, u8: new Uint8Array(buffer, at, bytes),
             words: new Uint32Array(buffer, at, bytes >>> 2) };
     };
@@ -236,6 +273,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
     /** @param {number} bytes */
     const copied = bytes=>{
         const at = lay(bytes);
+        // cold: for pixels that lie outside the run or in no one piece.
         return { at, u8: room.u8.subarray(at - room.at, at - room.at + bytes) };
     };
     /** The copy the call draws on, and the part of it to put back.
@@ -385,6 +423,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             run.give(/** @type {{ at: number }} */ (outgrown.pop()).at);
         }
         used = 0;
+        // cold: after a call that made copies.
         copies.size > 0 && copies.clear();
         drawnOn = null;
         clipToNothing = false;
@@ -429,14 +468,24 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
     /** `clipSeen` of a clip of several rectangles. @param {any} context */
     const piecesSeen = context=>{
         const { surface, clipRects } = context;
-        const on = apart(surface) ? surface.of : null;
-        const pieces = rectsOf(bandsOf(on ? clipRects.map((/** @type {Rect} */ one)=>
-            moved(one, on)).filter((/** @type {Rect} */ one)=>!isEmptyRect(one)) : clipRects));
+        /** @type {Rect[]} */
+        let seen = clipRects;
+        if (apart(surface))
+        {
+            seen = [];
+            for (const one of clipRects)
+            {
+                const there = moved(one, surface.of);
+                isEmptyRect(there) || seen.push(there);
+            }
+        }
+        const pieces = rectsOf(bandsOf(seen));
         context.pieces = pieces.length > 1 ? pieces : null;
-        context.seen = pieces.length > 0 ? boxOf(pieces) : { left: 0, top: 0, right: 0, bottom: 0 };
+        context.seen = pieces.length > 0 ? boxOf(pieces) : NOWHERE;
     };
     /** A rectangle of a view on the whole it is of, as much as is there.
      * @param {Rect} rect @param {{ left: number, top: number, root: any }} on */
+    // cold: once a clip is set on a window that hangs past the screen's edge.
     const moved = (rect, { left, top, root })=>({
         left: Math.max(0, rect.left + left), top: Math.max(0, rect.top + top),
         right: Math.min(root.width, rect.right + left),
@@ -533,8 +582,9 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
     /** @param {any} state */
     const colorsOfPalette = state=>{
         const palette = objects.get(state.palette ?? 0);
-        return palette?.type === 'palette'
-            ? palette.attributes.entries.map(paletteEntryToPixel) : [];
+        return palette?.type !== 'palette' ? NO_COLOURS
+            // cold: for a brush whose picture's table is indices into the palette.
+            : palette.attributes.entries.map(paletteEntryToPixel);
     };
     /** A picture that tiles, in a descriptor of its own: its word number.
      * @param {any} pattern @param {any} context @param {number} masks */
@@ -546,6 +596,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             return 0;
         }
         const at = layClear(f.TILE_BYTES);
+        // cold: for a brush of a picture, whose surface is made here too.
         const tile = room.words.subarray(at - room.at >>> 2, at - room.at + f.TILE_BYTES >>> 2);
         bindSurface(0, picture, TILE_ID, null, masks, null, tile);
         tile[f.TILE_TEXT] = context.state.textColor;
@@ -570,10 +621,10 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         }
         return tile > 0 || style !== BS_NULL;
     };
-    /**
-     * The pen selected, by the device.
-     * @param {any} context @returns {{ given: any, width: number, bare: boolean }}
-     */
+    /** The pen of the call at hand: gdi32's record, its width on the device, and whether it has a
+     * line but no ink. */
+    const pen = { given: /** @type {any} */ (DEFAULT_PEN), width: 1, bare: false };
+    /** The pen selected, by the device: into the command and `pen`. @param {any} context */
     const penInto = context=>{
         const record = objects.get(context.state.pen);
         const given = record?.type === 'pen' ? record.attributes : DEFAULT_PEN;
@@ -590,53 +641,84 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         words[f.pen_style] = given.style === PS_NULL ? PS_NULL : extended;
         words[f.pen_width] = width;
         words[f.pen_color] = given.color ?? 0;
-        if (nib)
+        pen.given = given;
+        pen.width = width;
+        pen.bare = false;
+        nib && nibInto(context, given, nib, unit.x, extended);
+        return pen;
+    };
+    /** What a wide pen has beside: its joins, its ink and its dashes.
+     * @param {any} context @param {any} given @param {NonNullable<ReturnType<typeof nibOf>>} nib
+     * @param {number} unit @param {number} extended */
+    const nibInto = (context, given, nib, unit, extended)=>{
+        MITER[0] = nib.miterLimit;
+        words[f.miter_limit] = MITER_WORD[0];
+        const by = given.brushStyle ?? BS_SOLID;
+        const ink = by === BS_SOLID ? null : objects.get(given.ink)?.attributes
+            ?? { style: by, color: given.color, hatch: given.hatch };
+        if (ink?.style === BS_NULL)
         {
-            MITER[0] = nib.miterLimit;
-            words[f.miter_limit] = MITER_WORD[0];
-            const by = given.brushStyle ?? BS_SOLID;
-            const ink = by === BS_SOLID ? null : objects.get(given.ink)?.attributes
-                ?? { style: by, color: given.color, hatch: given.hatch };
-            if (ink?.style === BS_NULL)
+            words[f.pen_style] = PS_NULL;
+            pen.bare = true;
+            return;
+        }
+        const tile = ink?.pattern ? tileOf(ink.pattern, context, f.pen_tile_masks) : 0;
+        if (tile > 0)
+        {
+            words[f.pen_hatch] = f.BITMAP_INK;
+            words[f.pen_color] = tile;
+            words[f.pen_tile_bytes] = f.TILE_BYTES;
+            words[f.pen_tile_ready] = 1;
+        }
+        else if (ink?.style === BS_HATCHED)
+        {
+            words[f.pen_hatch] = (ink.hatch ?? 0) + 1;
+            words[f.pen_color] = ink.color ?? 0;
+        }
+        if ((extended & PS_STYLE_MASK) === PS_USERSTYLE && nib.dashes)
+        {
+            const from = bind(f.dashes_lo, given.entries);
+            words[f.dash_count] = given.entries.length;
+            for (let k = 0; k < given.entries.length; k++)
             {
-                words[f.pen_style] = PS_NULL;
-                return { given, width, bare: true };
-            }
-            const tile = ink?.pattern ? tileOf(ink.pattern, context, f.pen_tile_masks) : 0;
-            if (tile > 0)
-            {
-                words[f.pen_hatch] = f.BITMAP_INK;
-                words[f.pen_color] = tile;
-                words[f.pen_tile_bytes] = f.TILE_BYTES;
-                words[f.pen_tile_ready] = 1;
-            }
-            else if (ink?.style === BS_HATCHED)
-            {
-                words[f.pen_hatch] = (ink.hatch ?? 0) + 1;
-                words[f.pen_color] = ink.color ?? 0;
-            }
-            if ((extended & PS_STYLE_MASK) === PS_USERSTYLE && nib.dashes)
-            {
-                const runs = given.entries.map((/** @type {number} */ one)=>
-                    Math.round(one * unit.x));
-                bind(f.dashes_lo, runs);
-                words[f.dash_count] = runs.length;
+                room.words[from + k] = Math.round(given.entries[k] * unit);
             }
         }
-        return { given, width, bare: false };
     };
-    /** Points in the command's array. @param {{ x: number, y: number }[]} points */
-    const pointsInto = points=>{
-        const at = lay(8 * points.length);
-        for (let k = 0, to = at - room.at >>> 2; k < points.length; k++)
+    /** Points in the command's array, one before them where there is one.
+     * @param {{ x: number, y: number }[]} points @param {{ x: number, y: number }} [first] */
+    const pointsInto = (points, first)=>{
+        const count = points.length + (first ? 1 : 0);
+        const at = lay(8 * count);
+        let to = at - room.at >>> 2;
+        if (first)
+        {
+            room.words[to++] = first.x;
+            room.words[to++] = first.y;
+        }
+        for (let k = 0; k < points.length; k++)
         {
             room.words[to++] = points[k].x;
             room.words[to++] = points[k].y;
         }
         address(f.points_lo, at);
-        words[f.points_bytes] = 8 * points.length;
-        words[f.point_count] = points.length;
+        words[f.points_bytes] = 8 * count;
+        words[f.point_count] = count;
         words[f.inputs_ready] = 1;
+    };
+    /** The points of several rings, one after another, and how many each has.
+     * @param {{ x: number, y: number }[][]} rings */
+    const ringsInto = rings=>{
+        if (rings.length === 1)
+        {
+            pointsInto(rings[0]);
+            return;
+        }
+        // cold: a figure of several rings, a letter's outline or a region's.
+        pointsInto(rings.flat());
+        // cold: the same.
+        bind(f.counts_lo, rings.map(one=>one.length));
+        words[f.ring_count] = rings.length;
     };
     /** Where a call draws: a corner and its extents, or the far corner for a shape.
      * @param {number} x @param {number} y @param {number} width @param {number} height */
@@ -700,10 +782,34 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         }
     };
     const bounded = (/** @type {any} */ context)=>context.state.boundsState === DCB_ENABLE;
-    /** By the shapes Windows counts, within the rectangle that holds the clip.
-     * @param {any} context @param {Rect[]} shapes */
-    const byShapes = (context, shapes)=>bounded(context)
-        && shapes.forEach(shape=>widen(context, intersectRect(shape, context.clip)));
+    /** The bounds widened by a shape as Windows counts it, within what holds the clip.
+     * @param {any} context @param {Rect} shape */
+    const byShape = (context, shape)=>widen(context, intersectRect(shape, context.clip));
+    /** The same by each triangle or rectangle of a gradient. @param {any} context
+     * @param {import('./contract.js').Vertex[]} vertices @param {number[][]} mesh */
+    const byMesh = (context, vertices, mesh)=>{
+        for (const corners of mesh)
+        {
+            const first = vertices[corners[0]];
+            shapeOf(first.x, first.y, first.x, first.y);
+            for (const index of corners)
+            {
+                const { x, y } = vertices[index];
+                shapeOf(Math.min(SHAPE.left, x), Math.min(SHAPE.top, y), Math.max(SHAPE.right, x),
+                    Math.max(SHAPE.bottom, y));
+            }
+            byShape(context, SHAPE);
+        }
+    };
+    /** And by each line of a stroke. @param {any} context
+     * @param {{ x: number, y: number }} from @param {{ x: number, y: number }[]} points */
+    const byLines = (context, from, points)=>{
+        for (const to of points)
+        {
+            byShape(context, lineShape(pen.given, pen.width, from, to));
+            from = to;
+        }
+    };
     /**
      * `draw`, the context's bounds widened by every pixel it writes, where it keeps them.
      * @param {string} api @param {any} context
@@ -725,6 +831,11 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         return answer;
     };
 
+    /** The font of the text at hand. @type {any} */
+    let lettersFont = DEFAULT_FONT;
+    /** Its metrics, and its letters. @type {import('./contract.js').TextMetrics} */
+    const letters = { ...FALLBACK_METRICS,
+        glyphs: (text, read, arg)=>fonts?.string(text, lettersFont, read, arg) };
     const stretchModeOf = (/** @type {any} */ context)=>context.state.stretchMode ?? BLACKONWHITE;
     /** @param {any} context @returns {import('./contract.js').TextMetrics} */
     const metricsOf = context=>{
@@ -735,8 +846,11 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         }
         const record = objects.get(context.state.font);
         const given = record?.type === 'font' ? record.attributes : DEFAULT_FONT;
-        const font = context.surface.bitCount <= 8 ? unsmoothed(given) : given;
-        return { ...cell, glyphs: (text, read, arg)=>fonts.string(text, font, read, arg) };
+        lettersFont = context.surface.bitCount <= 8 ? unsmoothed(given) : given;
+        letters.cellWidth = cell.cellWidth;
+        letters.cellHeight = cell.cellHeight;
+        letters.ascent = cell.ascent;
+        return letters;
     };
     /** A colour's call that answers one. @param {number} operation @param {any} context
      * @param {number} x @param {number} y @param {number} color @param {string} api */
@@ -772,7 +886,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         }
         brushInto(context);
         draw(api);
-        byShapes(context, [rect]);
+        bounded(context) && byShape(context, rect);
         return true;
     };
 
@@ -793,6 +907,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         release(hdc){
             const context = contextOf(hdc);
             context?.matches && run.give(context.matches);
+            // cold: a context's end.
             contexts.delete(hdc >>> 0);
             return context ? context.surface : null;
         },
@@ -818,11 +933,16 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
                 return false;
             }
             const bounds = surfaceBounds(context.surface);
-            const pieces = rects.map(rect=>intersectRect(rect, bounds))
-                .filter(rect=>!isEmptyRect(rect));
+            /** @type {Rect[]} */
+            const pieces = [];
+            for (const rect of rects)
+            {
+                const piece = intersectRect(rect, bounds);
+                isEmptyRect(piece) || pieces.push(piece);
+            }
             if (pieces.length <= 1)
             {
-                return this.setClipRect(hdc, pieces[0] ?? { left: 0, top: 0, right: 0, bottom: 0 });
+                return this.setClipRect(hdc, pieces[0] ?? NOWHERE);
             }
             context.clip = boxOf(pieces);
             context.clipRects = pieces;
@@ -871,7 +991,8 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         /** @param {number} hdc @param {number} x @param {number} y @param {number} color */
         setPixel(hdc, x, y, color){
             const context = contextOf(hdc);
-            const [left, top] = [x | 0, y | 0];
+            const left = x | 0;
+            const top = y | 0;
             if (!context || !lets(context, left, top))
             {
                 return CLR_INVALID;
@@ -1020,7 +1141,9 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             begin(f.PLG_BLT, context);
             sourceInto(origin, context);
             bits && maskInto(bits, context);
-            bind(f.info_lo, corners.slice(0, 3).flatMap(one=>[one.x, one.y]));
+            // cold: PlgBlt is one call in a program.
+            bind(f.info_lo, [corners[0].x, corners[0].y, corners[1].x, corners[1].y, corners[2].x,
+                corners[2].y]);
             words[f.info_ready] = 1;
             boxFrom(from.x, from.y, from.width, from.height);
             words[f.mask_x] = maskAt.x;
@@ -1038,12 +1161,16 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             begin(f.GRADIENT_FILL, context);
             const at = lay(16 * vertices.length);
             const view = new DataView(room.u8.buffer, at, 16 * vertices.length);
-            vertices.forEach(({ x, y, red, green, blue, alpha }, k)=>{
-                view.setInt32(16 * k, x, true);
-                view.setInt32(16 * k + 4, y, true);
-                [red, green, blue, alpha].forEach((value, channel)=>
-                    view.setUint16(16 * k + 8 + 2 * channel, value, true));
-            });
+            for (let k = 0, to = 0; k < vertices.length; k++, to += 16)
+            {
+                const vertex = vertices[k];
+                view.setInt32(to, vertex.x, true);
+                view.setInt32(to + 4, vertex.y, true);
+                view.setUint16(to + 8, vertex.red, true);
+                view.setUint16(to + 10, vertex.green, true);
+                view.setUint16(to + 12, vertex.blue, true);
+                view.setUint16(to + 14, vertex.alpha, true);
+            }
             address(f.points_lo, at);
             words[f.points_bytes] = 16 * vertices.length;
             words[f.point_count] = vertices.length;
@@ -1052,10 +1179,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             words[f.mode] = mode;
             words[f.inputs_ready] = 1;
             draw('GradientFill');
-            byShapes(context, mesh.map(one=>boxOf(one.map(index=>{
-                const { x, y } = vertices[index];
-                return { left: x, top: y, right: x, bottom: y };
-            }))));
+            bounded(context) && byMesh(context, vertices, mesh);
             return true;
         },
         /** @param {number} hdc @param {number} x @param {number} y @param {number} color
@@ -1088,7 +1212,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             words[f.rop] = rop;
             brushInto(context);
             const answer = draw('PatBlt') === 1;
-            byShapes(context, [cornersInOrder(x, y, x + width, y + height)]);
+            bounded(context) && byShape(context, shapeOf(x, y, x + width, y + height));
             return answer;
         },
         /** @param {number} hdc @param {Rect} rect @param {number} brush */
@@ -1120,14 +1244,14 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
          * @param {number} bottom */
         rectangle(hdc, left, top, right, bottom){
             const context = contextOf(hdc);
-            return context ? figure(f.RECTANGLE, context, cornersInOrder(left, top, right, bottom),
+            return context ? figure(f.RECTANGLE, context, shapeOf(left, top, right, bottom),
                 'Rectangle') : false;
         },
         /** @param {number} hdc @param {number} left @param {number} top @param {number} right
          * @param {number} bottom */
         ellipse(hdc, left, top, right, bottom){
             const context = contextOf(hdc);
-            return context ? figure(f.ELLIPSE, context, cornersInOrder(left, top, right, bottom),
+            return context ? figure(f.ELLIPSE, context, shapeOf(left, top, right, bottom),
                 'Ellipse') : false;
         },
         /**
@@ -1141,25 +1265,20 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         },
         /** @param {number} hdc @param {{ x: number, y: number }[][]} rings
          * @param {number} [fillMode] @param {{ fill?: boolean, stroke?: boolean }} [parts] */
-        polyPolygon(hdc, rings, fillMode, { fill = true, stroke = true } = {}){
+        polyPolygon(hdc, rings, fillMode, parts = WHOLE){
             const context = contextOf(hdc);
-            const figures = rings.filter(ring=>ring.length > 1);
+            const figures = figuresOf(rings);
             if (!context || figures.length === 0)
             {
                 return context !== null;
             }
             beginShape(figures.length === 1 ? f.POLYGON : f.POLY_POLYGON, context);
-            pointsInto(figures.flat());
-            if (figures.length > 1)
-            {
-                bind(f.counts_lo, figures.map(one=>one.length));
-                words[f.ring_count] = figures.length;
-            }
+            ringsInto(figures);
             words[f.fill_mode] = fillMode ?? f.ALTERNATE;
             words[f.pen_style] = PS_NULL;
-            stroke && penInto(context);
+            parts.stroke === false || penInto(context);
             brushInto(context);
-            if (!fill)
+            if (parts.fill === false)
             {
                 words[f.brush] = BS_NULL;
             }
@@ -1181,18 +1300,17 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             {
                 return false;
             }
-            const through = [context.state.position,
-                ...points.map(({ x, y })=>({ x: x | 0, y: y | 0 }))];
+            const from = context.state.position;
             beginShape(f.POLYLINE, context);
-            pointsInto(through);
-            const { given, width } = penInto(context);
-            if (given.style !== PS_NULL && through.length > 1)
+            pointsInto(points, from);
+            penInto(context);
+            if (pen.given.style !== PS_NULL && points.length > 0)
             {
                 draw('LineTo');
-                byShapes(context, points.map((to, k)=>lineShape(given, width, through[k],
-                    through[k + 1])));
+                bounded(context) && byLines(context, from, points);
             }
-            context.state.position = through[through.length - 1];
+            points.length > 0 && this.moveToEx(hdc, points[points.length - 1].x,
+                points[points.length - 1].y);
             return true;
         },
 
@@ -1245,12 +1363,6 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             }
             return answer;
         },
-        /** @param {number} hdc @param {string} text */
-        textExtent(hdc, text){
-            const context = contextOf(hdc);
-            const metrics = context && metricsOf(context);
-            return metrics ? { cx: textExtent(text, metrics), cy: metrics.cellHeight } : null;
-        },
 
         /** @param {number} hdc @param {any} request  `SetDibOptions` of dib.js */
         setDIBitsToDevice(hdc, request){
@@ -1287,8 +1399,8 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
             words[f.mode] = stretchModeOf(context);
             brushInto(context);
             const answer = draw('StretchDIBits') === 1 ? words[f.value] | 0 : 0;
-            byShapes(context, [cornersInOrder(xDest, yDest, xDest + destWidth,
-                yDest + destHeight)]);
+            bounded(context) && byShape(context, shapeOf(xDest, yDest, xDest + destWidth,
+                yDest + destHeight));
             return answer;
         },
         /** A picture of straight BGRA. @param {number} hdc @param {number} x @param {number} y
@@ -1371,6 +1483,7 @@ export function createGdiDrawing({ run, objects = { get: ()=>null }, metrics: me
         else if (!inRun(image.bits))
         {
             laid = copied(bytes);
+            // cold: for bits that lie outside the run.
             laid.u8.set(image.bits.subarray(offset));
         }
         direct || address(base + f.lo, laid?.at ?? image.bits.byteOffset + offset);

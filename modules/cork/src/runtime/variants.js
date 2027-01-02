@@ -20,7 +20,7 @@ import {
 import { regionMark } from '../emit/module.js';
 import { FrameFallback } from '../emit/module-options.js';
 import { keyOf } from './entries.js';
-import { flatAddressing, frameTableOf, framesHome } from './layout.js';
+import { NO_RUN, firstOffRun, frameTableOf, framesHome } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { PageRuns } from './page-runs.js';
 import { SharedSwitch } from './shared-code.js';
@@ -310,7 +310,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
 
     /**
      * Whether a host has written the frame table to more than flat addressing finds
-     * (`flatAddressing`): regions read each frame's entry from then on, and until then are
+     * (`firstOffRun`): regions read each frame's entry from then on, and until then are
      * made flat, with no table read. One-way: a run's table, once mapped, stays so. A layout
      * with no run (`inRun`) is read by its table from the start.
      */
@@ -352,6 +352,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             codeShared?.raise(SharedSwitch.PAST_RUN);
         }
     };
+    /** @type {Partial<import('./layout.js').FlatViews>} */
+    const flatViews = {};
     /**
      * A host wrote frames [from, to) (`Runtime.framesWritten`), as it tells page flags. Past
      * what flat addressing finds, the flat regions go as code written over does and regions
@@ -368,10 +370,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             runPassed();
         }
-        const { flat, at } = flatAddressing(memory, layout, from, to, settled);
-        if (!flat)
+        const at = firstOffRun(memory, layout, from, to, settled, flatViews);
+        if (at !== -1)
         {
-            framesMapped(at);
+            framesMapped(at === NO_RUN ? undefined : at);
         }
     };
     /** Everything mapped in the run has its memory, and will: the regions that test their
@@ -530,14 +532,30 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
     };
     // Set.forEach needs no iterator. Finish the scan before removing any records.
-    let heldAddress = 0;
     /** @type {RegionRecord[]} */
     let leaving = [];
     let heldSpan = 0;
+    /** By an address an access missed at, the regions that hold it, till one comes or goes.
+     * @type {Map<number, RegionRecord[]>} */
+    const heldBy = new Map();
+    const regionsMoved = ()=>{
+        if (heldBy.size > 0)
+        {
+            // cold: a region came or went
+            heldBy.clear();
+        }
+    };
+    /** @param {number} eip */
+    const findHolders = eip=>{
+        // cold: an address met for the first time since a region came or went
+        const holders = [...byPage.get(eip >>> 12) ?? []].filter(record=>
+            rt.facts.holds(record.facts, eip));
+        heldBy.set(eip, holders);
+        return holders;
+    };
     /** @param {RegionRecord} record */
     const countHeld = record=>{
-        if (record.ownWindows && !takesOpen(record)
-            || !rt.facts.holds(record.facts, heldAddress))
+        if (record.ownWindows && !takesOpen(record))
         {
             return;
         }
@@ -611,7 +629,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * more. Looked for a quarter of `tableWait` apart. */
     const askFlat = ()=>{
         if (tabled.size === 0 || settings.tableWait === 0 || mapped
-            || rt.corkRetired - flatAskedAt < settings.tableWait / 4)
+            || rt.retiredThen - flatAskedAt < settings.tableWait / 4)
         {
             return;
         }
@@ -650,9 +668,13 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             return runMissed(eip, mark);
         }
-        heldAddress = eip;
         heldSpan = Math.floor(rt.corkRetired / HELD_SPAN);
-        byPage.get(eip >>> 12)?.forEach(countHeld);
+        // A small routine is formed into a hundred regions, and the same few accesses miss.
+        const holders = heldBy.get(eip) ?? findHolders(eip);
+        for (let i = 0; i < holders.length; i++)
+        {
+            countHeld(holders[i]);
+        }
         if (leaving.length === 0)
         {
             return leaving;
@@ -801,7 +823,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         readsFaulted,
         precisionMissed,
         floatMissed,
-        askFlat, flatAgain, flatWanted, heldMissed, runMissed, heldWindow, seamStops, spansSeam,
+        askFlat, flatAgain, flatWanted, heldMissed, regionsMoved, runMissed,
+        heldWindow, seamStops, spansSeam,
         ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,

@@ -326,7 +326,6 @@ const EMPTY_BYTES = new Uint8Array(0);
  * @property {boolean} [twinCounts]
  *           What a query counts is told by a twin elsewhere (`countTold`).
  * @property {() => void} [occlusionCounted]
- * @property {NonNullable<import('./kernel.js').ContextKernel['programLinked']>} [linked]
  *           Told whenever a query's count is known, for a twin elsewhere (`countsKnown`).
  * @property {import('./processor-levels.js').ProcessorLevels} [levels]
  *           Where the processor path hands the levels no draw samples to the texel
@@ -843,7 +842,6 @@ export function createGlContext(options = {}){
             : null,
         twinCounts: options.twinCounts === true,
         countKnown: options.occlusionCounted ?? null,
-        programLinked: options.linked ?? null,
         queries: gpu?.beginQuery
             ? {
                 begin: query=>gpu.beginQuery(context, query),

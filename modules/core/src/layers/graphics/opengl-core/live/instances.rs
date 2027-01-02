@@ -16,6 +16,8 @@ pub const COUNT: usize = MASK + 1; // instances minus one, zero is the ordinary 
 pub const NATIVE: usize = COUNT + 1; // signed base for native drawIndexed
 const _: () = assert!(NATIVE < MIRROR);
 pub const EXTENDED: u32 = 1 << 31;
+/// Of a draw whose count is where `glsl_keep.rs` left it: the encoder tells it by arguments of 1.
+pub(super) const RECALLED: u32 = 1 << 30;
 
 pub unsafe fn packet(s: &mut State, at: usize) -> Option<()> {
     let ptr = s[buffer::PLAN] as *mut encoder::Encoder;

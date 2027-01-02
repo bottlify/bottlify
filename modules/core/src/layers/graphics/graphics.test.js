@@ -30,6 +30,7 @@ import { graphicsWin32 } from './win32.fixture.js';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
+import { bringDirect3D, guestInRun } from './guest-in-run.fixture.js';
 import { testSpanSets } from '../../system/byte-spans.fixture.js';
 
 await bringDrawingApis();
@@ -184,20 +185,10 @@ test('a Direct3D 9 object made by the module can write guest memory', async()=>{
     await graphicsModule.dispose();
 });
 
-/** Where a texture's locked bytes are written to and its surface reads from. */
-const RAM_BASE = 0x40000000;
-const RAM_SIZE = 1 << 16;
-
-/** @returns {{ ram: Uint8Array, readBytes: any, writeBytes: any }} */
-function ramMemory(){
-    const ram = new Uint8Array(RAM_SIZE);
-    return {
-        ram,
-        readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>
-            ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            ram.set(bytes, address - RAM_BASE),
-    };
+/** A program's RAM in a run's memory, an address its place there (`guestInRun`). */
+async function ramMemory(){
+    const { memory, whole, allocate, lent } = await guestInRun();
+    return { ...memory, ram: whole, given: { allocate, run: lent.run } };
 }
 
 const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
@@ -240,14 +231,16 @@ async function drawDxtTexture({ blocks, compressedTextures, createOptions }){
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set(blocks ? ['texture-compression-bc'] : []);
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const memory = ramMemory();
+    const memory = await ramMemory();
     /** @type {any} */
-    const config = { device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} } };
+    const config = { device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
+        ...memory.given };
     if (compressedTextures !== undefined)
     {
         config.compressedTextures = compressedTextures;
     }
     const api = await graphicsModule.create(config, await hostWith(memory));
+    await bringDirect3D(api);
     const d3d9 = api.create('d3d9', createOptions);
     const formatResult = d3d9.CheckDeviceFormat(0, D3DRTYPE.TEXTURE, D3DFMT.DXT1);
 
@@ -266,7 +259,7 @@ async function drawDxtTexture({ blocks, compressedTextures, createOptions }){
     /** @type {{ pBits?: number }} */
     const locked = {};
     assert.equal(await texture.texture.LockRect(0, locked, null, 0), D3D_OK);
-    memory.ram.set(new Uint8Array(8).fill(3), /** @type {number} */ (locked.pBits) - RAM_BASE);
+    memory.ram.set(new Uint8Array(8).fill(3), /** @type {number} */ (locked.pBits));
     assert.equal(texture.texture.UnlockRect(0), D3D_OK);
 
     assert.equal(device.SetTexture(0, texture.texture), D3D_OK);
@@ -284,7 +277,7 @@ async function drawDxtTexture({ blocks, compressedTextures, createOptions }){
     return { gpu, formatResult };
 }
 
-test('compressedTextures off decodes a DXT texture to bgra8unorm, whatever the adapter offers',
+test('compressedTextures off decodes a DXT texture to rgba8unorm, whatever the adapter offers',
     async()=>{
         // The way out for a GPU that takes blocks badly: the adapter's own feature
         // bit does not turn them on past the configuration (module.js,
@@ -296,9 +289,11 @@ test('compressedTextures off decodes a DXT texture to bgra8unorm, whatever the a
         assert.equal(formatResult, D3D_OK, 'DXT1 is a legal format whatever the flag says');
         const uploaded = gpu.of('createTexture').find((/** @type {any} */ c)=>
             c.descriptor.label === 'texture');
-        assert.equal(uploaded.descriptor.format, 'bgra8unorm',
+        assert.equal(uploaded.descriptor.format, 'rgba8unorm',
             'the flag is off, so the surface decodes even though the adapter can sample blocks');
-        assert.equal(gpu.of('copyBufferToTexture').length, 0, 'no BC blocks were staged');
+        assert.deepEqual(gpu.of('writeTexture').filter((/** @type {any} */ c)=>
+            c.destination.texture === uploaded.texture).map((/** @type {any} */ c)=>
+            c.bytes.length), [4 * 4 * 4], 'its texels went up, not its blocks');
         await graphicsModule.dispose();
     });
 
@@ -310,9 +305,9 @@ test('the adapter\'s block-compression capability and the configuration together
         c.descriptor.label === 'texture');
     assert.equal(bc.descriptor.format, 'bc1-rgba-unorm',
         'asked for, and a device whose adapter samples blocks keeps them');
-    assert.ok(withBlocks.gpu.of('copyBufferToTexture')
-        .some((/** @type {any} */ c)=>c.destination.texture === bc.texture),
-    'the level travelled through staging, undecoded');
+    assert.ok(withBlocks.gpu.of('writeTexture').some((/** @type {any} */ c)=>
+        c.destination.texture === bc.texture && c.bytes.every((/** @type {number} */ b)=>b === 3)),
+    'the level went as the program wrote it, undecoded');
     await graphicsModule.dispose();
 
     const withoutFeature = await drawDxtTexture({ blocks: false, compressedTextures: true });
@@ -320,14 +315,14 @@ test('the adapter\'s block-compression capability and the configuration together
         'still legal: the format never depended on the adapter feature');
     const decoded = withoutFeature.gpu.of('createTexture').find((/** @type {any} */ c)=>
         c.descriptor.label === 'texture');
-    assert.equal(decoded.descriptor.format, 'bgra8unorm',
+    assert.equal(decoded.descriptor.format, 'rgba8unorm',
         'asked for, but the adapter cannot sample blocks: the surface decodes');
     await graphicsModule.dispose();
 });
 
 test('a DXT texture stays blocks where the adapter takes them, asked or not', async()=>{
     for (const [blocks, format] of /** @type {const} */ ([[true, 'bc1-rgba-unorm'],
-        [false, 'bgra8unorm']]))
+        [false, 'rgba8unorm']]))
     {
         const { gpu } = await drawDxtTexture({ blocks });
         assert.equal(gpu.of('createTexture').find((/** @type {any} */ c)=>
@@ -347,7 +342,7 @@ test('a per-call compressedTextures override cannot turn BC on for a device with
         assert.equal(formatResult, D3D_OK, 'still legal: the format never depended on the feature');
         const decoded = gpu.of('createTexture').find((/** @type {any} */ c)=>
             c.descriptor.label === 'texture');
-        assert.equal(decoded.descriptor.format, 'bgra8unorm',
+        assert.equal(decoded.descriptor.format, 'rgba8unorm',
             'the override asked for blocks, but the adapter cannot sample them: it decodes');
         await graphicsModule.dispose();
     });
@@ -362,11 +357,13 @@ test('Direct3D 10 is handed block compression as 8 and 9 are, the guest clock an
     {
         const gpu = createFakeDevice();
         /** @type {any} */ (gpu.device).features = new Set(features);
+        const { memory, lent: { run } } = await guestInRun();
         const api = await graphicsModule.create({
-            device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
+            device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }, run,
             compressedTextures: true,
             guestNow: ()=>1234,
-        }, await hostWith(fakeMemory()));
+        }, await hostWith(memory));
+        await bringDirect3D(api);
         const { options } = api.create('d3d10');
         const granted = features.length > 0;
         assert.equal(options.compressedTextures, granted, 'block compression');
@@ -548,21 +545,17 @@ test('a Direct3D 8 and 9 device made by the module watches its buffers\' writes 
     /** @type {number[][]} */
     const watched = [];
     const memory = {
-        ...ramMemory(),
+        ...await ramMemory(),
         watchWrites: (/** @type {number} */ address, /** @type {number} */ length)=>{
             watched.push([address, length]);
             return { take: ()=>[], sets: testSpanSets };
         },
     };
-    let free = RAM_BASE;
     const api = await graphicsModule.create({
         device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-        allocate: (/** @type {number} */ bytes)=>{
-            const at = free;
-            free += (bytes + 0xfff) & ~0xfff;
-            return at;
-        },
+        ...memory.given,
     }, await hostWith(memory));
+    await bringDirect3D(api);
     for (const name of ['d3d8', 'd3d9'])
     {
         /** @type {{ device?: any }} */
@@ -599,7 +592,7 @@ test('a dynamic buffer moved onto another of its storages uploads what is writte
     /** Each page's writes, counted. @type {Map<number, number>} */
     const writes = new Map();
     const memory = {
-        ...ramMemory(),
+        ...await ramMemory(),
         watchWrites: ()=>{
             /** @type {Map<number, number>} */
             const seen = new Map();
@@ -624,21 +617,17 @@ test('a dynamic buffer moved onto another of its storages uploads what is writte
     };
     /** @param {number} address @param {number} length @param {number} value */
     const write = (address, length, value)=>{
-        memory.ram.fill(value, address - RAM_BASE, address - RAM_BASE + length);
+        memory.ram.fill(value, address, address + length);
         for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
         {
             writes.set(page, (writes.get(page) ?? 0) + 1);
         }
     };
-    let free = RAM_BASE;
     const api = await graphicsModule.create({
         device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-        allocate: (/** @type {number} */ bytes)=>{
-            const at = free;
-            free += (bytes + 0xfff) & ~0xfff;
-            return at;
-        },
+        ...memory.given,
     }, await hostWith(memory));
+    await bringDirect3D(api);
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(api.create('d3d9').CreateDevice({
@@ -688,9 +677,11 @@ test('a lost GPU loses every Direct3D 8 and 9 device made on it', async()=>{
     gpuDevice.lost = new Promise(resolve=>{
         lose = resolve;
     });
+    const memory = await ramMemory();
     const api = await graphicsModule.create({
-        device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-    }, await hostWith(ramMemory()));
+        device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }, ...memory.given,
+    }, await hostWith(memory));
+    await bringDirect3D(api);
     const parameters = {
         swapEffect: 1, backBufferCount: 1, backBufferWidth: 4, backBufferHeight: 4,
         backBufferFormat: D3DFMT.X8R8G8B8,
@@ -726,9 +717,11 @@ test('a GPU device the host destroys does not lose the program\'s devices', asyn
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
     gpuDevice.lost = Promise.resolve({ reason: 'destroyed', message: '' });
+    const memory = await ramMemory();
     const api = await graphicsModule.create({
-        device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-    }, await hostWith(ramMemory()));
+        device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }, ...memory.given,
+    }, await hostWith(memory));
+    await bringDirect3D(api);
     await gpuDevice.lost;
     await Promise.resolve();
     /** @type {{ device?: any }} */
@@ -764,10 +757,11 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
     let memoryOfGone = new WeakRef({});
     await (async()=>{
         const module = createGraphicsModule();
-        const memory = ramMemory();
+        const memory = await ramMemory();
         memoryOfGone = new WeakRef(memory);
         const gone = await module.create({ device: { device: gpu.device, queue: gpu.queue,
-            presentTo: ()=>{} } }, await hostWith(memory));
+            presentTo: ()=>{} }, ...memory.given }, await hostWith(memory));
+        await bringDirect3D(gone);
         // One that draws: its backend asks things of the device too.
         assert.equal(gone.create('d3d9').CreateDevice({ swapEffect: 1, backBufferCount: 1,
             backBufferWidth: 4, backBufferHeight: 4, backBufferFormat: D3DFMT.X8R8G8B8 },
@@ -775,9 +769,11 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
         await module.dispose();
     })();
     const staying = createGraphicsModule();
+    const own = await ramMemory();
     const api = await staying.create({
-        device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-    }, await hostWith(ramMemory()));
+        device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }, ...own.given,
+    }, await hostWith(own));
+    await bringDirect3D(api);
     await new Promise(done=>setImmediate(done));
     gc();
     // By its presence: a message that shows the memory is the memory's size.
@@ -1276,7 +1272,10 @@ test('the display\'s gamma ramp is the run\'s: a device\'s goes with the machine
             device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
             presentTo: (/** @type {any} */ frame)=>presenter.show(frame),
         };
-        const api = await graphicsModule.create({ presenter, device }, await hostWith(ramMemory()));
+        const memory = await ramMemory();
+        const api = await graphicsModule.create({ presenter, device, ...memory.given },
+            await hostWith(memory));
+        await bringDirect3D(api);
         /** @param {(index: number) => number} entry */
         const rampOf = entry=>{
             const channel = Uint16Array.from({ length: 256 }, (_, index)=>entry(index));

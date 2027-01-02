@@ -239,6 +239,8 @@ export class NotInMemory extends Error {
 }
 
 const nothing = ()=>{};
+/** What a walk of a map that is empty goes over, with no walker made. @type {readonly never[]} */
+const NO_RANGES = [];
 /** @param {import('@bottlify/cellar').Frames} space */
 const settleSpace = space=>{
     space.settle();
@@ -316,7 +318,7 @@ const UNMAPPED = -(2 ** 30);
  */
 
 /**
- * @typedef {{ quiet: import('@bottlify/cellar').Quiet, slot: number, enter: () => void,
+ * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
  *     single: () => boolean, leave: () => void, aside: () => void, back: () => void,
  *     outside: <T>(work: () => T) => T, close: () => void, holdTurn: () => void,
  *     endTurn: () => void, turnHeld: () => boolean, clear: () => boolean,
@@ -366,7 +368,6 @@ function sectionOf(memory, at, open){
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
-        slot,
         users: 1,
         single: ()=>depth === 1,
         // The host's own code outside a call of the program - a control painted after an await -
@@ -780,7 +781,7 @@ export function createCorkHost(config){
         }
     }
     const { createEngine, ownLayout, pagesFor, Tables, STATE_BLOCK_SIZE, interpret, blockState,
-        eflagsOf, setEflags, WasmExit, executorLayout, executorBytes, executorTablesBytes,
+        eflagsOf, setEflags, WasmExit, Hosts, executorLayout, executorBytes, executorTablesBytes,
         tablesSize,
         blockFields, STATE_SPARE_AT, STATE_HELD } = engine;
     if (!(executor >= 0 && executor < executors))
@@ -1590,7 +1591,7 @@ export function createCorkHost(config){
             }
             else
             {
-                frames.locked(()=>markFrameClosed(frameTable(), nullFrame, frame, closed));
+                frames.locked(markFrameClosed, frameTable(), nullFrame, frame, closed);
             }
         }
         runtime.framesWritten?.(frameOf(from), Math.ceil(to / 0x10000));
@@ -2156,8 +2157,8 @@ export function createCorkHost(config){
                     closed = true;
                 }
             }
-            opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
-                closed));
+            opened.locked(markFrameClosed, frameTable(), engine.nullFrameOf(layout), frame,
+                closed);
         }
         runtime.framesWritten?.(first, end);
     };
@@ -2561,6 +2562,22 @@ export function createCorkHost(config){
     const rangePins = new Map();
     /** Thread stacks named (`nameStack`), and those whose frames lie in several rows. */
     const stacksNamed = { all: 0, apart: 0 };
+    /** Who `unbackRange` is unmapping for. @type {string | undefined} */
+    let unbackedBy;
+    /** One it unmapped. @param {number} frame */
+    const frameFreed = frame=>{
+        counts(unbackedBy)[1]++;
+        for (const { taken } of requests)
+        {
+            taken.delete(frame);
+        }
+        letCodeGo(frame * 0x10000, 0x10000);
+        // The next owner sets its pages' access itself: none is kept closed.
+        const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
+        closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
+    };
+    const frameStays = (/** @type {number} */ frame)=>
+        lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);
     /**
      * Unmaps the space's whole frames in [from, to): each at once, its pages closed, its
      * page given back once no thread holds the delta it loaded (Cellar's quiet). A frame
@@ -2570,8 +2587,7 @@ export function createCorkHost(config){
      */
     const unbackRange = (from, to, caller)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
-        for (const [low, high] of rangePins)
+        for (const [low, high] of rangePins.size > 0 ? rangePins : NO_RANGES)
         {
             const start = Math.max(low, Math.ceil(from / 65536) * 65536);
             const end = Math.min(high, Math.floor(to / 65536) * 65536);
@@ -2591,22 +2607,10 @@ export function createCorkHost(config){
         }
         const low = Math.ceil(from / 0x10000);
         const high = Math.floor(to / 0x10000);
-        /** @param {number} frame */
-        const done = frame=>{
-            counts(caller)[1]++;
-            for (const { taken } of requests)
-            {
-                taken.delete(frame);
-            }
-            letCodeGo(frame * 0x10000, 0x10000);
-            // The next owner sets its pages' access itself: none is kept closed.
-            closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
-        };
-        const pinned = (/** @type {number} */ frame)=>
-            lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);
+        unbackedBy = caller;
         /** The clean frames of the ranges unmapped, which nothing was charged for. */
         let clean = 0;
-        for (const [first, range] of sourced)
+        for (const [first, range] of sourced.size > 0 ? sourced : NO_RANGES)
         {
             const start = Math.max(first, low);
             const end = Math.min(range.end, high);
@@ -2614,7 +2618,7 @@ export function createCorkHost(config){
             {
                 // A part of it: the clean ones among them, by Cellar's count of the space's.
                 const before = opened.uncharged();
-                const unmapped = unmapBacked(start, end, done, pinned);
+                const unmapped = unmapBacked(start, end, frameFreed, frameStays);
                 const left = before - opened.uncharged();
                 Atomics.sub(range.clean, range.cleanAt, left);
                 giveGuestRam((unmapped - left) * 0x10000);
@@ -2631,7 +2635,7 @@ export function createCorkHost(config){
                 }
             }
         }
-        giveGuestRam((unmapBacked(low, high, done, pinned) - clean) * 0x10000);
+        giveGuestRam((unmapBacked(low, high, frameFreed, frameStays) - clean) * 0x10000);
     };
     /**
      * Unmaps the backed frames of [first, end): `done` is told each frame unmapped,
@@ -3289,11 +3293,20 @@ export function createCorkHost(config){
     // layer's feed forms the candidate before the next slice, instead of the
     // whole first pass running interpreted ahead of the translator.
     let feedDue = false;
-    // A hot note under the frame feed: the interpreter yields so the translator
-    // can run, but the slice does NOT end -- the loop below feeds and carries on
-    // with what is left of the budget. A loading phase is one long frame, so a
-    // frame-boundary feed alone would run the whole load interpreted.
-    let translateDue = false;
+    /** What is this host's own before a slice begins in wasm (`Hosts`): kept in the word wasm looks
+     * at, and in no variable here. */
+    const hosts = wasmTier?.slices ?? new Int32Array(1);
+    /** @param {number} bit */
+    const asks = bit=>(hosts[0] & bit) !== 0;
+    /** @param {number} bit @param {boolean} on */
+    const ask = (bit, on)=>{
+        hosts[0] = on ? hosts[0] | bit : hosts[0] & ~bit;
+    };
+    /** Something waits to be translated, in the middle of a slice: the interpreter yields and the
+     * slice goes on with what is left of it. A loading phase is one long frame, and would run
+     * interpreted to its end if a frame's end alone asked the translator. */
+    const isTranslateDue = ()=>asks(Hosts.TRANSLATE);
+    const translateSoon = ()=>ask(Hosts.TRANSLATE, true);
     // The interpreter's count at the last in-slice feed: a feed waits for
     // FEED_MIN_STEPS interpreted instructions after it, so a loader that meets
     // a new start every few instructions does not translate on every one.
@@ -3323,7 +3336,7 @@ export function createCorkHost(config){
     // the entry point after boot.
     // Another executor's threads are placed in its block by the process: it
     // never starts from the entry vector.
-    let entered = executor !== 0;
+    ask(Hosts.START, executor === 0);
     /** @type {import('./faults.js').GuestFault | null} */
     let lastFault = null;
     /**
@@ -3395,7 +3408,7 @@ export function createCorkHost(config){
         {
             blockView.setUint32(inBlock.eip, value >>> 0, true);
         }
-        entered = true;
+        ask(Hosts.START, false);
     };
     const x87Top = ()=>block[inBlock.x87Top] & 7;
     /** @param {number} index */
@@ -4157,6 +4170,9 @@ export function createCorkHost(config){
     // A region is formed of the code that ran: what these counts have seen a jump to,
     // which their halving keeps (`halveCounts`).
     const translateFirst = corkConfig?.translateFirst === true;
+    // Each slice is looked at, or is begun for what it forms at its end.
+    ask(Hosts.TOOL, timings || trace !== undefined || translateFirst
+        || corkConfig?.feed === 'slice' || runtime.slicesSeen?.() === true);
     // Where code is translated before it runs, none has: a region has all it reaches.
     translateFirst || runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0,
         hotCounts === wasmTier?.hotCounts ? { at: hotCounts.byteOffset, mask: HOT_MASK } : null);
@@ -4236,7 +4252,7 @@ export function createCorkHost(config){
         // loader's long stretch -- it ran interpreted to its end.
         if (notedSinceFeed && feedLate())
         {
-            translateDue = true;
+            translateSoon();
         }
     };
 
@@ -4452,7 +4468,7 @@ export function createCorkHost(config){
         // far side of. A recorded trap has to leave so the handler can move
         // eip or stop the machine; an address with an entry is translated code
         // and a different register file.
-        shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || translateDue || hooks.once
+        shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || isTranslateDue() || hooks.once
             || broughtLate
             || ((long ? interpreter.rflags : interpreter.eflags) & TF) !== 0
             || runtime.entryOf(long ? Number(interpreter.rip) : interpreter.eip, x87Top()) >= 0,
@@ -4580,7 +4596,7 @@ export function createCorkHost(config){
         // range here may have made its start hot and the feed due, and a range
         // that retired nothing would be a forced step.
         let first = true;
-        while (first || (!isFeedDue() && !translateDue))
+        while (first || (!isFeedDue() && !isTranslateDue()))
         {
             const left = budget - retired - (runtime.work() - worked >>> 0);
             if (left <= 0)
@@ -4588,7 +4604,7 @@ export function createCorkHost(config){
                 break;
             }
             // A candidate is waiting: back after the feed's spacing, to feed it.
-            const code = tier.run(first && (feedDue || translateDue) ? 1
+            const code = tier.run(first && (feedDue || isTranslateDue()) ? 1
                 : notedSinceFeed ? Math.min(left, FEED_MIN_STEPS) : left);
             first = false;
             const ran = tier.retired();
@@ -4597,7 +4613,7 @@ export function createCorkHost(config){
             const at = eip();
             if (notedSinceFeed && feedLate())
             {
-                translateDue = true;
+                translateSoon();
             }
             if (code === WasmExit.HOT || code === WasmExit.ENTRY)
             {
@@ -4636,6 +4652,11 @@ export function createCorkHost(config){
     /** The thread followed from a host call (`watchThread`). @type {import('./watched-thread.js')
      *     .Watched | null} */
     let watched = null;
+    /** @param {import('./watched-thread.js').Watched | null} thread */
+    const watchStack = thread=>{
+        watched = thread;
+        ask(Hosts.WATCHED, thread !== null);
+    };
     const registerWords = new Uint32Array(stateBuffer, layout.regs, long ? 32 : 8);
     const onWatchedStack = ()=>{
         const at = registerWords[long ? 8 : 4];
@@ -4663,7 +4684,7 @@ export function createCorkHost(config){
     /** Another executor may take the thread from here, which follows none (`watchThread`). */
     const losesSight = ()=>{
         const { has } = /** @type {import('./watched-thread.js').Watched} */ (watched);
-        watched = null;
+        watchStack(null);
         has();
     };
     /**
@@ -4675,7 +4696,7 @@ export function createCorkHost(config){
     const stepWatched = thread=>{
         if (thread.left-- <= 0 || movesUnseen(followedByte, long))
         {
-            watched = null;
+            watchStack(null);
             thread.has();
             return 0;
         }
@@ -4691,7 +4712,7 @@ export function createCorkHost(config){
         }
         if (watched === thread && registerIn(thread.from, thread.to))
         {
-            watched = null;
+            watchStack(null);
             thread.has();
         }
         return ran;
@@ -5026,17 +5047,17 @@ export function createCorkHost(config){
      *     asked for: a region looks at its budget where it loops or leaves
      * @returns {number}
      */
-    const runSlice = (maxInstructions, exact = false)=>runSlices(maxInstructions, 0, exact);
+    const runSlice = (maxInstructions, exact = false)=>runSlices(maxInstructions, false, exact);
     /**
      * The same, and more of them while the thread may go on (`counted`), nothing is this host's
-     * to do and the clock is before `until`: what all of them ran. One slice where that is 0.
-     * @param {number} maxInstructions @param {number} until @param {boolean} [exact]
+     * to do and the clock is before `slicesUntil`: what all of them ran.
+     * @param {number} maxInstructions @param {boolean} many @param {boolean} [exact]
      */
-    const runSlices = (maxInstructions, until, exact = false)=>{
+    const runSlices = (maxInstructions, many, exact = false)=>{
         followPlays();
         if (!exact && mayRunWhole())
         {
-            const ran = slicesThere(maxInstructions, until);
+            const ran = slicesThere(maxInstructions, many);
             if (ran >= 0)
             {
                 return ran;
@@ -5089,7 +5110,7 @@ export function createCorkHost(config){
         }
     };
     /** `whole_slices` of the module, where slices may be run whole there. */
-    /** @type {((asked: number, until: number) => number) | null} */
+    /** @type {((asked: number, many: number) => number) | null} */
     let wholeSlices = null;
     /** After a slice here: the next may be whole in wasm, and what changes till then is seen by
      * the words looked at there (`host_first`) or by `mayRunWhole`. */
@@ -5131,25 +5152,26 @@ export function createCorkHost(config){
     const tellSection = module=>{
         if (section === null)
         {
-            module.configureSection(0, 0, 0);
+            module.configureSection(0);
             return true;
         }
         if (framesMemory !== memory || toldAt === 0)
         {
             return false;
         }
-        module.configureSection(section.quiet.at, section.slot, toldAt);
+        module.configureSection(toldAt);
         return true;
     };
     /** Whether the next slice begins in wasm: what this host keeps in variables says nothing is
      * its own to do first. */
     const mayRunWhole = ()=>{
-        if (wholeSlices === null || depth >= 0 || waitedAt >= 0)
+        ask(Hosts.CLOSED, false);
+        if (hosts[0] !== 0 || wholeSlices === null || depth >= 0 || waitedAt >= 0)
         {
             return false;
         }
         const loose = looseOnRun();
-        if (hostsSlice(loose) || runSeen === RUN_AWAY && executor === 0)
+        if (runSeen === RUN_AWAY && (loose || executor === 0))
         {
             return false;
         }
@@ -5161,16 +5183,15 @@ export function createCorkHost(config){
         readyRounds(loose);
         const words = /** @type {Int32Array} */ (sliceWords);
         words[engine.Slices.TIMED] = runtime.readyEnds?.() === true ? 1 : 0;
-        words[engine.Slices.HOSTS] = 0;
         return true;
     };
     /**
      * Slices begun in wasm and, where nothing there is the host's, ended there (`whole_slices`):
      * what they ran, the last gone on with here where it is; or -1 where the first is the host's
      * from its begin.
-     * @param {number} maxInstructions @param {number} until
+     * @param {number} maxInstructions @param {boolean} many
      */
-    const slicesThere = (maxInstructions, until)=>{
+    const slicesThere = (maxInstructions, many)=>{
         const words = /** @type {Int32Array} */ (sliceWords);
         const { Slices, WholeSlice } = engine;
         frames?.settle();
@@ -5180,11 +5201,12 @@ export function createCorkHost(config){
         sliceCells[depth] = 0;
         section?.byWasm(true);
         const callsThen = runtime.callsWaiting?.() ?? 0;
+        const crossings = trapCrossings;
         let inside = true, hosted = true, ran = 0;
         try
         {
             const how = /** @type {NonNullable<typeof wholeSlices>} */ (wholeSlices)(
-                maxInstructions, until);
+                maxInstructions, many ? 1 : 0);
             hosted = how === WholeSlice.HOSTS_ON;
             inside = hosted || how === WholeSlice.INSIDE;
             begunSeen = words[Slices.BEGUN];
@@ -5203,7 +5225,7 @@ export function createCorkHost(config){
             foldSlices();
             followRun();
             const before = sliceWork;
-            ran = runSliceInside(maxInstructions, false, pending);
+            ran = goOnFrom(maxInstructions, pending, crossings);
             sliceWork += before;
             tinyFloats.note(1);
             watched !== null && sharedAt >= 0 && losesSight();
@@ -5237,7 +5259,7 @@ export function createCorkHost(config){
         runtime.roundsOver?.();
         if (notedSinceFeed && feedLate())
         {
-            translateDue = true;
+            translateSoon();
         }
         fold();
         words[Slices.TINY] !== 0 && tinyFloats.note(words[Slices.TINY]);
@@ -5310,7 +5332,9 @@ export function createCorkHost(config){
         sliceBegan();
         pending === 0 && hotStarts.next();
         followRun();
-        const ran = runSliceInside(asked, false, pending);
+        sliceCells[depth + 1] = eip();
+        const ran = pending === 0 ? runSliceInside(asked, false)
+            : goOnFrom(asked, pending, trapCrossings);
         readySlices();
         return ran;
     };
@@ -5321,7 +5345,7 @@ export function createCorkHost(config){
             return;
         }
         foldSlices();
-        /** @type {Int32Array} */ (sliceWords)[engine.Slices.HOSTS] = 1;
+        ask(Hosts.CLOSED, true);
         runtime.callsWaiting?.(waitedAt);
         waitedAt = -1;
         // Of all the slices since they were opened, the thread's that is here now.
@@ -5342,9 +5366,9 @@ export function createCorkHost(config){
     /** @type {Slice[]} */
     const slicesUnderWay = [];
     /** The rounds of every slice: the stretches interpreted by those made in wasm, and the host's
-     * own, by why it was asked; how often wasm was called for them, and for how many slices whole,
-     * from the begin to the end. */
-    const roundsMade = { slices: 0, whole: 0, calls: 0, stretches: 0, host: 0 };
+     * own, by why it was asked; how often wasm was called for them, for how many slices whole,
+     * from the begin to the end, and how many the host began itself. */
+    const roundsMade = { slices: 0, whole: 0, begun: 0, calls: 0, stretches: 0, host: 0 };
     /** @type {Record<string, number>} */
     const roundsAsked = {};
     /** @param {string} why */
@@ -5404,7 +5428,7 @@ export function createCorkHost(config){
             }
             if (notedSinceFeed && feedLate())
             {
-                translateDue = true;
+                translateSoon();
             }
         }
         if (exit.kind === 'halt')
@@ -5569,12 +5593,12 @@ export function createCorkHost(config){
             return false;
         }
         one.putOff = false;
-        if (translateDue)
+        if (isTranslateDue())
         {
             // Form what the interpreter noted and carry on with the rest
             // of the budget: the slice's count is unchanged, so a loader
             // that never presents a frame still translates.
-            translateDue = false;
+            ask(Hosts.TRANSLATE, false);
             notedSinceFeed = false;
             noteFed();
             const formAt = clock();
@@ -5735,7 +5759,7 @@ export function createCorkHost(config){
         }
         if (notedSinceFeed && feedLate())
         {
-            translateDue = true;
+            translateSoon();
         }
         switch (why)
         {
@@ -5761,7 +5785,7 @@ export function createCorkHost(config){
                 if (code === WasmExit.HOT && last === 0)
                 {
                     // The jump that came there made it so: run on from it all the same.
-                    translateDue ||= notedSinceFeed && feedLate();
+                    notedSinceFeed && feedLate() && translateSoon();
                     return stretchHere(one, at, false);
                 }
                 return !on && stretchOver(one, at, last);
@@ -5815,19 +5839,14 @@ export function createCorkHost(config){
         words[Slices.RAN] = words[Slices.INTERPRETED] = 0;
         fold();
     };
-    /** Whether a slice is this host's from its begin, by what it keeps itself.
-     * @param {boolean} loose  `looseOnRun` */
-    const hostsSlice = loose=>timings || trace !== undefined || translateFirst
-        || storesSeen !== undefined || watched !== null || translateDue || !entered
-        || corkConfig?.feed === 'slice' || loose && runSeen === RUN_AWAY
-        || runtime.slicesSeen?.() === true;
     /** Whether slices may begin in wasm from here, and what they go by where they may. */
     const readySlices = ()=>{
         const words = /** @type {Int32Array} */ (sliceWords);
         const { Slices } = engine;
         const loose = looseOnRun();
-        const host = hostsSlice(loose);
-        words[Slices.HOSTS] = host ? 1 : 0;
+        ask(Hosts.CLOSED, false);
+        const host = hosts[0] !== 0 || loose && runSeen === RUN_AWAY;
+        ask(Hosts.CLOSED, host);
         words[Slices.PENDING] = 0;
         words[Slices.PAGES] = memory.buffer.byteLength / 65536;
         words[Slices.COOL] = hotDecay > 0
@@ -5851,17 +5870,10 @@ export function createCorkHost(config){
         words[from] = at;
         words[from + 1] = seen;
     };
-    /**
-     * @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them
-     * @param {number} [pending]  what stopped the rounds of a slice begun in wasm, and one
-     */
-    const runSliceInside = (maxInstructions, exact, pending = 0)=>{
-        roundsMade.slices++;
-        const sliceAt = clock();
-        const paced = runtime.slicePaced?.() === true;
+    /** From here the slice is timed, where somebody looks. @param {boolean} paced */
+    const beginPace = paced=>{
         // Guest code a host call runs: that call's own time stops meanwhile.
-        const inCall = trapDepth > 0;
-        paces && inCall && hostEnds();
+        paces && trapDepth > 0 && hostEnds();
         paces = paced;
         if (paced)
         {
@@ -5869,7 +5881,26 @@ export function createCorkHost(config){
             sliceCells[depth + PACED_AT] = HOST_MS[0];
             sliceCells[depth + HOST_BEFORE] = hostTime[CALLS_MS];
         }
-        const tierAt = paced ? wasmTier?.entered() ?? 0 : 0;
+    };
+    /** A slice's count of itself, from nothing. @param {number} left @param {number} pending */
+    const freshSlice = (left, pending)=>{
+        const one = sliceOf(depth / DEEPER);
+        one.left = left;
+        one.ran = 0;
+        one.work = runtime.work();
+        one.interpreted = one.interpretMs = one.tiered = one.formMs = 0;
+        one.jumped = one.putOff = false;
+        one.pending = pending;
+        sliceWork = 0;
+        return one;
+    };
+    /** A slice from its begin: what ran of it.
+     * @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
+    const runSliceInside = (maxInstructions, exact)=>{
+        roundsMade.begun++;
+        const crossings = trapCrossings;
+        const paced = runtime.slicePaced?.() === true;
+        beginPace(paced);
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -5877,8 +5908,8 @@ export function createCorkHost(config){
         }
         // The memory may have grown on another executor since the last slice.
         fitRam();
-        pending === 0 && slateClean();
-        if (!entered)
+        slateClean();
+        if (asks(Hosts.START))
         {
             // Through the frame table, as every host read: the vector's frame need not
             // lie at its own place in the RAM.
@@ -5891,23 +5922,36 @@ export function createCorkHost(config){
         {
             decayHot();
         }
-        const one = sliceOf(depth / DEEPER);
-        one.left = maxInstructions;
-        one.ran = 0;
-        one.work = runtime.work();
-        one.interpreted = one.interpretMs = one.tiered = one.formMs = 0;
-        one.jumped = one.putOff = false;
-        one.pending = pending;
-        sliceWork = 0;
+        const one = freshSlice(maxInstructions, 0);
         sliceCells[depth + 1] = eip();
-        const trapsBefore = trapCrossings;
         // The rounds are the host's own where an instruction at a time is looked at.
         const stepwise = exact || trace !== undefined || translateFirst || storesSeen !== undefined
             || !roundsReady();
+        return sliceGoes(one, stepwise, exact, paced, crossings);
+    };
+    /** A slice begun in wasm, from what it stands at for this host: what ran of all of it. What a
+     * begin asks is asked at the next.
+     * @param {number} asked @param {number} pending  what stopped its rounds, and one; or 0
+     * @param {number} crossings  the calls of the host before it */
+    const goOnFrom = (asked, pending, crossings)=>{
+        const paced = /** @type {Int32Array} */ (sliceWords)[engine.Slices.TIMED] !== 0;
+        beginPace(paced);
+        fitRam();
+        return sliceGoes(freshSlice(asked, pending), false, false, paced, crossings);
+    };
+    /**
+     * The rounds of a slice to its end, and it counted: what ran of it.
+     * @param {Slice} one @param {boolean} stepwise  the rounds are the host's
+     * @param {boolean} exact @param {boolean} paced @param {number} crossings
+     */
+    const sliceGoes = (one, stepwise, exact, paced, crossings)=>{
+        roundsMade.slices++;
+        const sliceAt = clock();
+        const tierAt = paced ? wasmTier?.entered() ?? 0 : 0;
         while (one.pending !== 0
             || one.left > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
-            const here = one.pending === 0 && (stepwise || watched !== null || translateDue
+            const here = one.pending === 0 && (stepwise || watched !== null || isTranslateDue()
                 || broughtLate || retried);
             if (here ? roundHere(one, exact) : roundsThere(one))
             {
@@ -5916,14 +5960,15 @@ export function createCorkHost(config){
         }
         sliceWork += runtime.work() - one.work >>> 0;
         fold();
+        const traps = trapCrossings - crossings;
         sliceEnds?.full() && runtime.readyEnds?.();
-        sliceEnds?.note(sliceCells[depth + 1], eip(), one.ran, trapCrossings - trapsBefore, halted);
+        sliceEnds?.note(sliceCells[depth + 1], eip(), one.ran, traps, halted);
         // Only a slow slice needs a description.
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings && clock() - sliceAt >= STALL_MS)
         {
             runtime.noteStall?.(`slice i${one.interpreted}/${Math.round(one.interpretMs)}ms`
                 + ` f${Math.round(one.formMs)}ms t${one.ran - one.interpreted}`
-                + ` h${trapCrossings - trapsBefore}`,
+                + ` h${traps}`,
             sliceAt, STALL_MS);
         }
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
@@ -5937,9 +5982,9 @@ export function createCorkHost(config){
             sliceTook[0] = HOST_MS[0] - sliceCells[depth + PACED_AT];
             sliceTook[1] = hostTime[CALLS_MS] - sliceCells[depth + HOST_BEFORE];
             runtime.notePace?.(sliceTook, one.ran, one.interpreted
-                + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), trapCrossings - trapsBefore,
-            inCall);
-            inCall && hostBegins();
+                + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), traps,
+            trapDepth > 0);
+            trapDepth > 0 && hostBegins();
         }
         hotSince = hotSince + one.ran | 0;
         return one.ran;
@@ -6293,7 +6338,10 @@ export function createCorkHost(config){
         interrupts: ()=>interrupts,
         /** What this space's frames wait for threads by, for a gate. */
         framesQuiet: ()=>section?.quiet ?? null,
-        runSlice, runSlices, openSlices, goOnSlice, closeSlices,
+        runSlice, runSlices,
+        /** Till when `runSlices` makes many: a cell, as a fraction handed over is an object. */
+        slicesUntil: wasmTier?.clock.subarray(1) ?? new Float64Array(1),
+        openSlices, goOnSlice, closeSlices,
         /** The module that has `run_slice` and `switch_to`, for a loop that calls them: null
          * without one. */
         sliceModule: ()=>(roundsReady() ? wasmTier?.module() ?? null : null),
@@ -6446,6 +6494,7 @@ export function createCorkHost(config){
              * @param {() => boolean} store */
             const through = (address, length, _, store)=>seen(address, length, store);
             storesSeen = engine.storeObserver(through);
+            ask(Hosts.TOOL, true);
             interpreter = null;
         },
         /** @param {number} value */
@@ -6863,12 +6912,12 @@ export function createCorkHost(config){
             {
                 return false;
             }
-            watched = thread;
+            watchStack(thread);
             return true;
         },
         /** @param {import('./watched-thread.js').Watched} thread */
         unwatchThread(thread){
-            watched = watched === thread ? null : watched;
+            watched === thread && watchStack(null);
         },
         /** The program closed pages of its own to a read (the cpu layer's `readsDenied`):
          * through the frame table a closed frame is found by its entry, in a run it is not. */
@@ -7612,6 +7661,31 @@ export function createCorkHost(config){
         /** The state block, for the block-based context capture and the tests. */
         block: ()=>block,
         blockLayout: ()=>inBlock,
+        /**
+         * This host's state block and another executor's changed for one another, but for the
+         * count of what each retired: counted with the thread's, a frame presented inside another
+         * executor's call read its word and jumped by the difference.
+         * @param {number} at  where the other lies
+         */
+        swapBlock(at){
+            const words = block.length >> 2;
+            const kept = inBlock.counter - inBlock.regs >= 0
+                ? (inBlock.counter - inBlock.regs) >> 2 : words;
+            const swap = wasmTier?.module()?.swapBlocks;
+            if (swap !== undefined)
+            {
+                swap(block.byteOffset, at, words, kept);
+                return;
+            }
+            const ours = new Int32Array(block.buffer, block.byteOffset, words);
+            const theirs = new Int32Array(reaching(memory, at + block.length), at, words);
+            for (let i = 0; i < words; i++)
+            {
+                const word = ours[i];
+                ours[i] = i === kept ? word : theirs[i];
+                theirs[i] = i === kept ? theirs[i] : word;
+            }
+        },
         instructionAt,
         /** The host-built fault record, or null. */
         fault: ()=>lastFault,
@@ -7863,7 +7937,7 @@ export function createCorkHost(config){
     host.contextRead = context=>readBlockContext(context);
     host.restoreContext = (/** @type {any} */ context)=>{
         restoreBlockContext(host, context);
-        entered = true;
+        ask(Hosts.START, false);
     };
     if (trace)
     {

@@ -51,7 +51,7 @@ const LEFT_MOST = 16;
  */
 export function createCodeWrites(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { bytesAt, readsHere, codeBase, codePages, codeShared, guestBytes, layout, nowMs,
+    const { bytesAt, readsHere, codeBase, codePages, codeShared, layout, nowMs,
         pages, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
     const { bringsIn, byPage, candidates, counts, readsFaulted,
@@ -275,25 +275,14 @@ export function createCodeWrites(state){
      * @param {number} end
      */
     const sourcesChanged = (sources, address, end)=>{
-        for (const { start, bytes } of sources)
+        const now = readsHere();
+        for (let i = 0; i < sources.length; i++)
         {
-            const from = Math.max(start, address);
+            const { start, bytes } = sources[i];
             const to = Math.min(start + bytes.length, end);
-            const now = from < to ? guestBytes(from, to) : null;
-            if (now !== null)
+            for (let at = Math.max(start, address); at < to; at++)
             {
-                for (let k = 0, at = from - start; k < now.length; k++, at++)
-                {
-                    if (now[k] !== bytes[at])
-                    {
-                        return true;
-                    }
-                }
-                continue;
-            }
-            for (let at = from; at < to; at++)
-            {
-                if (read(at) !== bytes[at - start])
+                if (now(at) !== bytes[at - start])
                 {
                     return true;
                 }
@@ -327,19 +316,36 @@ export function createCodeWrites(state){
      * @param {{ start: number, bytes: Uint8Array }[]} sources @param {number} address
      * @param {number} end
      */
-    const sourcesMet = (sources, address, end)=>sources.some(({ start, bytes })=>
-        start < end && address < start + bytes.length);
+    const sourcesMet = (sources, address, end)=>{
+        for (let i = 0; i < sources.length; i++)
+        {
+            if (sources[i].start < end && address < sources[i].start + sources[i].bytes.length)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
 
     /** @param {any} record */
     const sourcesOf = record=>
         /** @type {{ start: number, bytes: Uint8Array }[]} */ (record.sources);
-    /**
-     * Of `records`, those a byte they were made from differs in. Its closure is here and not
-     * in `storedInto`: a variable a closure holds costs a context at every host write.
-     * @param {any[]} records @param {number} address @param {number} end
-     */
-    const changedOf = (records, address, end)=>
-        records.filter(record=>sourcesChanged(sourcesOf(record), address, end));
+    /** The store looked at, and the regions of its page a byte of which it may have changed; one
+     * that kept no copy of its bytes has the whole page go. In place: every host's write into a
+     * page with code comes here, and a list and a closure a write were garbage. */
+    const met = { from: 0, to: 0, whole: false, records: /** @type {any[]} */ ([]) };
+    /** @param {any} record */
+    const meet = record=>{
+        if (record.sources === undefined)
+        {
+            met.whole = true;
+        }
+        else if (!met.whole && sourcesMet(sourcesOf(record), met.from, met.to)
+            && sourcesChanged(sourcesOf(record), met.from, met.to))
+        {
+            met.records.push(record);
+        }
+    };
 
     /**
      * Bytes at `[address, address + size)` were written while code stood on
@@ -378,28 +384,16 @@ export function createCodeWrites(state){
                 continue;
             }
             const on = byPage.get(page);
-            // Walked rather than copied: every host write into a watched page
-            // comes here, the arguments of every call into the guest among
-            // them, and a copy of the page's regions per write was garbage.
-            /** @type {any[] | undefined} */
-            let met;
-            if (on !== undefined && on.size > 0)
+            met.from = address;
+            met.to = end;
+            met.whole = on === undefined || on.size === 0;
+            on?.forEach(meet);
+            // Another store may come while those of this one go: their list is theirs then.
+            const changed = met.whole ? undefined : met.records;
+            if (met.records.length > 0)
             {
-                met = [];
-                for (const record of on)
-                {
-                    if (record.sources === undefined)
-                    {
-                        met = undefined;
-                        break;
-                    }
-                    if (sourcesMet(sourcesOf(record), address, end))
-                    {
-                        met.push(record);
-                    }
-                }
+                met.records = [];
             }
-            const changed = met && (met.length === 0 ? met : changedOf(met, address, end));
             if (granules !== null && changed === undefined && on !== undefined && on.size > 0)
             {
                 noteCode(page, on);

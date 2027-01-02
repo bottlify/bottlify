@@ -152,27 +152,23 @@ test('a device with timestamps opens before the backend has a cache', async()=>{
     assert.equal(released, history);
 });
 
-test('a declined Rust device plays the first frame in JavaScript and reports it', async t=>{
-    const parts = { d3d9: async()=>({ PLAY: { d3d9: ()=>null } }) };
-    const { linking, served, posted } = await openedWorker(undefined, undefined, lent,
-        'count', /** @type {any} */ (parts));
-    t.after(()=>linking.close());
-    await linking.shows.call('graphics', 'rust', [true]);
-    const sender = linkedSender(linking.bridge.link);
-    t.after(()=>sender.close());
-    const { frame, device } = deviceOn(sender);
-    await frame();
-    await device.idle();
-    await settle();
-    assert.equal(served.roots(), 1);
-    assert.deepEqual(posted, []);
-    const messages = linking.told.filter(m=>m.type === 'late');
-    assert.deepEqual(messages.map(m=>m.message),
-        ['d3d9 is drawn in JavaScript: Rust declined the device']);
-    sender.close();
-    await settle();
-    assert.equal(served.roots(), 0);
-});
+test('a Direct3D root its renderer in Rust does not take is an error, and nothing else draws it',
+    async t=>{
+        const parts = { d3d9: async()=>({ PLAY: { d3d9: ()=>{
+            throw new Error('no room for its arena');
+        } } }) };
+        const { linking, served, posted } = await openedWorker(undefined, undefined, lent,
+            'count', /** @type {any} */ (parts));
+        t.after(()=>linking.close());
+        const sender = linkedSender(linking.bridge.link);
+        t.after(()=>sender.close());
+        const { device, frame } = deviceOn(sender);
+        await settle();
+        assert.deepEqual(device.diagnostics(), { stopped: 'no room for its arena' });
+        assert.throws(()=>frame(), /the ring to the played side is closed/);
+        assert.equal(served.roots(), 0);
+        assert.deepEqual(posted, []);
+    });
 
 test('a linked root draws and releases its rings and lending in the run', async t=>{
     const { linking, posted, served } = await openedWorker();

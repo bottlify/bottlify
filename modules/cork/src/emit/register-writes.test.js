@@ -17,7 +17,7 @@ import { decode } from '../decode/decoder.js';
 import { CORPUS } from '../testing/x64-corpus.js';
 import { loadX86Corpus } from '../testing/x86-corpus.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
-import { registersChanged } from './register-values.js';
+import { leavesAlone, registersChanged } from './register-values.js';
 
 /** What leaves the straight line, whose instructions after it may not have run. */
 const FLOW = /^(j|call|ret|loop|int|hlt|iret|into|sys)/;
@@ -57,7 +57,8 @@ function judge(cases, bits){
         list.forEach(({ op })=>ops.add(op));
         const known = registersChanged(list, bits === 64 ? 8 : 4);
         from.forEach((value, r)=>{
-            if (value !== to[r] && (known >> r & 1) === 0)
+            const alone = r !== 4 && list.every(one=>leavesAlone(one, r));
+            if (value !== to[r] && ((known >> r & 1) === 0 || alone))
             {
                 const name = `${list.map(({ op })=>op).join('; ')}: register ${r}`;
                 missed.set(name, (missed.get(name) ?? 0) + 1);

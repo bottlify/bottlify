@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { guidBytes } from '../../../system/guid.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { DEVICE_IDS, DDERR_INVALIDPARAMS } from '../d3d7/constants.js';
 import { D3DERR_INVALIDCALL as INVALID } from '../d3d9/constants.js';
 import { createDirect3D9 } from '../d3d9/device.js';

@@ -175,6 +175,9 @@ if (await buildLibrarySizes())
 const keepDiagnostics = process.argv.includes('--diagnostics')
     || process.env.BOTTLIFY_DIAGNOSTICS === '1';
 const DIAGNOSTICS_OFF = keepDiagnostics ? {} : { 'import.meta.BOTTLIFY_DIAGNOSTICS': 'false' };
+// The renderer of Direct3D 7 to 9 in JavaScript is the gates' reference, in no package
+// (`layers/graphics/remote/apis.js`).
+const NO_SCRIPT = { 'import.meta.BOTTLIFY_D3D_SCRIPT': 'false' };
 // `--readable` (or BOTTLIFY_READABLE=1) leaves the names as written: a CPU
 // profile of a run then names the engine's own functions rather than the
 // minifier's letters. Only for measuring; what ships is minified.
@@ -210,7 +213,7 @@ const ENGINE_BUILD = {
     // engine finds it without being told.
     inject: [HOST_GLOBALS],
     define: {
-        ...DIAGNOSTICS_OFF,
+        ...DIAGNOSTICS_OFF, ...NO_SCRIPT,
         'import.meta.env.BOTTLIFY_RUST_ONLY': String(!withJavaScript),
         'import.meta.env.BOTTLIFY_CORK': '"./cork/"',
     },
@@ -301,7 +304,7 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     minify: !readable,
     sourcemap: false,
     inject: [HOST_GLOBALS],
-    define: { ...DIAGNOSTICS_OFF,
+    define: { ...DIAGNOSTICS_OFF, ...NO_SCRIPT,
         'import.meta.BOTTLIFY_EMIT_RUST': rust, 'import.meta.BOTTLIFY_EMIT_RUST64': rust64 },
 }, { 'cork-engine-rust': { page: ['index-rust.js'] },
     'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] },

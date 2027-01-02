@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../../cache/testing.fixture.js';
+import { testScratch } from '../../../cache/testing.fixture.js';
+import { deviceRooms } from '../../device-rooms.fixture.js';
 import { createBackend } from '../../webgpu/backend.js';
 import { createFakeDevice } from '../../webgpu/internal/checked-device.fixture.js';
 import { D3D11CreateDevice } from '../device.js';
@@ -236,5 +237,5 @@ export async function dispatches(){
     await device.idle();
     assert.deepEqual(gpu.errors, []);
     return gpu.of('dispatchWorkgroups').map((/** @type {any} */ call)=>
-        call.grid ?? [call.indirect.offset]);
+        call.indirect ? [call.indirect.offset] : call.grid);
 }

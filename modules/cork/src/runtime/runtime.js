@@ -51,7 +51,7 @@ import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, HEATS, MISSES, 
 import { bucketOf } from './candidates.js';
 import { createRegions } from './regions.js';
 import { createCodeWrites } from './code-writes.js';
-import { createModules } from './modules.js';
+import { WORK_INSTRUCTIONS_PER_MS, createModules } from './modules.js';
 import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
@@ -155,7 +155,14 @@ export function createRuntimeBy(emitter, env){
     const turnWord = word=>view().getUint32((turns?.at ?? 0) + word, true);
     /** @param {number} word */
     const turnSum = word=>(turns === null ? 0 : view().getFloat64(turns.at + word, true));
+    /** The same as the translator was last asked: read anew it is a number on the heap, and who
+     * looks each time whether its turn has come asks a hundred times a frame. */
+    let retiredThen = 0;
+    const countRetired = ()=>{
+        retiredThen = translated.retired + turnSum(Turn.TRANSLATED);
+    };
     join(rt, { get corkRetired(){ return translated.retired + turnSum(Turn.TRANSLATED); },
+        get retiredThen(){ return retiredThen; },
         /** How many turns were made in wasm. */
         turnsMade: ()=>(turns === null ? 0 : turnWord(Turn.TURNS)),
         allRetired(){
@@ -270,6 +277,7 @@ export function createRuntimeBy(emitter, env){
     const translateOnce = ()=>{
         try
         {
+            countRetired();
             liftVolatile();
             if (rt.entered.step())
             {
@@ -612,7 +620,7 @@ export function createRuntimeBy(emitter, env){
     };
     const wholeTook = new Float64Array(2);
     const takeEnds = ()=>turns?.ends.take(sliceEnded);
-    join(rt, { foldExits, takeEnds });
+    join(rt, { foldExits, takeEnds, callsRead: ()=>turns?.calls ?? null });
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
@@ -1061,7 +1069,10 @@ export function createRuntimeBy(emitter, env){
             }
         },
         codeRoom: ()=>settings.codeRoom,
-        workMs: ()=>rt.workMs(),
+        workMs(){
+            countRetired();
+            return Math.floor(retiredThen / WORK_INSTRUCTIONS_PER_MS);
+        },
         /** Whether something it waits for comes by a turn of the event loop (`forming.js`). */
         awaitsTurn: ()=>rt.awaitsTurn(),
         /** Whether each slice is looked at by who counts or times them. */

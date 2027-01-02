@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FMT, decodeTexels, encodeTexels, halve, layoutOf, resample } from './pixels.js';
+import { FMT, layoutOf } from '../formats.js';
+import { decodeTexels, encodeTexels, halve, resample } from './pixels.js';
 
 /** Four texels, b g r a each, that every format can hold exactly at its depth. */
 const SAMPLE = Uint8Array.from([0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 255, 0, 255]);

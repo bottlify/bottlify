@@ -60,22 +60,36 @@ const keptBuffer = resource=>mappable(resource)
 /** @param {any} resource */
 const isBuffer = resource=>resource.dimension === BUFFER;
 
+/** A box as the bytes are laid, written over at each copy: what is read, and where it goes. */
+const REGION = { left: 0, top: 0, front: 0, rowBytes: 0, rows: 0, depth: 0 };
+const PLACE = { ...REGION };
+
 /**
  * A box in texels as the bytes are laid: whole blocks, a row in bytes, clipped to its level.
  *
- * @param {{ blockEdge: number, texelBytes: number }} layout @param {LevelGeometry} geometry
- * @param {Box | null} box  null for all of it
+ * @param {typeof REGION} into @param {{ blockEdge: number, texelBytes: number }} layout
+ * @param {LevelGeometry} geometry @param {number} x @param {number} y @param {number} front
+ * @param {number} right @param {number} bottom @param {number} back
  */
-const blocksOf = ({ blockEdge: edge, texelBytes }, geometry, box)=>{
-    const { left: x, top: y, front, right, bottom, back } = box ?? { left: 0, top: 0, front: 0,
-        right: geometry.width, bottom: geometry.height, back: geometry.depth };
-    const [left, top] = [Math.floor(x / edge), Math.floor(y / edge)];
-    return { left: left * texelBytes, top, front,
-        rowBytes: Math.max(0, Math.ceil(Math.min(right, geometry.width) / edge) - left)
-            * texelBytes,
-        rows: Math.max(0, Math.ceil(Math.min(bottom, geometry.height) / edge) - top),
-        depth: Math.max(0, Math.min(back, geometry.depth) - front) };
+const blocksInto = (into, layout, geometry, x, y, front, right, bottom, back)=>{
+    const { blockEdge: edge, texelBytes } = layout;
+    const left = Math.floor(x / edge);
+    into.left = left * texelBytes;
+    into.top = Math.floor(y / edge);
+    into.front = front;
+    into.rowBytes = Math.max(0, Math.ceil(Math.min(right, geometry.width) / edge) - left)
+        * texelBytes;
+    into.rows = Math.max(0, Math.ceil(Math.min(bottom, geometry.height) / edge) - into.top);
+    into.depth = Math.max(0, Math.min(back, geometry.depth) - front);
+    return into;
 };
+/** @param {{ blockEdge: number, texelBytes: number }} layout @param {LevelGeometry} geometry
+ * @param {Box | null} box  null for all of it */
+const regionOf = (layout, geometry, box)=>(box
+    ? blocksInto(REGION, layout, geometry, box.left, box.top, box.front, box.right, box.bottom,
+        box.back)
+    : blocksInto(REGION, layout, geometry, 0, 0, 0, geometry.width, geometry.height,
+        geometry.depth));
 
 /**
  * @param {{ guest?: GuestStorage, side?: 'recorded' | 'played',
@@ -115,7 +129,8 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
      * @type {WeakSet<object>} */
     const holders = new WeakSet();
     const heldBy = createHeldByHolder();
-    let [next, frames] = [1, 0];
+    let next = 1;
+    let frames = 0;
 
     /** How a resource's bytes are laid: rows of blocks, every level of a slice and then the next
      * slice, as a map hands them out. @param {any} resource */
@@ -123,6 +138,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         if (dimension === BUFFER)
         {
             const bytes = desc.ByteWidth;
+            // cold: as a resource is made.
             return { format: null, storage: null, texelBytes: 1, blockEdge: 1, sliceBytes: bytes,
                 slices: 1, levels: [{ offset: 0, rowPitch: bytes, depthPitch: bytes, width: bytes,
                     height: 1, depth: 1, rows: 1 }] };
@@ -135,16 +151,19 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             (volume && !compressedTextures) || (astcTextures && shared) ? asTexels : formats);
         const info = FORMAT_INFO[desc.Format];
         let offset = 0;
-        const levels = Array.from({ length: desc.MipLevels }, (_, level)=>{
+        /** @type {LevelGeometry[]} */
+        const levels = [];
+        for (let level = 0; level < desc.MipLevels; level++)
+        {
             const width = levelExtent(desc.Width, level);
             const height = dimension === TEXTURE1D ? 1 : levelExtent(desc.Height, level);
             const depth = volume ? levelExtent(desc.Depth, level) : 1;
             const { rowPitch, rows } = formatPitch(desc.Format, width, height);
-            const one = { offset, rowPitch, depthPitch: rowPitch * rows, width, height, depth,
-                rows };
-            offset += one.depthPitch * depth;
-            return one;
-        });
+            const depthPitch = rowPitch * rows;
+            levels.push({ offset, rowPitch, depthPitch, width, height, depth, rows });
+            offset += depthPitch * depth;
+        }
+        // cold: as a resource is made.
         return { format: storage ? storage.format : null, storage, levels, sliceBytes: offset,
             texelBytes: info ? info.bytesPerPixel : 4, blockEdge: info ? info.blockEdge : 1,
             slices: volume ? 1 : desc.ArraySize };
@@ -159,6 +178,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             return null;
         }
         const watch = guest?.watchWrites?.(base, length) ?? null;
+        // cold: as a resource is given its place.
         return { base, tracked: watch ? { watch, dirty: unsentOf(watch, base, length) } : null };
     };
     /**
@@ -180,7 +200,8 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             return null;
         }
         ((writtenAlone(desc) && guest.unseen) || guest.memory).fill(storage.base, 0, length);
-        return { ...storage, length, storages: [storage] };
+        // cold: as a resource is made.
+        return { base: storage.base, tracked: storage.tracked, length, storages: [storage] };
     };
     /** These are no writes of the program's. @param {any} backing */
     const seen = ({ guest: { tracked, length } })=>tracked && writtenSpans(tracked, 0, length);
@@ -242,26 +263,26 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
     };
 
     /** A call that finds no room is lost, and said; any other failure goes on.
-     * @param {string} what @param {() => void} run @returns {boolean} whether it was done */
-    const asLoss = (what, run)=>{
-        try
+     * @param {string} what  the call @param {any} e @returns {false} */
+    const lostFor = (what, e)=>{
+        if (e?.name !== 'NoRoom')
         {
-            run();
-            return true;
+            throw e;
         }
-        catch (e){
-            if (/** @type {any} */ (e)?.name !== 'NoRoom')
-            {
-                throw e;
-            }
-            lose(`${what} does nothing: ${e}`);
-            return false;
-        }
+        lose(`${what} does nothing: ${e}`);
+        return false;
     };
     /** Whether a resource has its bytes, held now where nothing looked at them before.
      * @param {any} resource @param {string} what  the call */
-    const hasBytes = (resource, what)=>backings.get(resource)?.looked === true
-        || asLoss(what, ()=>void backingOf(resource).bytes);
+    const hasBytes = (resource, what)=>{
+        try
+        {
+            return backings.get(resource)?.looked === true || Boolean(backingOf(resource).bytes);
+        }
+        catch (e){
+            return lostFor(what, e);
+        }
+    };
 
     /** @param {any} resource @param {number} subresource @returns {LevelGeometry} */
     const levelOf = (resource, subresource)=>
@@ -285,6 +306,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         const backing = backingOf(resource);
         const at = startOf(resource, subresource);
         const length = lengthOf(resource, subresource);
+        // cold: few are kept outside the program's memory and read by a part.
         return backing.lent ? spanIn(backing, at, length) : backing.bytes.subarray(at, at + length);
     };
 
@@ -363,6 +385,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             const start = WRITTEN_SPANS[index];
             const end = WRITTEN_SPANS[index + 1];
             /** @type {GuestStorage} */ (guest).memory.snapshot(backing.guest.base + start,
+                // cold: what a recorded device's program maps lies in its memory alone.
                 end - start, backing.bytes.subarray(start, end));
         }
     };
@@ -393,7 +416,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             return;
         }
         const geometry = levelOf(source, subresource);
-        const { left, top, front, rowBytes, rows, depth } = blocksOf(backing.layout, geometry, box);
+        const { left, top, front, rowBytes, rows, depth } = regionOf(backing.layout, geometry, box);
         const { rowPitch, depthPitch } = geometry;
         const first = front * depthPitch + top * rowPitch + left;
         const end = (front + depth - 1) * depthPitch + (top + rows - 1) * rowPitch + left
@@ -411,7 +434,8 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         {
             return false;
         }
-        const [to, from] = [backingOf(destination), backingOf(source)];
+        const to = backingOf(destination);
+        const from = backingOf(source);
         if (destination.desc.Usage !== D3D10_USAGE.STAGING)
         {
             return recorded && (to.unkept || from.unkept || from.inGuest);
@@ -433,12 +457,13 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
      *     z: number }} at @param {any} source @param {number} from @param {Box | null} box
      */
     const copyRows = (destination, subresource, at, source, from, box)=>{
-        const [given, kept] = [levelOf(source, from), levelOf(destination, subresource)];
-        const region = blocksOf(backingOf(source).layout, given, box);
-        const place = blocksOf(backingOf(destination).layout, kept, { left: at.x, top: at.y,
-            front: at.z, right: kept.width, bottom: kept.height, back: kept.depth });
-        const [rowBytes, rows] = [Math.min(region.rowBytes, place.rowBytes),
-            Math.min(region.rows, place.rows)];
+        const given = levelOf(source, from);
+        const kept = levelOf(destination, subresource);
+        const region = regionOf(backingOf(source).layout, given, box);
+        const place = blocksInto(PLACE, backingOf(destination).layout, kept, at.x, at.y, at.z,
+            kept.width, kept.height, kept.depth);
+        const rowBytes = Math.min(region.rowBytes, place.rowBytes);
+        const rows = Math.min(region.rows, place.rows);
         const first = region.top * given.rowPitch + region.left;
         const bytes = subresourceBytes(source, from);
         if (backingOf(destination).unkept)
@@ -457,15 +482,18 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
     /** @param {any} destination @param {number} offset @param {any} source
      * @param {Box | null} box */
     const bufferCopy = (destination, offset, source, box)=>{
-        const [to, from] = [backingOf(destination), backingOf(source)];
+        const to = backingOf(destination);
+        const from = backingOf(source);
         const left = box ? box.left : 0;
         const size = Math.min((box ? box.right : from.size) - left, to.size - offset,
             from.size - left);
-        size > 0 && asLoss('a copy', ()=>{
-            const bytes = from.lent ? spanIn(from, 0, from.size) : from.bytes;
-            to.unkept ? noteRead(bytes)
-                : putBytes(writtenHere(destination, 0), offset, bytes, left, size);
-        });
+        if (size <= 0)
+        {
+            return;
+        }
+        const bytes = from.lent ? spanIn(from, 0, from.size) : from.bytes;
+        to.unkept ? noteRead(bytes)
+            : putBytes(writtenHere(destination, 0), offset, bytes, left, size);
     };
     /** The program's bytes into a box of a resource's here. @param {any} resource
      * @param {number} subresource @param {Box | null} box @param {any} data @param {number} from
@@ -484,7 +512,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             return;
         }
         const geometry = levelOf(resource, subresource);
-        const region = blocksOf(backing.layout, geometry, box);
+        const region = regionOf(backing.layout, geometry, box);
         const into = writtenHere(resource, subresource);
         // A pitch is the program's to the byte: of zero, each row or slice is the same bytes.
         for (let z = 0; z < region.depth; z++)
@@ -504,6 +532,10 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         address: /** @type {number | undefined} */ (0), bytes: 0 };
     const nothing = ()=>{};
     const done = Promise.resolve();
+
+    /** @param {any} backing @returns {Promise<void>} */
+    // cold: a map that waits.
+    const mappedLater = backing=>done.then(()=>void guestMapped(backing, 0));
 
     return {
         /** Nothing is drawn here. */
@@ -570,6 +602,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             // What a program maps has its bytes from the start, or is not made.
             mappable(resource) && !backing.inGuest && void backing.bytes;
             const all = (resource.desc.MipLevels ?? 1) * backing.layout.slices;
+            // cold: as a resource is made.
             (initialData ?? []).slice(0, all).forEach((source, index)=>{
                 // Of bytes the program's device put where they are.
                 if (!source?.pSysMem || (backing.lent && side === 'played'))
@@ -695,12 +728,20 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         updateSubresource(resource, subresource, box, data, rowPitch, depthPitch){
             const backing = backingOf(resource);
             // A ring's bytes go on from where they lie in it.
-            const [lies, from] = data instanceof ByteWindow ? [data.source, data.from] : [data, 0];
+            const inRing = data instanceof ByteWindow;
+            const lies = inRing ? data.source : data;
+            const from = inRing ? data.from : 0;
             if (backing.guest && backing.inGuest)
             {
                 // The whole of a mapped buffer as a deferred context's map left it.
-                asLoss('a write mapped on a deferred context', ()=>guestGiven(backing, 0,
-                    backing.layout.levels[0], spanOf(data), rowPitch, rowPitch));
+                try
+                {
+                    guestGiven(backing, 0, backing.layout.levels[0], spanOf(data), rowPitch,
+                        rowPitch);
+                }
+                catch (e){
+                    lostFor('a write mapped on a deferred context', e);
+                }
             }
             else if (backing.unkept)
             {
@@ -720,8 +761,14 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             {
                 return;
             }
-            isBuffer(source) ? bufferCopy(destination, at.x, source, box)
-                : asLoss('a copy', ()=>copyRows(destination, subresource, at, source, from, box));
+            try
+            {
+                isBuffer(source) ? bufferCopy(destination, at.x, source, box)
+                    : copyRows(destination, subresource, at, source, from, box);
+            }
+            catch (e){
+                lostFor('a copy', e);
+            }
         },
         /** @param {any} destination @param {any} source */
         copyResource(destination, source){
@@ -831,7 +878,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             return side === 'played' && backing?.hostNewer && backing.guest
                 && (mapType === D3D10_MAP.READ || mapType === D3D10_MAP.READ_WRITE
                     || resource.playedHolds)
-                ? done.then(()=>void guestMapped(backing, 0)) : null;
+                ? mappedLater(backing) : null;
         },
         diagnostics: ()=>({ frames, held: heldBy.line() }),
     };
@@ -844,19 +891,22 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
  * @param {LevelGeometry} upper @param {any} from @param {LevelGeometry} lower @param {any} into
  */
 function halve(upper, from, lower, into){
-    const deep = upper.depth > 1 ? [0, 1] : [0];
-    const corners = deep.flatMap(dz=>[[0, 0, dz], [1, 0, dz], [0, 1, dz], [1, 1, dz]]);
+    // The two by two of a texel, and the same of the next slice in a volume.
+    const corners = upper.depth > 1 ? 8 : 4;
     for (let at = 0; at < lower.width * lower.height * lower.depth * 4; at++)
     {
         const texel = at >> 2;
         const x = texel % lower.width;
         const y = Math.floor(texel / lower.width) % lower.height;
         const z = Math.floor(texel / (lower.width * lower.height));
-        const sum = corners.reduce((all, [dx, dy, dz])=>all + from[
-            Math.min(upper.depth - 1, z * 2 + dz) * upper.depthPitch
-            + Math.min(upper.height - 1, y * 2 + dy) * upper.rowPitch
-            + Math.min(upper.width - 1, x * 2 + dx) * 4 + (at & 3)], 0);
+        let sum = 0;
+        for (let corner = 0; corner < corners; corner++)
+        {
+            sum += from[Math.min(upper.depth - 1, z * 2 + (corner >> 2)) * upper.depthPitch
+                + Math.min(upper.height - 1, y * 2 + (corner >> 1 & 1)) * upper.rowPitch
+                + Math.min(upper.width - 1, x * 2 + (corner & 1)) * 4 + (at & 3)];
+        }
         into[z * lower.depthPitch + y * lower.rowPitch + x * 4 + (at & 3)]
-            = Math.floor((sum + corners.length / 2) / corners.length);
+            = Math.floor((sum + corners / 2) / corners);
     }
 }

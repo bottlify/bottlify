@@ -25,6 +25,8 @@ mod hot_starts;
 #[allow(dead_code)]
 #[rustfmt::skip]
 mod places;
+#[cfg(target_arch = "wasm32")]
+mod call_pairs;
 mod run_integer;
 mod run_machine;
 mod run_read;

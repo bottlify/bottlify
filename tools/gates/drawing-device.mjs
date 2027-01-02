@@ -12,7 +12,7 @@
 
 import { D3D11CreateDevice } from '/src/layers/graphics/d3d10/device.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
-import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 
 /**
  * A device and its immediate context, its rooms and holds in a real cache as a run's are.
