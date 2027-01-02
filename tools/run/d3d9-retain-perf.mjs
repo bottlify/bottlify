@@ -4,7 +4,9 @@
  * See LICENSE for details
  */
 
-import { deviceRooms, testScratch } from '../../modules/core/src/layers/cache/testing.fixture.js';
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
+import { testScratch } from '../../modules/core/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '../../modules/core/src/layers/graphics/device-rooms.fixture.js';
 import { createBackend } from '../../modules/core/src/layers/graphics/webgpu/backend.js';
 import { gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/features.js';
 import { D3DFMT, D3DSWAPEFFECT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
@@ -25,7 +27,7 @@ export function create(gpu, module, buffers, metrics){
     let cursor = 0x40000000;
     const ram = new Uint8Array(24<<20);
     const options = { ...deviceRooms(), backend, gpuDevice: gpu,
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[] }),
+        watchWrites: ()=>({ sets: testSpanSets, brought: ()=>0, take: ()=>[] }),
         guest: portOver(ram, {}, 4, cursor),
         createSampler: (/** @type {any} */ desc)=>gpu.createSampler(desc),
         allocate: (/** @type {any} */ size)=>{ const at = cursor;cursor += size+256;return at; } };

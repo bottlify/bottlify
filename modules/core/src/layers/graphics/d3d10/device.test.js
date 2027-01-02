@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import {
     D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_COLOR_WRITE_ENABLE, D3D10_COMPARISON,
     D3D10_CPU_ACCESS, D3D10_CREATE_DEVICE, D3D10_CULL_MODE, D3D10_DEFAULTS,

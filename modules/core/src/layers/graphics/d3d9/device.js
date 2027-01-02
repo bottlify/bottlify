@@ -74,9 +74,10 @@ import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { DrawMarks } from '../d3d8/draw-marks.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
-import {
-    STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, srgbViewFormats,
-} from '../d3d8/render.js';
+import { STAGE_COUNT } from '../d3d8/constants.js';
+import { gpuFormatOf, srgbViewFormats } from '../d3d8/kept-format.js';
+import { rendererOf } from '../internal/renderer-of.js';
+import { WORD_COLOUR } from '../d3d8/word-colour.js';
 import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, sameMaterial,
     samePlane, sameViewport, writeLight, writeMaterial } from '../d3d8/state-values.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
@@ -654,6 +655,9 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {() => void} [gone]  told as the object that makes devices is let go of for
  *     good, by the program and by every device of it
  * @property {any} [backend]
+ * @property {typeof import('../d3d8/render.js').createRenderer} [direct3dRenderer]
+ *     What draws through the backend, required with one: a device whose drawing is another's
+ *     has neither.
  *     What draws. Its absence is what makes a headless build work.
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory. Required alongside a backend: the bytes a draw
@@ -781,7 +785,7 @@ const CONVERTED_RGB = new Set([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, 
  */
 export function createDirect3D9(options = {}){
     const {
-        backend, guest, createSampler, allocate: guestMemory,
+        backend, direct3dRenderer, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, keepsFloat32,
         dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
@@ -798,7 +802,7 @@ export function createDirect3D9(options = {}){
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
     /** @type {HeldServices} */
     const services = {
-        backend, guest, createSampler, allocate: guestMemory,
+        backend, direct3dRenderer, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, keepsFloat32, dumpDraws, dumpEvery,
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
@@ -1355,7 +1359,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const indexedRead = services.guest
         ? { guest: services.guest, base: 0, ranges: indexRanges } : undefined;
     const renderer = services.backend
-        ? createRenderer({
+        ? rendererOf(services)({
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,

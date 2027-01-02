@@ -799,9 +799,9 @@ function parse(argv){
         // Fields of the graphics layer's configuration, as `createApp` takes
         // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
         // run can turn any switch the layer has without a flag of its own.
-        graphics: argv.includes('--graphics-config') || rustD3d9
+        graphics: argv.includes('--graphics-config') || rustGraphics
             ? { ...argv.includes('--graphics-config') ? settingsOf(argv, '--graphics-config') : {},
-                ...rustD3d9 ? { rust: rustGraphics || 'direct3d9' } : {} }
+                ...rustGraphics ? { rust: true } : {} }
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the

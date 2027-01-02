@@ -10,7 +10,7 @@
  * engine is imported from where the page is served it (`tools/jsconfig.json` maps `/src/`).
  */
 
-import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { D3DPT, D3DTSS } from '/src/layers/graphics/d3d8/constants.js';
 import { createDirect3D8 } from '/src/layers/graphics/d3d8/device.js';
 import {

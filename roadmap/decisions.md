@@ -3940,3 +3940,12 @@ package. What the crate refuses - a coordinate past 2^52, a flood over more than
 is not drawn by another way: it is said as a loss. Where the two differed and Windows is known, the
 crate answers as Windows does: `PatBlt` of an extent below zero draws, a pixel off the screen has no
 colour, and an icon widens a context's bounds. *2027-01-02.*
+
+**A388. Direct3D 7 to 9 are drawn in Rust or not at all.** With the graphics worker, and without one on
+the program's own thread by the same player (`remote/direct3d-here.js`). Where the Rust does not load,
+or does not take a device, the run says so and the program's library or device fails: going on in
+JavaScript kept a second renderer of 645 KB in every package, for a case no run has met. That renderer
+stays in the tree, where the gates compare the two and `graphics.rust: false` still chooses it. Lost
+with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL and Direct3D 10 and 11 alone),
+`driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
+*2027-01-02.*

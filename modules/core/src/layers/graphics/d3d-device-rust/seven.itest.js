@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { testRun } from '../../../system/byte-run.fixture.js';
 import { guidBytes } from '../../../system/guid.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { createDirectDraw, depthFormatForDepth } from '../ddraw/objects.js';
 import { writePixelFormat } from '../ddraw/structs.js';

@@ -10,6 +10,7 @@
  */
 
 import { D3DFMT, D3DPOOL, FORMAT_INFO } from '../d3d9/constants.js';
+import { ASTC_BLOCKS } from '../webgpu/internal/astc.js';
 
 /** What a wide format is kept in, by its channels there.
  * @type {Readonly<Record<number, string>>} */
@@ -81,4 +82,101 @@ export function saysLost({ divergence, keepsFloat32: kept, backend }){
         const lost = lostOf(format, float32);
         lost && divergence('Direct3D', lost);
     };
+}
+
+/** The WebGPU format every uncompressed colour target and texture is. */
+export const COLOR_FORMAT = 'bgra8unorm';
+/** What a signed format is sampled from: its channels come back -1..1. */
+const SIGNED_FORMAT = 'rgba8snorm';
+/*
+ * A wide format is kept in half floats (`HALF_FORMAT`), which every WebGPU device renders, filters
+ * and blends, as a program of the era does with its HDR targets. Of 32-bit floats only a device
+ * with two optional features does so, and keeps them whole. A shadow map in R32F needs that: eleven
+ * significant bits step by 0.0005 near 0.7, ten times the bias its depth is compared with.
+ */
+/** @type {Readonly<Record<number, string>>} */
+const FLOAT_FORMAT = Object.freeze({ 1: 'r32float', 2: 'rg32float', 4: 'rgba32float' });
+
+/**
+ * The block-compressed formats, by the D3DFMT they arrive as, uploaded as they lie. DXT2 and DXT4,
+ * whose colour is multiplied by alpha already, sample as DXT3 and DXT5: WebGPU has no format of
+ * theirs, and a program is told that its blending is wrong where alpha is not one.
+ *
+ * @type {Readonly<Record<number, string>>}
+ */
+const COMPRESSED_FORMAT = Object.freeze({
+    [D3DFMT.DXT1]: 'bc1-rgba-unorm',
+    [D3DFMT.DXT2]: 'bc2-rgba-unorm',
+    [D3DFMT.DXT3]: 'bc2-rgba-unorm',
+    [D3DFMT.DXT4]: 'bc3-rgba-unorm',
+    [D3DFMT.DXT5]: 'bc3-rgba-unorm',
+});
+
+/** @type {Readonly<Record<number, string>>} */
+const DEPTH_FORMAT = Object.freeze({
+    [D3DFMT.D16]: 'depth16unorm',
+    [D3DFMT.D24X8]: 'depth24plus',
+    [D3DFMT.D24S8]: 'depth24plus-stencil8',
+    [D3DFMT.INTZ]: 'depth24plus-stencil8',
+});
+
+/**
+ * Whether a compressed surface of this base size can be a BC texture: WebGPU asks for whole blocks
+ * at the base level, where Direct3D takes one narrower than a block, which is decoded then.
+ *
+ * @param {number} width @param {number} height
+ */
+const blockAligned = (width, height)=>width % 4 === 0 && height % 4 === 0;
+
+/** @type {string[]} */
+const NO_TWIN = [];
+/**
+ * The sRGB twin a colour surface of a GPU format is also viewed through, for
+ * a stage that reads it as sRGB (D3DSAMP_SRGBTEXTURE): the eight-bit and BC
+ * formats, the ones Direct3D 9 decodes; none for the rest.
+ *
+ * @param {string} format
+ * @returns {string[]}
+ */
+export const srgbViewFormats = format=>(
+    /^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm|astc-4x4-unorm)$/.test(format)
+        // cold: once a surface made, and a format asked about.
+        ? [`${format}-srgb`] : NO_TWIN);
+
+/**
+ * @param {number} format  D3DFMT
+ * @param {number} width @param {number} height  the surface's base level
+ * @param {boolean | 'astc'} compressedTextures  whether the device keeps BC blocks, or ASTC's made
+ *           of them; off, every level decodes to `COLOR_FORMAT` regardless of alignment
+ * @param {boolean} [float32]  whether the device keeps 32-bit floats whole
+ * @returns {string} the WebGPU format a surface of it is created as
+ */
+export function gpuFormatOf(format, width, height, compressedTextures, float32 = false){
+    const info = FORMAT_INFO[format];
+    if (!info)
+    {
+        throw new Error(`Surface format ${format} has no backend counterpart`);
+    }
+    if (info.signed)
+    {
+        return SIGNED_FORMAT;
+    }
+    if (info.wide)
+    {
+        return (float32 && info.wide.stored === 'float' ? FLOAT_FORMAT : HALF_FORMAT)[
+            keptChannels(info.wide)];
+    }
+    if (!info.depth)
+    {
+        const compressed = COMPRESSED_FORMAT[format];
+        return compressed && compressedTextures && blockAligned(width, height)
+            ? compressedTextures === 'astc' ? ASTC_BLOCKS : compressed
+            : COLOR_FORMAT;
+    }
+    const depth = DEPTH_FORMAT[format];
+    if (!depth)
+    {
+        throw new Error(`Depth format ${format} has no backend counterpart`);
+    }
+    return depth;
 }
