@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
-import { RUST_APIS, drawnInRust } from './apis.js';
+import { PLAYED_APIS, RUST_APIS, drawnInRust } from './apis.js';
 import { lendingOver } from './lending.fixture.js';
 import { serveGraphics } from './worker.js';
 import { linkedGraphics } from './worker.fixture.js';
@@ -30,8 +30,7 @@ async function brought(rust, api, { fails = false } = {}){
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
     const loaded = [];
-    const names = ['opengl', 'd3d7', 'd3d8', 'd3d9', 'd3d10', 'd3d10-whole',
-        'd3d10-census'];
+    const names = ['opengl', 'd3d7', 'd3d8', 'd3d9', 'd3d10'];
     const parts = Object.fromEntries(names.map(name=>[name, async()=>{
         loaded.push(name);
         if (fails)
@@ -83,16 +82,11 @@ test('one that says no, or names another, has none of it', async()=>{
     assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
 });
 
-test('Direct3D 10 and 11 are in Rust only where they are asked for', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, false, 'direct3d', 'direct3d9']))
+test('Direct3D 10 and 11 have no other: nothing is asked to be loaded in their place', async()=>{
+    for (const rust of /** @type {const} */ ([undefined, true, false, 'direct3d10']))
     {
         assert.deepEqual(await brought(rust, 'd3d10'), { loaded: [], said: [] }, `${rust}`);
     }
-    // Their shaders alone, or all of the drawing.
-    assert.deepEqual(await brought(true, 'd3d10'), { loaded: ['d3d10'], said: [] });
-    assert.deepEqual(await brought('direct3d10', 'd3d10'), { loaded: ['d3d10-whole'], said: [] });
-    assert.deepEqual(await brought('direct3d10-census', 'd3d10'),
-        { loaded: ['d3d10-census'], said: [] });
 });
 
 test('Direct3D 7 to 9 are in Rust whatever is asked but false, which only a test does', async()=>{
@@ -130,10 +124,9 @@ test('where it does not load the JavaScript draws, and it is said once', async()
 });
 
 test('the parts themselves load, each playing its API', async()=>{
-    for (const [name, load] of Object.entries(RUST_APIS))
+    for (const [api, load] of Object.entries({ ...RUST_APIS, d3d10: PLAYED_APIS.d3d10 }))
     {
-        const [api] = name.split('-');
-        assert.ok(drawnInRust(true, api));
+        assert.equal(drawnInRust(true, api), api !== 'd3d10');
         assert.equal(typeof (await load()).PLAY[api], 'function');
     }
 });

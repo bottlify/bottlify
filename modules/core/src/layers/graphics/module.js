@@ -367,12 +367,6 @@ const ringLine = direct3d10=>{
     return `${rings.join('; ') || 'no ring'}${unattached ? `; unattached ${unattached}` : ''}`;
 };
 
-/** @param {any} renderer  Direct3D 10's diagnostics @returns {string} */
-const lacksLine = renderer=>(renderer?.coreLacks ? `${renderer.coreAsked} calls asked of it; ${
-    renderer.coreLacks.join(' | ') || 'it has them all'}`
-    // A worker answers with what it said the time before.
-    : 'not said yet by the device that draws: ask again');
-
 /**
  * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of the heaps, what is
  * not measured yet; and the devices' buffers and textures as their ledgers count them, a zone of
@@ -490,7 +484,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
-             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean, answered: number,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads, answered: number,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
              *     playedHere: { close: () => void }[],
@@ -502,8 +496,6 @@ export function createGraphicsModule(){
             const state = {
                 /** The index ranges looked up for Direct3D 8 and 9 draws. */
                 indexReads: noIndexReads(),
-                /** What the core of Direct3D 10 has not is counted (`d3d10-core/census.mjs`). */
-                census: config?.rust === 'direct3d10-census',
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
@@ -725,10 +717,8 @@ export function createGraphicsModule(){
              * @type {Set<string>}
              */
             const here = new Set();
-            /** Whether OpenGL's contexts draw on this thread's device. */
-            const drawsGl = Boolean(device) && !remote;
-            /** And Direct3D 7 to 9's devices, by the player in Rust. */
-            const drawsHere = drawsGl;
+            /** Whether all that draws does on this thread's device. */
+            const drawsHere = Boolean(device) && !remote;
             const glInRust = drawnInRust(config?.rust, 'opengl');
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
              * is here: where the memory is the run's, which that reads, and the Rust loaded. */
@@ -775,10 +765,12 @@ export function createGraphicsModule(){
             /** Whether a player here can read the program's memory where it lies. */
             const readHere = ()=>Boolean(config?.run && memory.shared() && memory.framesAt() >= 0);
             /**
-             * What draws Direct3D 7 to 9 on this thread, loaded before a program calls them. They
-             * have no other renderer: one that does not come is the program's loss, said at once.
+             * What draws Direct3D on this thread, loaded before a program calls it. It has no other
+             * renderer: one that does not come is the program's loss, said at once.
+             *
+             * @param {'direct3dHere' | 'direct3d10Here'} part
              */
-            const direct3dBrought = async()=>{
+            const direct3dBrought = async part=>{
                 try
                 {
                     if (!readHere())
@@ -786,9 +778,9 @@ export function createGraphicsModule(){
                         throw new Error('the program\'s memory is not one its threads share');
                     }
                     // cold: once a process.
-                    await apiCode.load('direct3dHere');
+                    await apiCode.load(part);
                     // cold: as above.
-                    await apiCode.get('direct3dHere').bringPlayer();
+                    await apiCode.get(part).bringPlayer();
                 }
                 catch (e){
                     config?.divergence?.('Direct3D', 'nothing is drawn: there is no graphics'
@@ -827,8 +819,10 @@ export function createGraphicsModule(){
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
                     here.has(code) ? null : Promise.all([apiCode.load(code),
-                        code === 'opengl' && drawsGl ? drawnHere()
-                            : code === 'direct3d' && drawsHere ? direct3dBrought() : null,
+                        code === 'opengl' && drawsHere ? drawnHere()
+                            : code === 'direct3d' && drawsHere ? direct3dBrought('direct3dHere')
+                                : code === 'direct3d10' && drawsHere
+                                    ? direct3dBrought('direct3d10Here') : null,
                         code === 'opengl' && answersGl ? apiCode.load('openglModel') : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
@@ -874,6 +868,8 @@ export function createGraphicsModule(){
             };
             // Drawn elsewhere, each root is given what it shares there (`remote/connect.js`).
             const shares = createShares();
+            /** Those of the recorded sides of roots drawn here, numbered as the players' own. */
+            const sharesRecorded = createShares();
             let sharers = 0;
             /**
              * A Direct3D 8 or 9 root, drawn here or in the graphics worker.
@@ -898,12 +894,19 @@ export function createGraphicsModule(){
                 const own = { ...services, texelCache: device ? ownTexels() : null, scratches,
                     holds, ...name === 'd3d9'
                         ? { sharing: shares.of(++sharers, services.backend) } : {} };
-                return drawsHere ? rootHere(name, factory, own) : factory(own);
+                return drawsHere
+                    ? rootHere(apiCode.get('direct3dHere').direct3dHere.bind(null, name), factory,
+                        own) : factory(own);
             };
-            /** @param {'d3d7' | 'd3d8' | 'd3d9'} name @param {any} factory @param {any} services */
-            const rootHere = (name, factory, services)=>{
-                const made = apiCode.get('direct3dHere').direct3dHere(name, factory, services,
-                    processHere());
+            /**
+             * @param {(factory: any, services: any, process: any) => { root: any,
+             *     close: () => void }} play  what records a root and plays it, on this thread
+             * @param {any} factory @param {any} services
+             */
+            const rootHere = (play, factory, services)=>{
+                const sharing = sharesRecorded.of(sharers);
+                const made = play((/** @type {any} */ recorded)=>factory({ ...recorded, sharing }),
+                    services, processHere());
                 state.playedHere.push(made);
                 return made.root;
             };
@@ -914,9 +917,13 @@ export function createGraphicsModule(){
              */
             const direct3d10 = options=>{
                 const { createDirect3D10 } = apiCode.get('direct3d10');
-                return remote ? remote.root('d3d10', createDirect3D10, options, cache)
-                    : createDirect3D10({ ...options,
-                        sharing: shares.of(++sharers, options.backend) });
+                if (remote)
+                {
+                    return remote.root('d3d10', createDirect3D10, options, cache);
+                }
+                const own = { ...options, sharing: shares.of(++sharers, options.backend) };
+                return drawsHere ? rootHere(apiCode.get('direct3d10Here').direct3d10Here,
+                    createDirect3D10, own) : createDirect3D10(own);
             };
 
             /**
@@ -1197,7 +1204,7 @@ export function createGraphicsModule(){
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
-                    createRenderer: drawsGl && !playsGl
+                    createRenderer: drawsHere && !playsGl
                         ? apiCode.get('openglDrawn').createGpuRenderer : undefined,
                     // The answer the other APIs get, and ASTC for DXT1 where the
                     // device has no BC.
@@ -1881,7 +1888,9 @@ export function createGraphicsModule(){
                             remote.root('d3d7', ()=>null, { ...renderServices, ddraw }, cache)
                         : drawsHere ? (/** @type {any} */ ddraw, /** @type {any} */ renderServices)=>
                             // cold: as above.
-                            rootHere('d3d7', null, { ...renderServices, ddraw })
+                            rootHere(apiCode.get('direct3dHere').direct3dHere.bind(null, 'd3d7'),
+                                // cold: as above.
+                                null, { ...renderServices, ddraw })
                             : undefined,
                     backend: device && !remote ? api.backend() : undefined,
                     // A DXT surface's blocks, kept as Direct3D 8 and 9 keep them.
@@ -2285,8 +2294,6 @@ export function createGraphicsModule(){
                     // Whether Direct3D 8 and 9 draw in the graphics worker, and
                     // how many roots it plays.
                     worker,
-                    ...instance.census ? { d3d10Lacks: lacksLine(
-                        instance.seam.diagnostics()?.direct3d10?.renderer) } : {},
                     // Kept flat, where a report drops the structure above.
                     workerAnswers: worker ? worker.answers : null,
                     // How much of Direct3D 8's and 9's rings the engine's device was spared.
@@ -2344,9 +2351,8 @@ export function createGraphicsModule(){
                         // Direct3D 10's and 11's rings, flat, where a report drops the
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),
-                        // What its core in Rust has not, where that is counted
-                        // (`d3d10-core/census.mjs`).
-                        d3d10Lacks: instance.census ? lacksLine(seam?.direct3d10?.renderer) : null,
+                        // What a program asked for that its core in Rust has not, each a loss.
+                        d3d10Lacks: seam?.direct3d10?.renderer?.lacks?.join(' | ') || null,
                         // The bytes its resources hold in the bottle where they are drawn; the
                         // recording side's are the cache's `heldByName`.
                         d3d10Held: seam?.direct3d10?.renderer?.held ?? null,

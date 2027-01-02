@@ -1414,6 +1414,10 @@
   "tightRows: view made": 1,
   "wideFormat: spread": 1
  },
+ "modules/core/src/layers/graphics/webgpu/internal/astc.js": {
+  "(anonymous): arrow handed over": 1,
+  "nearest: arrow handed over": 1
+ },
  "modules/core/src/layers/graphics/webgpu/internal/stage-words.js": {
   "argumentsRead: list answered": 5
  },
@@ -1427,10 +1431,15 @@
   "relabel: object answered": 1,
   "relabel: spread": 1
  },
- "modules/core/src/layers/graphics/d3d8/frame-history.js": {
-  "told: arrow handed over": 2,
-  "told: object answered": 1,
-  "told: spread": 2
+ "modules/core/src/layers/graphics/webgpu/internal/viewport.js": {
+  "viewportState: object answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d8/state-values.js": {
+  "blankLight: object answered": 1,
+  "blankMaterial: object answered": 1,
+  "colour: object answered": 1,
+  "depthWordsOf: list answered": 1,
+  "vector: object answered": 1
  },
  "modules/core/src/layers/graphics/d3d9/validity.js": {
   "volumeCreateResult: arrow handed over": 1
@@ -1458,19 +1467,6 @@
   "writePackedRows: view made": 1,
   "writePixels: view made": 3
  },
- "modules/core/src/layers/graphics/d3d9/shader.js": {
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 2,
-  "accessors: object answered": 1,
-  "constantLimits: object answered": 4,
-  "factsOf: arrow handed over": 4,
-  "factsOf: object answered": 1,
-  "functionOf: arrow handed over": 2,
-  "parseShader: arrow handed over": 1,
-  "parseShader: object answered": 2,
-  "stop: object answered": 1,
-  "versionOf: object answered": 1
- },
  "modules/core/src/layers/graphics/seam/com.js": {
   "#finishBeside: arrow handed over": 1,
   "kindOf: arrow handed over": 3,
@@ -1479,16 +1475,6 @@
  },
  "modules/core/src/layers/graphics/seam/vtables.js": {
   "(anonymous): object answered": 1
- },
- "modules/core/src/layers/graphics/webgpu/internal/viewport.js": {
-  "viewportState: object answered": 1
- },
- "modules/core/src/layers/graphics/d3d8/state-values.js": {
-  "blankLight: object answered": 1,
-  "blankMaterial: object answered": 1,
-  "colour: object answered": 1,
-  "depthWordsOf: list answered": 1,
-  "vector: object answered": 1
  },
  "modules/core/src/system/whole-views.js": {
   "(anonymous): shared length": 1
@@ -1653,6 +1639,62 @@
   "fixedFunctionLayoutOf: spread": 3,
   "fvfOfElements: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/d3d9/shader.js": {
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 2,
+  "accessors: object answered": 1,
+  "constantLimits: object answered": 4,
+  "factsOf: arrow handed over": 4,
+  "factsOf: object answered": 1,
+  "functionOf: arrow handed over": 2,
+  "parseShader: arrow handed over": 1,
+  "parseShader: object answered": 2,
+  "stop: object answered": 1,
+  "versionOf: object answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d8/stateblock.js": {
+  "applyBlock: entries walked": 6,
+  "applyBlock: key taken off": 1,
+  "applyBlock: spread": 1,
+  "captureBlock: set or map walked": 7,
+  "captureBlock: spread": 1,
+  "captureBlock: view made": 1,
+  "captureTextures: set or map walked": 1,
+  "constantFiles: list answered": 1,
+  "fillBlock: set or map walked": 5,
+  "statesNamed: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/webgpu/internal/changed.js": {
+  "changedSpans: empty default": 1,
+  "changedSpans: view made": 4
+ },
+ "modules/core/src/layers/graphics/d3d7/constants.js": {
+  "(anonymous): list answered": 1,
+  "textureOpCaps: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/d3d7/process.js": {
+  "(anonymous): arrow handed over": 4,
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1,
+  "(anonymous): spread": 3,
+  "colourOf: object answered": 1,
+  "coversVertex: arrow handed over": 1,
+  "coversVertex: spread": 1,
+  "has: arrow handed over": 1,
+  "invert: arrow handed over": 4,
+  "processVertices: arrow handed over": 10,
+  "processVertices: view made": 1,
+  "reach: arrow handed over": 1,
+  "reach: object answered": 3,
+  "streamOf: object answered": 1,
+  "transform: arrow handed over": 1,
+  "unit: list answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d8/frame-history.js": {
+  "told: arrow handed over": 2,
+  "told: object answered": 1,
+  "told: spread": 2
+ },
  "modules/core/src/layers/graphics/webgpu/internal/blend-part.js": {
   "blendPart: object answered": 1
  },
@@ -1662,10 +1704,6 @@
   "cut: arrow handed over": 1,
   "get: key taken off": 1,
   "stats: object answered": 1
- },
- "modules/core/src/layers/graphics/webgpu/internal/astc.js": {
-  "(anonymous): arrow handed over": 1,
-  "nearest: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/webgpu/internal/textures.js": {
   "blockInfoOf: object answered": 3,
@@ -1874,10 +1912,6 @@
   "blankUpload: object answered": 1,
   "blankViewport: object answered": 1
  },
- "modules/core/src/layers/graphics/webgpu/internal/changed.js": {
-  "changedSpans: empty default": 1,
-  "changedSpans: view made": 4
- },
  "modules/core/src/layers/graphics/webgpu/internal/word-table.js": {
   "turn: cleared": 1
  },
@@ -2076,7 +2110,6 @@
   "snapshotAsked: arrow handed over": 1,
   "snapshotAsked: spread": 1,
   "snapshotsOf: arrow handed over": 1,
-  "srgbViewFormats: list answered": 2,
   "stageCascade: empty default": 1,
   "stageCascade: object answered": 1,
   "stageCascade: spread": 8,
@@ -2115,40 +2148,6 @@
   "writeChecks: arrow handed over": 1,
   "writeChecks: awaited": 8,
   "writesDepth: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/d3d8/stateblock.js": {
-  "applyBlock: entries walked": 6,
-  "applyBlock: key taken off": 1,
-  "applyBlock: spread": 1,
-  "captureBlock: set or map walked": 7,
-  "captureBlock: spread": 1,
-  "captureBlock: view made": 1,
-  "captureTextures: set or map walked": 1,
-  "constantFiles: list answered": 1,
-  "fillBlock: set or map walked": 5,
-  "statesNamed: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/d3d7/constants.js": {
-  "(anonymous): list answered": 1,
-  "textureOpCaps: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/d3d7/process.js": {
-  "(anonymous): arrow handed over": 4,
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1,
-  "(anonymous): spread": 3,
-  "colourOf: object answered": 1,
-  "coversVertex: arrow handed over": 1,
-  "coversVertex: spread": 1,
-  "has: arrow handed over": 1,
-  "invert: arrow handed over": 4,
-  "processVertices: arrow handed over": 10,
-  "processVertices: view made": 1,
-  "reach: arrow handed over": 1,
-  "reach: object answered": 3,
-  "streamOf: object answered": 1,
-  "transform: arrow handed over": 1,
-  "unit: list answered": 1
  },
  "modules/core/src/layers/graphics/d3d8/process.js": {
   "(anonymous): list answered": 2,
@@ -4044,6 +4043,28 @@
   "playedDirect3D10: arrow handed over": 1,
   "recordedDirect3D10: spread": 2
  },
+ "modules/core/src/layers/graphics/webgpu/ledger.js": {
+  "(anonymous): list answered": 4,
+  "(anonymous): spread": 2,
+  "byFormat: entries walked": 1,
+  "device[name]: arrow handed over": 1,
+  "heaviestKinds: entries walked": 1,
+  "lines: arrow handed over": 2,
+  "lines: spread": 1,
+  "openLedger: arrow handed over": 2,
+  "openLedger: object answered": 1,
+  "openLedger: spread": 1,
+  "recent: list answered": 1,
+  "recent: spread": 2,
+  "weigh: key taken off": 1
+ },
+ "modules/core/src/layers/graphics/opengl/buffer-reads.js": {
+  "stats: object answered": 1
+ },
+ "modules/core/src/layers/graphics/opengl/lighting.js": {
+  "lightVertex: object answered": 2,
+  "normalise: list answered": 2
+ },
  "modules/core/src/layers/graphics/internal/by-number.js": {
   "delete: key taken off": 1,
   "forEachFar: arrow handed over": 1
@@ -4105,16 +4126,67 @@
   "unionRect: object answered": 1,
   "unionRect: spread": 1
  },
+ "modules/core/src/layers/graphics/opengl/sets-met.js": {
+  "held: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/texture-transfer.js": {
+  "(anonymous): view made": 3,
+  "clientLayout: object answered": 1,
+  "componentWriter: object answered": 2,
+  "convertStorage: arrow handed over": 1,
+  "eachDecoded: view made": 1,
+  "next: view made": 1,
+  "storageLayout: object answered": 1,
+  "unpackByRows: arrow handed over": 2,
+  "unpackByRows: view made": 2,
+  "unpackToStorage: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/texture-levels.js": {
+  "decodedToRgba: view made": 1,
+  "texelsToRgba: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/texture.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1,
+  "applyTextureEnvironment: list answered": 7,
+  "applyTextureEnvironment: spread": 1,
+  "combine: arrow handed over": 4,
+  "combine: list answered": 1,
+  "copyTextureEnvironment: object answered": 1,
+  "copyTextureEnvironment: spread": 6,
+  "cubeFaceOf: object answered": 2,
+  "rowOf: view made": 1,
+  "sample2D: list answered": 1,
+  "unpackRun: view made": 1
+ },
+ "modules/core/src/layers/graphics/opengl/texture-views.js": {
+  "read: view made": 1,
+  "rootKeyOf: object answered": 3,
+  "viewCompatible: arrow handed over": 1,
+  "write: view made": 1
+ },
+ "modules/core/src/layers/graphics/opengl/arrays.js": {
+  "saved: object answered": 1,
+  "unpackWord: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/raster.js": {
+  "clipBox: object answered": 1,
+  "interpolate: object answered": 1,
+  "rasterPoint: spread": 4,
+  "wholeOf: object answered": 1,
+  "writeFragment: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/legacy-state.js": {
+  "(anonymous): list answered": 2,
+  "(anonymous): object answered": 1,
+  "mapComponents: arrow handed over": 1
+ },
  "modules/core/src/layers/graphics/opengl/glsl-types.js": {
   "holdsOpaque: arrow handed over": 1,
   "holdsSampler: arrow handed over": 1,
   "typeNames: list answered": 1,
   "typeNames: spread": 1
- },
- "modules/core/src/layers/graphics/opengl/glsl-builtins.js": {
-  "(anonymous): list answered": 2,
-  "(anonymous): object answered": 1,
-  "struct: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/opengl/glsl-layout.js": {
   "(anonymous): object answered": 2,
@@ -4124,6 +4196,11 @@
   "typeLayout: arrow handed over": 3,
   "typeLayout: object answered": 4,
   "visit: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/glsl-builtins.js": {
+  "(anonymous): list answered": 2,
+  "(anonymous): object answered": 1,
+  "struct: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/opengl/glsl-versions.js": {
   "languageOf: arrow handed over": 10,
@@ -4255,9 +4332,9 @@
   "atomicCountersOf: arrow handed over": 2,
   "checkImageStages: arrow handed over": 1,
   "inOrder: list answered": 1,
+  "list: arrow handed over": 2,
   "shapeOf: arrow handed over": 1,
-  "stagesOf: object answered": 1,
-  "storageBlocksOf: arrow handed over": 2
+  "stagesOf: object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/glsl-link-tess.js": {
   "(anonymous): list answered": 2,
@@ -4283,6 +4360,7 @@
   "linkProgram: entries walked": 1,
   "linkProgram: object answered": 4,
   "linkProgram: spread": 6,
+  "list: arrow handed over": 3,
   "localSizeOf: arrow handed over": 4,
   "localSizeOf: list answered": 1,
   "mergeStage: arrow handed over": 2,
@@ -4297,86 +4375,10 @@
   "subroutinesOf: arrow handed over": 8,
   "subroutinesOf: object answered": 1,
   "subroutinesOf: spread": 1,
-  "uniformBlocksOf: arrow handed over": 3,
   "uniformBlocksOf: object answered": 1,
   "usedOf: arrow handed over": 1,
   "usedOf: list answered": 1,
   "visit: set or map walked": 3
- },
- "modules/core/src/layers/graphics/opengl/context-tessellation.js": {
-  "(anonymous): object answered": 1,
-  "glPatchParameterfv: arrow handed over": 1,
-  "tessellationProgramAnswer: list answered": 3
- },
- "modules/core/src/layers/graphics/opengl/legacy-state.js": {
-  "(anonymous): list answered": 2,
-  "(anonymous): object answered": 1,
-  "mapComponents: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/state.js": {
-  "(anonymous): object answered": 1,
-  "readState: arrow handed over": 2,
-  "readState: spread": 1,
-  "resolveStateDefault: list answered": 5,
-  "resolveStateDefault: spread": 1
- },
- "modules/core/src/layers/graphics/opengl/raster.js": {
-  "clipBox: object answered": 1,
-  "interpolate: object answered": 1,
-  "rasterPoint: spread": 4,
-  "wholeOf: object answered": 1,
-  "writeFragment: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/buffer-reads.js": {
-  "stats: object answered": 1
- },
- "modules/core/src/layers/graphics/opengl/lighting.js": {
-  "lightVertex: object answered": 2,
-  "normalise: list answered": 2
- },
- "modules/core/src/layers/graphics/opengl/sets-met.js": {
-  "held: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/texture-transfer.js": {
-  "(anonymous): view made": 3,
-  "clientLayout: object answered": 1,
-  "componentWriter: object answered": 2,
-  "convertStorage: arrow handed over": 1,
-  "eachDecoded: view made": 1,
-  "next: view made": 1,
-  "storageLayout: object answered": 1,
-  "unpackByRows: arrow handed over": 2,
-  "unpackByRows: view made": 2,
-  "unpackToStorage: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/texture-levels.js": {
-  "decodedToRgba: view made": 1,
-  "texelsToRgba: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/texture.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1,
-  "applyTextureEnvironment: list answered": 7,
-  "applyTextureEnvironment: spread": 1,
-  "combine: arrow handed over": 4,
-  "combine: list answered": 1,
-  "copyTextureEnvironment: object answered": 1,
-  "copyTextureEnvironment: spread": 6,
-  "cubeFaceOf: object answered": 2,
-  "rowOf: view made": 1,
-  "sample2D: list answered": 1,
-  "unpackRun: view made": 1
- },
- "modules/core/src/layers/graphics/opengl/texture-views.js": {
-  "read: view made": 1,
-  "rootKeyOf: object answered": 3,
-  "viewCompatible: arrow handed over": 1,
-  "write: view made": 1
- },
- "modules/core/src/layers/graphics/opengl/arrays.js": {
-  "saved: object answered": 1,
-  "unpackWord: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/opengl/pipeline.js": {
   "(anonymous): arrow handed over": 1,
@@ -4765,6 +4767,30 @@
   "waitForPipelines: awaited": 1,
   "writeDepthKept: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/opengl/extensions.js": {
+  "(anonymous): arrow handed over": 7,
+  "(anonymous): list answered": 5,
+  "(anonymous): set or map walked": 1,
+  "(anonymous): spread": 6,
+  "registryWords: arrow handed over": 1,
+  "registryWords: spread": 1,
+  "typed: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/immediate.js": {
+  "release: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/context-tessellation.js": {
+  "(anonymous): object answered": 1,
+  "glPatchParameterfv: arrow handed over": 1,
+  "tessellationProgramAnswer: list answered": 3
+ },
+ "modules/core/src/layers/graphics/opengl/state.js": {
+  "(anonymous): object answered": 1,
+  "readState: arrow handed over": 2,
+  "readState: spread": 1,
+  "resolveStateDefault: list answered": 5,
+  "resolveStateDefault: spread": 1
+ },
  "modules/core/src/layers/graphics/opengl/processor-levels.js": {
   "figures: object answered": 1,
   "figures: spread": 1,
@@ -4781,16 +4807,88 @@
   "viewedIn: arrow handed over": 1,
   "viewedIn: spread": 1
  },
- "modules/core/src/layers/graphics/opengl/glsl-front.js": {
-  "compileFront: arrow handed over": 4,
-  "compileFront: empty default": 1,
-  "compileFront: object answered": 3,
-  "compileFront: spread": 1
+ "modules/core/src/layers/graphics/opengl/version.js": {
+  "chooseContextVersion: object answered": 8,
+  "chooseContextVersion: spread": 1,
+  "versionState: list answered": 1
+ },
+ "modules/core/src/layers/graphics/opengl/context-core.js": {
+  "facesOf: list answered": 3,
+  "glDrawBuffers: arrow handed over": 2,
+  "glStencilOpSeparate: arrow handed over": 1,
+  "glWindowPos3f: spread": 2
+ },
+ "modules/core/src/layers/graphics/opengl/context-indexed.js": {
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 6,
+  "clearOne: spread": 1,
+  "equationsNow: arrow handed over": 1,
+  "factorsNow: arrow handed over": 1,
+  "functionsOf: object answered": 1,
+  "glBlendEquationSeparatei: arrow handed over": 1,
+  "glBlendFuncSeparatei: arrow handed over": 3,
+  "glColorMaski: arrow handed over": 1,
+  "glGetBooleani_v: arrow handed over": 1,
+  "glGetInteger64i_v: list answered": 1,
+  "glGetInteger64i_v: spread": 1,
+  "glGetIntegeri_v: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/context-sync.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 1,
+  "glDeleteSync: key taken off": 1,
+  "glGetSynciv: list answered": 4,
+  "waitForFence: arrow handed over": 2
+ },
+ "modules/core/src/layers/graphics/opengl/context-es2.js": {
+  "(anonymous): list answered": 2,
+  "glGetShaderPrecisionFormat: object answered": 1,
+  "glGetShaderPrecisionFormat: spread": 1
  },
  "modules/core/src/layers/graphics/opengl/spirv-module.js": {
   "literalString: object answered": 1,
   "readSpirv: entries walked": 2,
   "readSpirv: object answered": 10
+ },
+ "modules/core/src/layers/graphics/opengl/spirv-glsl.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 4,
+  "accessWords: arrow handed over": 2,
+  "auxiliary: arrow handed over": 2,
+  "block: arrow handed over": 1,
+  "block: entries walked": 1,
+  "block: spread": 5,
+  "blocksOf: arrow handed over": 1,
+  "copies: arrow handed over": 2,
+  "declarator: arrow handed over": 1,
+  "declareInterface: arrow handed over": 1,
+  "extInst: arrow handed over": 1,
+  "foldSpecOp: arrow handed over": 4,
+  "imageOperands: object answered": 1,
+  "layoutOf: arrow handed over": 1,
+  "layoutOf: object answered": 5,
+  "lift: arrow handed over": 2,
+  "lift: entries walked": 1,
+  "lift: spread": 4,
+  "liftSpirv: object answered": 2,
+  "memberLines: arrow handed over": 1,
+  "modeOf: arrow handed over": 1,
+  "reached: arrow handed over": 1,
+  "specialized: list answered": 1,
+  "statement: arrow handed over": 2,
+  "typeName: arrow handed over": 1,
+  "valueExpression: arrow handed over": 6,
+  "writeFunction: arrow handed over": 3,
+  "writeFunction: object answered": 1,
+  "writeFunction: spread": 2,
+  "zeroOf: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/opengl/glsl-front.js": {
+  "compileFront: arrow handed over": 4,
+  "compileFront: empty default": 1,
+  "compileFront: object answered": 3,
+  "compileFront: spread": 1
  },
  "modules/core/src/layers/graphics/opengl/context-glsl.js": {
   "(anonymous): arrow handed over": 3,
@@ -4860,297 +4958,6 @@
   "subroutineChoice: entries walked": 1,
   "subroutineChoice: object answered": 1,
   "units: arrow handed over": 2
- },
- "modules/core/src/layers/graphics/opengl/proofs.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 4,
-  "by: empty default": 1,
-  "by: object answered": 1,
-  "by: spread": 1,
-  "placeProofs: set or map walked": 1
- },
- "modules/core/src/layers/graphics/opengl/commands.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 3,
-  "addProofs: arrow handed over": 2,
-  "addProofs: spread": 1,
-  "copiesOf: object answered": 1,
-  "countOf: object answered": 1,
-  "direct: object answered": 2,
-  "inlineFloats: object answered": 1,
-  "integerParameter: object answered": 1,
-  "listed: object answered": 1,
-  "listedDoubles: object answered": 1,
-  "matrix: object answered": 1,
-  "parameterVector: arrow handed over": 1,
-  "parameterVector: object answered": 1,
-  "prioritized: object answered": 1,
-  "programParameterVector: object answered": 1,
-  "record: view made": 2,
-  "sizedVector: arrow handed over": 1,
-  "sizedVector: object answered": 1,
-  "sizedVector: spread": 1,
-  "vectored: object answered": 1,
-  "view: view made": 1,
-  "widened: object answered": 1,
-  "widenedBytes: object answered": 1
- },
- "modules/core/src/layers/graphics/opengl/extensions.js": {
-  "(anonymous): arrow handed over": 7,
-  "(anonymous): list answered": 5,
-  "(anonymous): set or map walked": 1,
-  "(anonymous): spread": 6,
-  "registryWords: arrow handed over": 1,
-  "registryWords: spread": 1,
-  "typed: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1
- },
- "modules/core/src/layers/graphics/opengl/context-sync.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 1,
-  "glDeleteSync: key taken off": 1,
-  "glGetSynciv: list answered": 4,
-  "waitForFence: arrow handed over": 2
- },
- "modules/core/src/layers/graphics/opengl/exports-later.js": {
-  "(anonymous): arrow handed over": 12,
-  "(anonymous): list answered": 12,
-  "active: arrow handed over": 1,
-  "addressList: list answered": 1,
-  "attached: arrow handed over": 1,
-  "blendsApart: object answered": 1,
-  "boxAt: object answered": 1,
-  "doubles: arrow handed over": 1,
-  "forms[`${name}ui`]: taken apart": 1,
-  "forms[`${name}uiv`]: taken apart": 1,
-  "forms[`glVertexAttribI${count}i`]: arrow handed over": 1,
-  "forms[`glVertexAttribI${count}ui`]: arrow handed over": 1,
-  "glBindAttribLocation: arrow handed over": 1,
-  "glBindFragDataLocation: arrow handed over": 1,
-  "glBindFragDataLocationIndexed: arrow handed over": 1,
-  "glBindImageTextures: arrow handed over": 1,
-  "glBindSamplers: arrow handed over": 1,
-  "glBindTextures: arrow handed over": 1,
-  "glBindVertexBuffers: arrow handed over": 1,
-  "glClearBufferfv: arrow handed over": 1,
-  "glClearBufferiv: arrow handed over": 1,
-  "glClearBufferuiv: arrow handed over": 1,
-  "glClearNamedFramebufferfv: arrow handed over": 1,
-  "glClearNamedFramebufferiv: arrow handed over": 1,
-  "glClearNamedFramebufferuiv: arrow handed over": 1,
-  "glCreateQueries: arrow handed over": 1,
-  "glCreateTextures: arrow handed over": 1,
-  "glDepthRangeArrayv: arrow handed over": 1,
-  "glDrawBuffers: arrow handed over": 1,
-  "glFramebufferParameteri: arrow handed over": 1,
-  "glGetActiveAtomicCounterBufferiv: arrow handed over": 1,
-  "glGetActiveSubroutineName: arrow handed over": 1,
-  "glGetActiveSubroutineUniformName: arrow handed over": 1,
-  "glGetActiveSubroutineUniformiv: arrow handed over": 1,
-  "glGetActiveUniformBlockName: arrow handed over": 1,
-  "glGetActiveUniformBlockiv: arrow handed over": 1,
-  "glGetActiveUniformName: arrow handed over": 1,
-  "glGetActiveUniformsiv: arrow handed over": 1,
-  "glGetBooleani_v: arrow handed over": 1,
-  "glGetBufferParameteri64v: arrow handed over": 1,
-  "glGetCompressedTextureImage: arrow handed over": 1,
-  "glGetCompressedTextureSubImage: arrow handed over": 1,
-  "glGetDoublei_v: arrow handed over": 1,
-  "glGetFloati_v: arrow handed over": 1,
-  "glGetFramebufferAttachmentParameteriv: arrow handed over": 1,
-  "glGetFramebufferParameteriv: arrow handed over": 1,
-  "glGetFramebufferParameterivEXT: arrow handed over": 1,
-  "glGetInfoLogARB: arrow handed over": 1,
-  "glGetInteger64i_v: arrow handed over": 1,
-  "glGetInteger64v: arrow handed over": 1,
-  "glGetIntegeri_v: arrow handed over": 1,
-  "glGetInternalformati64v: arrow handed over": 1,
-  "glGetInternalformativ: arrow handed over": 1,
-  "glGetMultisamplefv: arrow handed over": 1,
-  "glGetNamedBufferParameteri64v: arrow handed over": 1,
-  "glGetNamedBufferParameteriv: arrow handed over": 1,
-  "glGetNamedBufferPointerv: arrow handed over": 1,
-  "glGetNamedFramebufferAttachmentParameter: arrow handed over": 1,
-  "glGetNamedFramebufferParameteriv: arrow handed over": 1,
-  "glGetNamedFramebufferParameterivEXT: arrow handed over": 1,
-  "glGetNamedRenderbufferParameteriv: arrow handed over": 1,
-  "glGetObjectParameterfvARB: arrow handed over": 1,
-  "glGetObjectParameterivARB: arrow handed over": 1,
-  "glGetProgramInfoLog: arrow handed over": 1,
-  "glGetProgramInterfaceiv: arrow handed over": 1,
-  "glGetProgramPipelineInfoLog: arrow handed over": 1,
-  "glGetProgramPipelineiv: arrow handed over": 1,
-  "glGetProgramResourceName: arrow handed over": 1,
-  "glGetProgramResourceiv: arrow handed over": 1,
-  "glGetProgramStageiv: arrow handed over": 1,
-  "glGetProgramiv: arrow handed over": 1,
-  "glGetQueryIndexediv: arrow handed over": 1,
-  "glGetQueryiv: arrow handed over": 1,
-  "glGetRenderbufferParameteriv: arrow handed over": 1,
-  "glGetSamplerParameterIiv: arrow handed over": 1,
-  "glGetSamplerParameterIuiv: arrow handed over": 1,
-  "glGetSamplerParameterfv: arrow handed over": 1,
-  "glGetSamplerParameteriv: arrow handed over": 1,
-  "glGetShaderInfoLog: arrow handed over": 1,
-  "glGetShaderPrecisionFormat: arrow handed over": 1,
-  "glGetShaderSource: arrow handed over": 1,
-  "glGetShaderiv: arrow handed over": 1,
-  "glGetSynciv: arrow handed over": 1,
-  "glGetTexParameterIiv: arrow handed over": 1,
-  "glGetTexParameterIuiv: arrow handed over": 1,
-  "glGetTextureLevelParameterfv: arrow handed over": 1,
-  "glGetTextureLevelParameteriv: arrow handed over": 1,
-  "glGetTextureParameterIiv: arrow handed over": 1,
-  "glGetTextureParameterIuiv: arrow handed over": 1,
-  "glGetTextureParameterfv: arrow handed over": 1,
-  "glGetTextureParameteriv: arrow handed over": 1,
-  "glGetTransformFeedbacki64_v: arrow handed over": 1,
-  "glGetTransformFeedbacki_v: arrow handed over": 1,
-  "glGetTransformFeedbackiv: arrow handed over": 1,
-  "glGetUniformIndices: arrow handed over": 1,
-  "glGetUniformSubroutineuiv: arrow handed over": 1,
-  "glGetUniformdv: arrow handed over": 1,
-  "glGetUniformfv: arrow handed over": 1,
-  "glGetUniformiv: arrow handed over": 1,
-  "glGetUniformuiv: arrow handed over": 1,
-  "glGetVertexArrayIndexed64iv: arrow handed over": 1,
-  "glGetVertexArrayIndexediv: arrow handed over": 1,
-  "glGetVertexArrayiv: arrow handed over": 1,
-  "glGetVertexAttribIiv: arrow handed over": 1,
-  "glGetVertexAttribIuiv: arrow handed over": 1,
-  "glGetVertexAttribLdv: arrow handed over": 1,
-  "glGetnCompressedTexImage: arrow handed over": 1,
-  "glGetnUniformdv: arrow handed over": 1,
-  "glInvalidateFramebuffer: arrow handed over": 1,
-  "glInvalidateNamedFramebufferData: arrow handed over": 1,
-  "glInvalidateNamedFramebufferSubData: arrow handed over": 1,
-  "glInvalidateSubFramebuffer: arrow handed over": 1,
-  "glMultiDrawArrays: arrow handed over": 1,
-  "glMultiDrawElements: arrow handed over": 1,
-  "glMultiDrawElementsBaseVertex: arrow handed over": 1,
-  "glNamedFramebufferDrawBuffers: arrow handed over": 1,
-  "glNamedFramebufferParameteri: arrow handed over": 1,
-  "glNamedFramebufferParameteriEXT: arrow handed over": 1,
-  "glSamplerParameteriv: arrow handed over": 1,
-  "glScissorArrayv: arrow handed over": 1,
-  "glScissorIndexedv: arrow handed over": 1,
-  "glShaderBinary: arrow handed over": 1,
-  "glShaderSource: arrow handed over": 1,
-  "glTextureView: arrow handed over": 1,
-  "glTransformFeedbackVaryings: arrow handed over": 1,
-  "glUniformSubroutinesuiv: arrow handed over": 1,
-  "glVertexArrayVertexBuffers: arrow handed over": 1,
-  "glViewportArrayv: arrow handed over": 1,
-  "glViewportIndexedfv: arrow handed over": 1,
-  "handler: arrow handed over": 1,
-  "handlers[`glProgramUniform${n}${suffix}v: arrow handed over": 1,
-  "handlers[`glProgramUniform${n}dv`]: arrow handed over": 1,
-  "handlers[`glUniform${n}${suffix}v`]: arrow handed over": 1,
-  "handlers[`glUniform${n}dv`]: arrow handed over": 1,
-  "handlers[doubleName.replace('glUniform',: arrow handed over": 1,
-  "handlers[doubleName]: arrow handed over": 1,
-  "handlers[name.replace('glUniform', 'glPr: arrow handed over": 1,
-  "handlers[name]: arrow handed over": 1,
-  "laterEntryPoints: arrow handed over": 20,
-  "laterEntryPoints: spread": 5,
-  "packedAttributes: arrow handed over": 8,
-  "pointersAt: arrow handed over": 1,
-  "readOffsets: list answered": 1,
-  "readSources: arrow handed over": 1,
-  "specializeShader: arrow handed over": 1,
-  "storageAndNamedEntryPoints: arrow handed over": 5,
-  "storageAndNamedEntryPoints: object answered": 1,
-  "storageAndNamedEntryPoints: spread": 2,
-  "toInts: arrow handed over": 1,
-  "writeInt64s: arrow handed over": 2
- },
- "modules/core/src/layers/graphics/opengl/exports-legacy.js": {
-  "controlPoints: arrow handed over": 2,
-  "controlPoints: list answered": 1,
-  "legacyEntryPoints: object answered": 1
- },
- "modules/core/src/layers/graphics/opengl/pixelformat.js": {
-  "(anonymous): arrow handed over": 1,
-  "choosePixelFormat: arrow handed over": 1,
-  "choosePixelFormatsARB: arrow handed over": 3,
-  "choosePixelFormatsARB: object answered": 1,
-  "encodePixelFormat: arrow handed over": 2,
-  "formatFrom: arrow handed over": 2,
-  "matchCost: list answered": 1,
-  "pixelFormat: object answered": 1,
-  "pixelFormat: spread": 1,
-  "writePixelFormatDescriptor: view made": 1
- },
- "modules/core/src/layers/graphics/opengl/immediate.js": {
-  "release: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/version.js": {
-  "chooseContextVersion: object answered": 8,
-  "chooseContextVersion: spread": 1,
-  "versionState: list answered": 1
- },
- "modules/core/src/layers/graphics/opengl/context-core.js": {
-  "facesOf: list answered": 3,
-  "glDrawBuffers: arrow handed over": 2,
-  "glStencilOpSeparate: arrow handed over": 1,
-  "glWindowPos3f: spread": 2
- },
- "modules/core/src/layers/graphics/opengl/context-indexed.js": {
-  "(anonymous): arrow handed over": 2,
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 6,
-  "clearOne: spread": 1,
-  "equationsNow: arrow handed over": 1,
-  "factorsNow: arrow handed over": 1,
-  "functionsOf: object answered": 1,
-  "glBlendEquationSeparatei: arrow handed over": 1,
-  "glBlendFuncSeparatei: arrow handed over": 3,
-  "glColorMaski: arrow handed over": 1,
-  "glGetBooleani_v: arrow handed over": 1,
-  "glGetInteger64i_v: list answered": 1,
-  "glGetInteger64i_v: spread": 1,
-  "glGetIntegeri_v: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/opengl/context-es2.js": {
-  "(anonymous): list answered": 2,
-  "glGetShaderPrecisionFormat: object answered": 1,
-  "glGetShaderPrecisionFormat: spread": 1
- },
- "modules/core/src/layers/graphics/opengl/spirv-glsl.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 4,
-  "accessWords: arrow handed over": 2,
-  "auxiliary: arrow handed over": 2,
-  "block: arrow handed over": 1,
-  "block: entries walked": 1,
-  "block: spread": 5,
-  "blocksOf: arrow handed over": 1,
-  "copies: arrow handed over": 2,
-  "declarator: arrow handed over": 1,
-  "declareInterface: arrow handed over": 1,
-  "extInst: arrow handed over": 1,
-  "foldSpecOp: arrow handed over": 4,
-  "imageOperands: object answered": 1,
-  "layoutOf: arrow handed over": 1,
-  "layoutOf: object answered": 5,
-  "lift: arrow handed over": 2,
-  "lift: entries walked": 1,
-  "lift: spread": 4,
-  "liftSpirv: object answered": 2,
-  "memberLines: arrow handed over": 1,
-  "modeOf: arrow handed over": 1,
-  "reached: arrow handed over": 1,
-  "specialized: list answered": 1,
-  "statement: arrow handed over": 2,
-  "typeName: arrow handed over": 1,
-  "valueExpression: arrow handed over": 6,
-  "writeFunction: arrow handed over": 3,
-  "writeFunction: object answered": 1,
-  "writeFunction: spread": 2,
-  "zeroOf: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/opengl/context-spirv.js": {
   "(anonymous): list answered": 1,
@@ -5361,6 +5168,40 @@
   "saveServerLighting: arrow handed over": 1,
   "saveServerLighting: object answered": 1
  },
+ "modules/core/src/layers/graphics/opengl/proofs.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 4,
+  "by: empty default": 1,
+  "by: object answered": 1,
+  "by: spread": 1,
+  "placeProofs: set or map walked": 1
+ },
+ "modules/core/src/layers/graphics/opengl/commands.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 3,
+  "addProofs: arrow handed over": 2,
+  "addProofs: spread": 1,
+  "copiesOf: object answered": 1,
+  "countOf: object answered": 1,
+  "direct: object answered": 2,
+  "inlineFloats: object answered": 1,
+  "integerParameter: object answered": 1,
+  "listed: object answered": 1,
+  "listedDoubles: object answered": 1,
+  "matrix: object answered": 1,
+  "parameterVector: arrow handed over": 1,
+  "parameterVector: object answered": 1,
+  "prioritized: object answered": 1,
+  "programParameterVector: object answered": 1,
+  "record: view made": 2,
+  "sizedVector: arrow handed over": 1,
+  "sizedVector: object answered": 1,
+  "sizedVector: spread": 1,
+  "vectored: object answered": 1,
+  "view: view made": 1,
+  "widened: object answered": 1,
+  "widenedBytes: object answered": 1
+ },
  "modules/core/src/layers/graphics/opengl/context-arrays.js": {
   "(anonymous): arrow handed over": 6,
   "(anonymous): list answered": 4,
@@ -5474,6 +5315,10 @@
   "glDeleteVertexArrays: key taken off": 1,
   "glGenVertexArrays: list answered": 2
  },
+ "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1
+ },
  "modules/core/src/layers/graphics/opengl/context-scene.js": {
   "(anonymous): object answered": 2,
   "blendPixel: arrow handed over": 3,
@@ -5527,6 +5372,191 @@
   "restore: entries walked": 1,
   "snapshot: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/opengl/root.js": {
+  "close: set or map walked": 1,
+  "give: key taken off": 1,
+  "groupGone: key taken off": 2
+ },
+ "modules/core/src/layers/graphics/remote/opengl.js": {
+  "(anonymous): spread": 1,
+  "playedOpengl: arrow handed over": 2,
+  "playedOpengl: object answered": 1,
+  "playedOpengl: spread": 1,
+  "recordedOpengl: arrow handed over": 2,
+  "recordedOpengl: spread": 1
+ },
+ "modules/core/src/layers/graphics/remote/plays-opengl.js": {
+  "opengl: spread": 1
+ },
+ "modules/core/src/layers/graphics/opengl/exports-later.js": {
+  "(anonymous): arrow handed over": 12,
+  "(anonymous): list answered": 12,
+  "active: arrow handed over": 1,
+  "addressList: list answered": 1,
+  "attached: arrow handed over": 1,
+  "blendsApart: object answered": 1,
+  "boxAt: object answered": 1,
+  "doubles: arrow handed over": 1,
+  "forms[`${name}ui`]: taken apart": 1,
+  "forms[`${name}uiv`]: taken apart": 1,
+  "forms[`glVertexAttribI${count}i`]: arrow handed over": 1,
+  "forms[`glVertexAttribI${count}ui`]: arrow handed over": 1,
+  "glBindAttribLocation: arrow handed over": 1,
+  "glBindFragDataLocation: arrow handed over": 1,
+  "glBindFragDataLocationIndexed: arrow handed over": 1,
+  "glBindImageTextures: arrow handed over": 1,
+  "glBindSamplers: arrow handed over": 1,
+  "glBindTextures: arrow handed over": 1,
+  "glBindVertexBuffers: arrow handed over": 1,
+  "glClearBufferfv: arrow handed over": 1,
+  "glClearBufferiv: arrow handed over": 1,
+  "glClearBufferuiv: arrow handed over": 1,
+  "glClearNamedFramebufferfv: arrow handed over": 1,
+  "glClearNamedFramebufferiv: arrow handed over": 1,
+  "glClearNamedFramebufferuiv: arrow handed over": 1,
+  "glCreateQueries: arrow handed over": 1,
+  "glCreateTextures: arrow handed over": 1,
+  "glDepthRangeArrayv: arrow handed over": 1,
+  "glDrawBuffers: arrow handed over": 1,
+  "glFramebufferParameteri: arrow handed over": 1,
+  "glGetActiveAtomicCounterBufferiv: arrow handed over": 1,
+  "glGetActiveSubroutineName: arrow handed over": 1,
+  "glGetActiveSubroutineUniformName: arrow handed over": 1,
+  "glGetActiveSubroutineUniformiv: arrow handed over": 1,
+  "glGetActiveUniformBlockName: arrow handed over": 1,
+  "glGetActiveUniformBlockiv: arrow handed over": 1,
+  "glGetActiveUniformName: arrow handed over": 1,
+  "glGetActiveUniformsiv: arrow handed over": 1,
+  "glGetBooleani_v: arrow handed over": 1,
+  "glGetBufferParameteri64v: arrow handed over": 1,
+  "glGetCompressedTextureImage: arrow handed over": 1,
+  "glGetCompressedTextureSubImage: arrow handed over": 1,
+  "glGetDoublei_v: arrow handed over": 1,
+  "glGetFloati_v: arrow handed over": 1,
+  "glGetFramebufferAttachmentParameteriv: arrow handed over": 1,
+  "glGetFramebufferParameteriv: arrow handed over": 1,
+  "glGetFramebufferParameterivEXT: arrow handed over": 1,
+  "glGetInfoLogARB: arrow handed over": 1,
+  "glGetInteger64i_v: arrow handed over": 1,
+  "glGetInteger64v: arrow handed over": 1,
+  "glGetIntegeri_v: arrow handed over": 1,
+  "glGetInternalformati64v: arrow handed over": 1,
+  "glGetInternalformativ: arrow handed over": 1,
+  "glGetMultisamplefv: arrow handed over": 1,
+  "glGetNamedBufferParameteri64v: arrow handed over": 1,
+  "glGetNamedBufferParameteriv: arrow handed over": 1,
+  "glGetNamedBufferPointerv: arrow handed over": 1,
+  "glGetNamedFramebufferAttachmentParameter: arrow handed over": 1,
+  "glGetNamedFramebufferParameteriv: arrow handed over": 1,
+  "glGetNamedFramebufferParameterivEXT: arrow handed over": 1,
+  "glGetNamedRenderbufferParameteriv: arrow handed over": 1,
+  "glGetObjectParameterfvARB: arrow handed over": 1,
+  "glGetObjectParameterivARB: arrow handed over": 1,
+  "glGetProgramInfoLog: arrow handed over": 1,
+  "glGetProgramInterfaceiv: arrow handed over": 1,
+  "glGetProgramPipelineInfoLog: arrow handed over": 1,
+  "glGetProgramPipelineiv: arrow handed over": 1,
+  "glGetProgramResourceName: arrow handed over": 1,
+  "glGetProgramResourceiv: arrow handed over": 1,
+  "glGetProgramStageiv: arrow handed over": 1,
+  "glGetProgramiv: arrow handed over": 1,
+  "glGetQueryIndexediv: arrow handed over": 1,
+  "glGetQueryiv: arrow handed over": 1,
+  "glGetRenderbufferParameteriv: arrow handed over": 1,
+  "glGetSamplerParameterIiv: arrow handed over": 1,
+  "glGetSamplerParameterIuiv: arrow handed over": 1,
+  "glGetSamplerParameterfv: arrow handed over": 1,
+  "glGetSamplerParameteriv: arrow handed over": 1,
+  "glGetShaderInfoLog: arrow handed over": 1,
+  "glGetShaderPrecisionFormat: arrow handed over": 1,
+  "glGetShaderSource: arrow handed over": 1,
+  "glGetShaderiv: arrow handed over": 1,
+  "glGetSynciv: arrow handed over": 1,
+  "glGetTexParameterIiv: arrow handed over": 1,
+  "glGetTexParameterIuiv: arrow handed over": 1,
+  "glGetTextureLevelParameterfv: arrow handed over": 1,
+  "glGetTextureLevelParameteriv: arrow handed over": 1,
+  "glGetTextureParameterIiv: arrow handed over": 1,
+  "glGetTextureParameterIuiv: arrow handed over": 1,
+  "glGetTextureParameterfv: arrow handed over": 1,
+  "glGetTextureParameteriv: arrow handed over": 1,
+  "glGetTransformFeedbacki64_v: arrow handed over": 1,
+  "glGetTransformFeedbacki_v: arrow handed over": 1,
+  "glGetTransformFeedbackiv: arrow handed over": 1,
+  "glGetUniformIndices: arrow handed over": 1,
+  "glGetUniformSubroutineuiv: arrow handed over": 1,
+  "glGetUniformdv: arrow handed over": 1,
+  "glGetUniformfv: arrow handed over": 1,
+  "glGetUniformiv: arrow handed over": 1,
+  "glGetUniformuiv: arrow handed over": 1,
+  "glGetVertexArrayIndexed64iv: arrow handed over": 1,
+  "glGetVertexArrayIndexediv: arrow handed over": 1,
+  "glGetVertexArrayiv: arrow handed over": 1,
+  "glGetVertexAttribIiv: arrow handed over": 1,
+  "glGetVertexAttribIuiv: arrow handed over": 1,
+  "glGetVertexAttribLdv: arrow handed over": 1,
+  "glGetnCompressedTexImage: arrow handed over": 1,
+  "glGetnUniformdv: arrow handed over": 1,
+  "glInvalidateFramebuffer: arrow handed over": 1,
+  "glInvalidateNamedFramebufferData: arrow handed over": 1,
+  "glInvalidateNamedFramebufferSubData: arrow handed over": 1,
+  "glInvalidateSubFramebuffer: arrow handed over": 1,
+  "glMultiDrawArrays: arrow handed over": 1,
+  "glMultiDrawElements: arrow handed over": 1,
+  "glMultiDrawElementsBaseVertex: arrow handed over": 1,
+  "glNamedFramebufferDrawBuffers: arrow handed over": 1,
+  "glNamedFramebufferParameteri: arrow handed over": 1,
+  "glNamedFramebufferParameteriEXT: arrow handed over": 1,
+  "glSamplerParameteriv: arrow handed over": 1,
+  "glScissorArrayv: arrow handed over": 1,
+  "glScissorIndexedv: arrow handed over": 1,
+  "glShaderBinary: arrow handed over": 1,
+  "glShaderSource: arrow handed over": 1,
+  "glTextureView: arrow handed over": 1,
+  "glTransformFeedbackVaryings: arrow handed over": 1,
+  "glUniformSubroutinesuiv: arrow handed over": 1,
+  "glVertexArrayVertexBuffers: arrow handed over": 1,
+  "glViewportArrayv: arrow handed over": 1,
+  "glViewportIndexedfv: arrow handed over": 1,
+  "handler: arrow handed over": 1,
+  "handlers[`glProgramUniform${n}${suffix}v: arrow handed over": 1,
+  "handlers[`glProgramUniform${n}dv`]: arrow handed over": 1,
+  "handlers[`glUniform${n}${suffix}v`]: arrow handed over": 1,
+  "handlers[`glUniform${n}dv`]: arrow handed over": 1,
+  "handlers[doubleName.replace('glUniform',: arrow handed over": 1,
+  "handlers[doubleName]: arrow handed over": 1,
+  "handlers[name.replace('glUniform', 'glPr: arrow handed over": 1,
+  "handlers[name]: arrow handed over": 1,
+  "laterEntryPoints: arrow handed over": 20,
+  "laterEntryPoints: spread": 5,
+  "packedAttributes: arrow handed over": 8,
+  "pointersAt: arrow handed over": 1,
+  "readOffsets: list answered": 1,
+  "readSources: arrow handed over": 1,
+  "specializeShader: arrow handed over": 1,
+  "storageAndNamedEntryPoints: arrow handed over": 5,
+  "storageAndNamedEntryPoints: object answered": 1,
+  "storageAndNamedEntryPoints: spread": 2,
+  "toInts: arrow handed over": 1,
+  "writeInt64s: arrow handed over": 2
+ },
+ "modules/core/src/layers/graphics/opengl/exports-legacy.js": {
+  "controlPoints: arrow handed over": 2,
+  "controlPoints: list answered": 1,
+  "legacyEntryPoints: object answered": 1
+ },
+ "modules/core/src/layers/graphics/opengl/pixelformat.js": {
+  "(anonymous): arrow handed over": 1,
+  "choosePixelFormat: arrow handed over": 1,
+  "choosePixelFormatsARB: arrow handed over": 3,
+  "choosePixelFormatsARB: object answered": 1,
+  "encodePixelFormat: arrow handed over": 2,
+  "formatFrom: arrow handed over": 2,
+  "matchCost: list answered": 1,
+  "pixelFormat: object answered": 1,
+  "pixelFormat: spread": 1,
+  "writePixelFormatDescriptor: view made": 1
+ },
  "modules/core/src/layers/graphics/opengl/wgl-bitmap.js": {
   "load: arrow handed over": 1,
   "store: arrow handed over": 1
@@ -5540,11 +5570,6 @@
   "wglDeleteContext: key taken off": 2,
   "wglDestroyPbufferARB: key taken off": 2,
   "wglMakeCurrent: key taken off": 2
- },
- "modules/core/src/layers/graphics/opengl/root.js": {
-  "close: set or map walked": 1,
-  "give: key taken off": 1,
-  "groupGone: key taken off": 2
  },
  "modules/core/src/layers/graphics/opengl/exports-debug.js": {
   "debugEntryPoints: object answered": 1,
@@ -5714,32 +5739,6 @@
  },
  "modules/core/src/layers/graphics/seam/opengl-libraries.js": {
   "openglTable: spread": 1
- },
- "modules/core/src/layers/graphics/remote/opengl.js": {
-  "(anonymous): spread": 1,
-  "playedOpengl: arrow handed over": 2,
-  "playedOpengl: object answered": 1,
-  "playedOpengl: spread": 1,
-  "recordedOpengl: arrow handed over": 2,
-  "recordedOpengl: spread": 1
- },
- "modules/core/src/layers/graphics/webgpu/ledger.js": {
-  "(anonymous): list answered": 4,
-  "(anonymous): spread": 2,
-  "byFormat: entries walked": 1,
-  "device[name]: arrow handed over": 1,
-  "heaviestKinds: entries walked": 1,
-  "lines: arrow handed over": 2,
-  "lines: spread": 1,
-  "openLedger: arrow handed over": 2,
-  "openLedger: object answered": 1,
-  "openLedger: spread": 1,
-  "recent: list answered": 1,
-  "recent: spread": 2,
-  "weigh: key taken off": 1
- },
- "modules/core/src/layers/graphics/remote/plays-opengl.js": {
-  "opengl: spread": 1
  },
  "modules/core/src/layers/graphics/vulkan/constants.js": {
   "formatName: arrow handed over": 1
@@ -6134,7 +6133,7 @@
   "shownCard: object answered": 1
  },
  "modules/core/src/layers/graphics/module.js": {
-  "(anonymous): arrow handed over": 2,
+  "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
   "(anonymous): spread": 1,
   "blocksFor: object answered": 1,
@@ -6160,6 +6159,7 @@
   "render: object answered": 1,
   "ringLine: arrow handed over": 2,
   "roomsOf: object answered": 1,
+  "rootHere: arrow handed over": 1,
   "set: key taken off": 1,
   "subtractRect: arrow handed over": 1,
   "subtractRect: list answered": 1,

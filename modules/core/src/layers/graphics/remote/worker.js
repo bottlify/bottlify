@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    DIRECT3D, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
+    DIRECT3D, PLAYED_APIS, RUST_APIS, drawnInRust,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -316,8 +316,8 @@ export function serveGraphics(scope, deps){
             try
             {
                 // cold: once a library or a root.
-                await inRust.load(rustPartOf(rust, api));
-                return inRust.get(rustPartOf(rust, api));
+                await inRust.load(api);
+                return inRust.get(api);
             }
             catch (e){
                 if (DIRECT3D.has(api))
@@ -1269,7 +1269,7 @@ export function serveGraphics(scope, deps){
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
         }
-        const by = `${api} in ${!useRust ? 'JavaScript' : part.DRAWS ?? 'Rust'}`;
+        const by = `${api} in ${part.DRAWS ?? (useRust ? 'Rust' : 'JavaScript')}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
@@ -1289,8 +1289,7 @@ export function serveGraphics(scope, deps){
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
                 readyPipelines: ready?.figures() ?? null,
-                rustSpent: (inRust.has(rustPartOf(rust, api))
-                    ? inRust.get(rustPartOf(rust, api)).spentLine?.() : null) ?? null,
+                rustSpent: (inRust.has(api) ? inRust.get(api).spentLine?.() : null) ?? null,
                 work: workDone && `${screenOn.figures()?.shown ?? 0} frames shown, ${workDone()}`,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
