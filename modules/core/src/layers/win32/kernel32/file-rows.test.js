@@ -386,3 +386,14 @@ test('the seeks of an open that threads share are the host\'s, as its reads are:
     readBy(2);
     assert.ok(read(shared, 64));
 });
+
+test('the reads by themselves are told apart: an open\'s first, the short, and where one was', ()=>{
+    const { rows, open, read } = world();
+    const [one, other] = [open('C:\\a'), open('C:\\a')];
+    read(one, 0);
+    read(one, 200_000, 8192);
+    read(other, 200_100);
+    read(open('C:\\b'), 200_100);
+    const { far, first, short, again } = rows.diagnostics();
+    assert.deepEqual({ far, first, short, again }, { far: 4, first: 3, short: 3, again: 1 });
+});
