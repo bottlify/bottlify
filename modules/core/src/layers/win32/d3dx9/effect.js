@@ -328,8 +328,8 @@ const INDEFINITE = 0xffc00000;
  *
  * @typedef {Object} EffectHelpers
  * @property {(out: number, bytes: Uint8Array) => number} giveBuffer
- * @property {(include: number) => (name: string, system: boolean) => Promise<string | null>}
- *     includer
+ * @property {(include: number, thread: any) =>
+ *     (name: string, system: boolean) => Promise<string | null>} includer
  * @property {(at: number) => [string, string][]} macrosAt
  * @property {import('./compile-cache.js').Compile} compile
  * @property {(block: Uint8Array, version: number, out: number) => number} publishConstantTable
@@ -4537,16 +4537,16 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /**
-     * D3DXCreateEffectEx's work, for every function that makes an effect: the
-     * source to a model, the model to the objects, the pointer to `out`, the
-     * compiler's messages to `errorsOut`.
+     * D3DXCreateEffectEx's work, for every function that makes an effect: the source to a model,
+     * the model to the objects, the pointer to `out`, the compiler's messages to `errors`.
      *
      * @param {string} api
      * @param {{ device: number, bytes: Input | null, defines: number, include: number,
      *     skip: number, flags: number, pool: number, out: number, errors: number }} a
+     * @param {any} [thread]  Whose call it answers, given past an await.
      * @returns {number | Promise<number>}
      */
-    const createEffect = (api, a)=>{
+    const createEffect = (api, a, thread = host.currentThread?.())=>{
         if (a.device === 0 || !a.bytes || !host.heap || !host.vtables || !host.callGuest)
         {
             clearOutputs(a);
@@ -4562,7 +4562,6 @@ export function createEffects(host, helpers, options = {}){
             clearOutputs(a);
             return D3D_OK;
         }
-        const thread = host.currentThread?.();
         const pool = a.pool === 0 ? null : pools.get(a.pool) ?? null;
         if (a.pool !== 0 && !pool)
         {
@@ -4601,7 +4600,7 @@ export function createEffects(host, helpers, options = {}){
         }
         const defines = given.defines ?? helpers.macrosAt(a.defines);
         const include = given.files ? replay(given.files) : a.include === 0 ? undefined
-            : helpers.includer(a.include);
+            : helpers.includer(a.include, thread);
         const flags = (given.flags ?? 0) | (a.flags >>> 0);
         return buildOnce(given.source, defines, include, flags & 0xffff, true)
             .then(async result=>{
@@ -4672,9 +4671,10 @@ export function createEffects(host, helpers, options = {}){
      * @param {string} api
      * @param {{ bytes: Input | null, defines: number, include: number, flags: number,
      *     out: number, errors: number }} a
+     * @param {any} [thread]  Whose call it answers, given past an await.
      * @returns {number | Promise<number>}
      */
-    const createCompiler = (api, a)=>{
+    const createCompiler = (api, a, thread = host.currentThread?.())=>{
         if (!a.bytes || wholeAddress(a.out) === 0 || !host.heap || !host.vtables)
         {
             clearOutputs(a);
@@ -4689,7 +4689,7 @@ export function createEffects(host, helpers, options = {}){
         }
         const defines = given.defines ?? helpers.macrosAt(a.defines);
         const include = given.files ? replay(given.files) : a.include === 0 ? undefined
-            : helpers.includer(a.include);
+            : helpers.includer(a.include, thread);
         const flags = (given.flags ?? 0) | (a.flags >>> 0);
         return buildOnce(given.source, defines, include, flags & 0xffff, false)
             .then(async result=>{
@@ -4728,10 +4728,11 @@ export function createEffects(host, helpers, options = {}){
      * none; E_OUTOFMEMORY where the heap has no room for it.
      *
      * @param {string} api @param {string} path
-     * @param {(bytes: Uint8Array | null) => number | Promise<number>} use
-     * @returns {Promise<number>}
+     * @param {(bytes: Uint8Array | null, thread: any) => number | Promise<number>} take
      */
-    const fromFile = async(api, path, use)=>{
+    const fromFile = async(api, path, take)=>{
+        const thread = host.currentThread?.();
+        const use = (/** @type {Uint8Array | null} */ bytes)=>take(bytes, thread);
         if (!host.withHeldFile)
         {
             host.divergence?.(api, 'answered D3DXERR_INVALIDDATA: no file reader is given to '
@@ -4769,14 +4770,15 @@ export function createEffects(host, helpers, options = {}){
      *
      * @param {string} api @param {import('../common/image-work.js').Resource} found
      * @param {Omit<Parameters<typeof createEffect>[1], 'bytes'>} rest
+     * @param {any} [thread]  Whose call it answers, given past an await.
      */
-    const effectFrom = async(api, found, rest)=>{
+    const effectFrom = async(api, found, rest, thread = host.currentThread?.())=>{
         if (!found || 'then' in found)
         {
             clearOutputs(rest);
         }
         const bytes = found && 'then' in found ? await found : found;
-        return bytes ? createEffect(api, { ...rest, bytes }) : D3DXERR_INVALIDDATA;
+        return bytes ? createEffect(api, { ...rest, bytes }, thread) : D3DXERR_INVALIDDATA;
     };
 
     /** @param {number} at @param {number} size */
@@ -4813,9 +4815,10 @@ export function createEffects(host, helpers, options = {}){
                     handler: (/** @type {number[]} */ [device, file, defines, include, flags, pool,
                         out, errors])=>(device === 0 || file === 0
                         ? D3DERR_INVALIDCALL : fromFile(`D3DXCreateEffectFromFile${suffix}`,
-                            path(file), bytes=>effectFrom(`D3DXCreateEffectFromFile${suffix}`,
+                            path(file), (bytes, thread)=>effectFrom(
+                                `D3DXCreateEffectFromFile${suffix}`,
                                 Promise.resolve(bytes), { device, defines, include, skip: 0,
-                                    flags, pool, out, errors }))) }],
+                                    flags, pool, out, errors }, thread))) }],
                 [`D3DXCreateEffectFromFileEx${suffix}`, {
                     sig: `HRESULT `
                         + `D3DXCreateEffectFromFileEx${suffix}(LPDIRECT3DDEVICE9, `
@@ -4825,9 +4828,10 @@ export function createEffects(host, helpers, options = {}){
                     handler: (/** @type {number[]} */ [device, file, defines, include, skip, flags,
                         pool, out, errors])=>(device === 0 || file === 0
                         ? D3DERR_INVALIDCALL : fromFile(`D3DXCreateEffectFromFileEx${suffix}`,
-                            path(file), bytes=>effectFrom(`D3DXCreateEffectFromFileEx${suffix}`,
+                            path(file), (bytes, thread)=>effectFrom(
+                                `D3DXCreateEffectFromFileEx${suffix}`,
                                 Promise.resolve(bytes), { device, defines, include, skip, flags,
-                                    pool, out, errors }))) }],
+                                    pool, out, errors }, thread))) }],
                 [`D3DXCreateEffectFromResource${suffix}`, {
                     sig: `HRESULT `
                         + `D3DXCreateEffectFromResource${suffix}(LPDIRECT3DDEVICE9, `
@@ -4864,8 +4868,9 @@ export function createEffects(host, helpers, options = {}){
                             return D3DERR_INVALIDCALL;
                         }
                         guest.setPtr(out, 0);
-                        return fromFile(api, path(file), bytes=>(bytes ? createCompiler(api,
-                            { bytes, defines, include, flags, out, errors })
+                        return fromFile(api, path(file), (bytes, thread)=>(bytes
+                            ? createCompiler(api,
+                                { bytes, defines, include, flags, out, errors }, thread)
                             : D3DXERR_INVALIDDATA));
                     } }],
                 [`D3DXCreateEffectCompilerFromResource${suffix}`, {
@@ -4885,9 +4890,10 @@ export function createEffects(host, helpers, options = {}){
                         {
                             guest.setPtr(out, 0);
                         }
+                        const thread = host.currentThread?.();
                         const bytes = found && 'then' in found ? await found : found;
                         return bytes ? createCompiler(api, { bytes, defines, include, flags, out,
-                            errors }) : D3DXERR_INVALIDDATA;
+                            errors }, thread) : D3DXERR_INVALIDDATA;
                     } }],
             ];
         })),

@@ -211,8 +211,8 @@ export function createKit(host){
     };
 
     /**
-     * A guest object's method by its vtable slot, its HRESULT. Into the guest only once the handler
-     * it answers has returned: the bridge has no frame for a call before that.
+     * A guest object's method by its vtable slot, its HRESULT. After a turn whoever calls, so that
+     * each names its thread: one that leaned on the call in flight would work until it waited.
      *
      * @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args
      */

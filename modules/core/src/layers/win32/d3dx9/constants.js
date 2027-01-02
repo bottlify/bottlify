@@ -219,7 +219,7 @@ export function registerValues(constant, values){
  */
 export function createConstantTableObjects(host){
     const { guest } = host;
-    const { answerWith } = createDeviceCalls(host);
+    const { answerWith, methodStep } = createDeviceCalls(host);
     /** A pointer's bytes in the calling process. */
     const POINTER = guest.pointerSize;
     /** Each constant's twins in its table, found once. @type {WeakMap<Constant, Constant[]>} */
@@ -387,7 +387,8 @@ export function createConstantTableObjects(host){
         // call came in, where a promise parked the thread for a turn each.
         if (host.drive)
         {
-            return host.drive(storeSteps(table, device, constant, given));
+            return host.drive(storeSteps(table, device, constant, given,
+                thread ?? host.currentThread?.()));
         }
         const twins = twinsFor(table, constant);
         if (twins.length === 0)
@@ -491,10 +492,10 @@ export function createConstantTableObjects(host){
      * A constant's values, and its twins', set through the bridge's steps.
      *
      * @param {TableState} table @param {number} device @param {Constant | null} constant
-     * @param {Given} given
-     * @returns {Generator<{ entry: number, args: number[] }, number, number>}
+     * @param {Given} given @param {any} thread
+     * @returns {Generator<{ entry: number, args: number[], thread?: any }, number, number>}
      */
-    function* storeSteps(table, device, constant, given){
+    function* storeSteps(table, device, constant, given, thread){
         let answer = D3D_OK;
         for (const one of constant ? [constant, ...twinsFor(table, constant)] : [constant])
         {
@@ -507,7 +508,7 @@ export function createConstantTableObjects(host){
             {
                 try
                 {
-                    answer = (yield made.call) >>> 0;
+                    answer = (yield { ...made.call, thread }) >>> 0;
                 }
                 finally
                 {
@@ -765,14 +766,15 @@ export function createConstantTableObjects(host){
                         return D3DERR_INVALIDCALL;
                     }
                     const table = tableOf(object);
+                    const thread = host.currentThread?.();
                     // Each set in turn, the answer the last one's.
                     return answerWith((function* (){
                         let answer = D3D_OK;
                         for (const { constant, count } of defaultsOf(table))
                         {
-                            answer = (yield { entry: guest.method(device,
-                                SETTERS[constant.set][table.pixel ? 1 : 0]),
-                            args: [device, constant.index, constant.defaultAt, count] }) >>> 0;
+                            answer = yield* methodStep(thread, device,
+                                SETTERS[constant.set][table.pixel ? 1 : 0],
+                                [constant.index, constant.defaultAt, count]);
                         }
                         return answer;
                     })());

@@ -386,14 +386,12 @@ export function createD3dxFunctions(host, options = {}){
      * text read from what it hands back, and Close (the second) told.
      *
      * @param {number} include
+     * @param {any} [thread]  Whose call it answers, given past an await: the calls into the
+     *     guest come after one, when another thread may be running.
      */
-    const includer = include=>{
-        // The thread whose call this answers, taken now: the calls into the
-        // guest below come after an await, when another may be running.
-        const thread = host.currentThread?.();
-        return (/** @type {string} */ name, /** @type {boolean} */ system)=>
+    const includer = (include, thread = host.currentThread?.())=>
+        (/** @type {string} */ name, /** @type {boolean} */ system)=>
             open(include, thread, name, system);
-    };
 
     /**
      * @param {number} include @param {any} thread @param {string} name @param {boolean} system
@@ -441,7 +439,7 @@ export function createD3dxFunctions(host, options = {}){
     const textureShaders = createTextureShaders(host, constantTables, publishBuffer);
     const compile = createCompile(host.compiles);
     const effects = createEffects(host, { giveBuffer, macrosAt, compile,
-        includer: include=>includer(include),
+        includer,
         publishConstantTable: (block, version, out)=>constantTables.publish(block, version, out) },
     { version: options.version });
 
