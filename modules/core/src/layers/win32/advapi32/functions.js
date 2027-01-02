@@ -32,7 +32,7 @@ import {
 import { STATUS } from '../ntdll/status.js';
 import { probedNatives } from '../ntdll/probe.js';
 import { readObjectAttributes } from '../kernel32/object-attributes.js';
-import { USER_NAME } from './tokens.js';
+import { USER_NAME, USER_SID_TEXT } from './tokens.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { KEY_SECURITY, createNamedSecurityFunctions } from './named-security.js';
 import { createSecurityFunctions } from './security.js';
@@ -100,6 +100,11 @@ export const KEY_OF_HANDLE = Symbol('keyOfHandle');
 const KEY_BASIC_INFORMATION = 0;
 const KEY_NODE_INFORMATION = 1;
 const KEY_FULL_INFORMATION = 2;
+const KEY_NAME_INFORMATION = 3;
+/** Where the roots a key can hang from are in the object namespace. */
+const ROOT_NAMES = Object.freeze(/** @type {const} */ ([
+    [HKEY_LOCAL_MACHINE, '\\REGISTRY\\MACHINE'], [HKEY_USERS, '\\REGISTRY\\USER'],
+    [HKEY_CURRENT_USER, `\\REGISTRY\\USER\\${USER_SID_TEXT}`]]));
 const KEY_VALUE_BASIC_INFORMATION = 0;
 const KEY_VALUE_FULL_INFORMATION = 1;
 const KEY_VALUE_PARTIAL_INFORMATION = 2;
@@ -607,7 +612,31 @@ export function createRegistryFunctions(host){
         };
 
         /**
-         * A key's information in one of the three classes, or null for another
+         * A key's whole path in the object namespace, as the machine's hives lie in it; null
+         * for a key that is under no root, as one deleted is.
+         *
+         * @param {any} key @returns {string | null}
+         */
+        const fullName = key=>{
+            let path = '';
+            let at = key;
+            for (let place = placeOf(at); place !== null; place = placeOf(at))
+            {
+                path = `\\${place.name}${path}`;
+                at = place.parent;
+            }
+            for (const [root, name] of ROOT_NAMES)
+            {
+                if (hive.root(root) === at)
+                {
+                    return name + path;
+                }
+            }
+            return null;
+        };
+
+        /**
+         * A key's information in one of the four classes, or null for another
          * class. No time is kept per key, so its last write reads as zero.
          *
          * @param {any} key @param {string} name @param {number} kind
@@ -627,6 +656,14 @@ export function createRegistryFunctions(host){
                 view.setUint32(nameAt - 4, text.length, true);
                 bytes.set(text, nameAt);
                 return { bytes, fixed: nameAt };
+            }
+            if (kind === KEY_NAME_INFORMATION)
+            {
+                const full = utf16(fullName(key) ?? '');
+                const bytes = new Uint8Array(4 + full.length);
+                new DataView(bytes.buffer).setUint32(0, full.length, true);
+                bytes.set(full, 4);
+                return { bytes, fixed: 4 };
             }
             if (kind !== KEY_FULL_INFORMATION)
             {
@@ -657,7 +694,7 @@ export function createRegistryFunctions(host){
             {
                 return STATUS.INVALID_PARAMETER;
             }
-            writeDwordIf(needed >>> 0, answer.bytes.length);
+            writeDwordIf(needed, answer.bytes.length);
             if ((length >>> 0) < answer.fixed)
             {
                 return STATUS.BUFFER_TOO_SMALL;
@@ -714,7 +751,7 @@ export function createRegistryFunctions(host){
             const made = found ? { key: found, created: false }
                 : hive.create(named.base, named.path);
             guest.setPtr(out, allocate(made.key));
-            writeDwordIf(disposition >>> 0,
+            writeDwordIf(disposition,
                 made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
             return STATUS.SUCCESS;
         };
@@ -756,20 +793,20 @@ export function createRegistryFunctions(host){
                         + 'ULONG TitleIndex, ULONG Type, PVOID Data, ULONG DataSize)',
                     handler: onHeld((key, [, name, , type, data, size])=>{
                         const bytes = valueBytes(type >>> 0, data, size >>> 0, true);
-                        hive.setValue(key, counted(name >>> 0), type >>> 0, bytes, false, 'take');
+                        hive.setValue(key, counted(name), type >>> 0, bytes, false, 'take');
                         return STATUS.SUCCESS;
                     }),
                 },
                 NtDeleteValueKey: {
                     sig: 'NTSTATUS NtDeleteValueKey(HANDLE, PUNICODE_STRING ValueName)',
-                    handler: onHeld((key, [, name])=>(hive.deleteValue(key, counted(name >>> 0))
+                    handler: onHeld((key, [, name])=>(hive.deleteValue(key, counted(name))
                         ? STATUS.SUCCESS : STATUS.OBJECT_NAME_NOT_FOUND)),
                 },
                 NtQueryValueKey: {
                     sig: 'NTSTATUS NtQueryValueKey(HANDLE, PUNICODE_STRING ValueName, '
                         + 'KEY_VALUE_INFORMATION_CLASS, PVOID, ULONG Length, PULONG ResultLength)',
                     handler: onHeld((key, [, name, kind, buffer, length, needed])=>{
-                        const value = hive.getValue(key, counted(name >>> 0));
+                        const value = hive.getValue(key, counted(name));
                         return value ? deliver(valueInformation(value, kind >>> 0), buffer, length,
                             needed) : STATUS.OBJECT_NAME_NOT_FOUND;
                     }),
@@ -809,6 +846,16 @@ export function createRegistryFunctions(host){
                     }),
                 },
             }),
+            /**
+             * The object's name behind a key's handle, null for a key deleted, and undefined for
+             * a handle that is no key's.
+             *
+             * @param {number} handle @returns {string | null | undefined}
+             */
+            nameOf: handle=>{
+                const key = heldKey(handle);
+                return key ? fullName(key) : undefined;
+            },
             /**
              * NtClose of a key: closed as RegCloseKey closes it. A predefined
              * root is no handle here; anything else is not this table's.

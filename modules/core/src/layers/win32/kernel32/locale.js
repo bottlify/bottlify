@@ -1684,7 +1684,7 @@ export function createLocaleFunctions(host){
      */
     const fixedLanguages = allowed=>([flags, count, buffer, size])=>
         (namingFlags(flags >>> 0, allowed)
-            ? answerLanguages([UI_LANGUAGE], flags >>> 0, count >>> 0, buffer >>> 0, size >>> 0)
+            ? answerLanguages([UI_LANGUAGE], flags >>> 0, count, buffer, size)
             : ERROR_INVALID_PARAMETER);
     const systemLanguages = fixedLanguages(MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME
         | MUI_MACHINE_LANGUAGE_SETTINGS);
@@ -1707,7 +1707,7 @@ export function createLocaleFunctions(host){
         const merged = (asked & MUI_THREAD_LANGUAGES) !== 0 ? languages
             : [...new Set(languages.length === 0 || (asked & MUI_UI_FALLBACK) !== 0
                 ? [...languages, UI_LANGUAGE] : languages)];
-        return answerLanguages(merged, asked, count >>> 0, buffer >>> 0, size >>> 0);
+        return answerLanguages(merged, asked, count, buffer, size);
     };
 
     /** A Win32 answer: TRUE, or FALSE with the error for GetLastError. @param {number} error */
@@ -2832,7 +2832,7 @@ export function createLocaleFunctions(host){
                 const usedDefaultOut = wholeAddress(args[7]);
                 const resolved = pageOf(page);
                 const span = (source >>> 0) === 0
-                    ? { length: 0 } : sourceSpan(source >>> 0, anyNegative(sourceChars), 2);
+                    ? { length: 0 } : sourceSpan(source, anyNegative(sourceChars), 2);
                 // A destination of NULL is only the measuring call's, with a
                 // size of zero; UTF-7 and the symbol page have no default
                 // character to report or replace with.
@@ -3037,7 +3037,7 @@ export function createLocaleFunctions(host){
      * @param {number} name @param {(lcid: number) => number | Promise<number>} answer
      */
     const byName = (name, answer)=>{
-        const record = localeOfName(name >>> 0);
+        const record = localeOfName(name);
         return record === null ? refuse(ERROR_INVALID_PARAMETER) : answer(record.lcid);
     };
 

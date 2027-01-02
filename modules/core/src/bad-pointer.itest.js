@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at, held, run, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
@@ -86,4 +87,49 @@ for (const [name, build, pointers] of /** @type {const} */ ([
                     signature(pointer).toString(16));
             });
     }
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`zeroes do not land in memory nobody has given, ${bits}-bit`, async()=>{
+        // GetWindowText empties the buffer first, and answers 0 where it cannot: zeroes sent to
+        // memory not given yet were dropped, and the text after them faulted.
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['ExitProcess'],
+                'USER32.dll': ['CreateWindowExA', 'GetWindowTextA'] },
+            data: { window: 8 }, text: { name: 'static', text: 'hello' },
+        }, w=>{
+            w.call('CreateWindowExA', [0, at('name'), at('text'), 0, 0, 0, 10, 10, 0, 0, 0, 0]);
+            w.keep('window');
+            w.call('GetWindowTextA', [held('window'), 0x70000000, 0x1000]);
+            w.fold();
+            w.exit();
+        });
+        assert.equal((await run(executable, /^$/)).code, 0);
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a range freed is reserved again, its bytes zero once committed, ${bits}-bit`, async()=>{
+        // Reserving zeroes what the last owner left; the frames it gave back are not there to fill.
+        const SIZE = 0x1000000;
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['ExitProcess', 'VirtualAlloc', 'VirtualFree'] },
+            data: { block: 8 },
+        }, w=>{
+            w.call('VirtualAlloc', [0, SIZE, 0x3000, 4]);
+            w.keep('block');
+            w.call('VirtualFree', [held('block'), 0, 0x8000]);
+            w.call('VirtualAlloc', [0, SIZE, 0x2000, 4]);
+            w.keep('block');
+            w.call('VirtualAlloc', [held('block'), SIZE, 0x1000, 4]);
+            w.test();
+            w.jump('jz', 'failed');
+            w.call('ExitProcess', [0]);
+            w.label('failed');
+            w.call('ExitProcess', [1]);
+        });
+        assert.equal((await run(executable, /^$/)).code, 0);
+    });
 }

@@ -76,8 +76,10 @@ const BLUE = [0xff, 0, 0];
  * A library with two icon groups: one named, in two languages, offering a
  * small red image and a standard-sized green one; and one numbered 7, whose
  * only image is blue.
+ *
+ * @param {32 | 64} [bits]
  */
-function libraryWithIcons(){
+function libraryWithIcons(bits){
     const small = iconImage(16, RED);
     const large = iconImage(32, GREEN);
     const other = iconImage(32, BLUE);
@@ -96,7 +98,7 @@ function libraryWithIcons(){
             { name: 7, langs: [{ lang: ENGLISH, data: groupDirectory(
                 [{ side: 32, id: 3, length: other.length }]) }] },
         ] },
-    ])).bytes;
+    ]), bits).bytes;
 }
 
 /**
@@ -279,6 +281,15 @@ test('without an icon maker the icons are counted, none handed out, and that is 
     assert.equal(m.shell.ExtractIconW.handler([0, name, 0xffffffff]), 2);
     assert.equal(m.shell.ExtractIconW.handler([0, name, 0]), 0);
     assert.deepEqual(m.diverged.map(line=>line.split(':')[0]), ['ExtractIcon']);
+});
+
+test('a 64-bit library\'s icons are a 32-bit one\'s', async()=>{
+    const m = await shellOver({ 'C:\\work\\icons.dll': libraryWithIcons(64) });
+    const name = m.put('C:\\work\\icons.dll', true);
+    assert.equal(m.shell.ExtractIconW.handler([0, name, 0xffffffff]), 2);
+    assert.equal(m.shell.ExtractIconW.handler([0, name, 0]), 0x4001);
+    assert.deepEqual(m.diverged, []);
+    assert.deepEqual(programIcon(libraryWithIcons(64)), programIcon(libraryWithIcons()));
 });
 
 test('a 16-bit image is reported as one whose icons are not read', async()=>{

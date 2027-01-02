@@ -169,7 +169,7 @@ export function createStringTableFunctions(host){
         }
         const text = inputText(pointer);
         const folded = text.toLowerCase();
-        const found = find(table >>> 0, text, flags, folded);
+        const found = find(table, text, flags, folded);
         if (found)
         {
             return found;
@@ -249,10 +249,10 @@ export function createStringTableFunctions(host){
 
         StringTableDestroy: stdcall('VOID StringTableDestroy(HSTRING_TABLE hStringTable)',
             ([table])=>{
-                if (tables.delete(table >>> 0))
+                if (tables.delete(table))
                 {
                     host.free(guest.u32(table + TABLE.DATA));
-                    host.free(table >>> 0);
+                    host.free(table);
                 }
                 return 0;
             }),
@@ -260,7 +260,7 @@ export function createStringTableFunctions(host){
         /** Every string, the same ids */
         StringTableDuplicate: stdcall('HSTRING_TABLE StringTableDuplicate('
             + 'HSTRING_TABLE hStringTable)', ([table])=>{
-            if (!tables.has(table >>> 0))
+            if (!tables.has(table))
             {
                 return 0;
             }
@@ -286,11 +286,11 @@ export function createStringTableFunctions(host){
         /** -1 for none */
         StringTableLookUpString: stdcall('DWORD StringTableLookUpString(HSTRING_TABLE, '
             + 'LPWSTR String, DWORD dwFlags)', ([table, text, flags])=>{
-            if (!tables.has(table >>> 0) || !text)
+            if (!tables.has(table) || !text)
             {
                 return 0xffffffff;
             }
-            return find(table >>> 0, inputText(text), flags) || 0xffffffff;
+            return find(table, inputText(text), flags) || 0xffffffff;
         }),
 
         /**
@@ -300,11 +300,11 @@ export function createStringTableFunctions(host){
         StringTableLookUpStringEx: stdcall('DWORD StringTableLookUpStringEx(HSTRING_TABLE, '
             + 'LPWSTR String, DWORD dwFlags, LPVOID lpExtraData, '
             + 'DWORD dwReserved)', ([table, text, flags, extra, size])=>{
-            if (!tables.has(table >>> 0) || !text)
+            if (!tables.has(table) || !text)
             {
                 return 0xffffffff;
             }
-            const entry = find(table >>> 0, inputText(text), flags);
+            const entry = find(table, inputText(text), flags);
             if (!entry)
             {
                 return 0xffffffff;
@@ -327,7 +327,7 @@ export function createStringTableFunctions(host){
             {
                 return 0;
             }
-            extraOut(table >>> 0, entry, extra, size);
+            extraOut(table, entry, extra, size);
             return 1;
         }),
 
@@ -338,7 +338,7 @@ export function createStringTableFunctions(host){
             {
                 return 0;
             }
-            guest.copy(extraAt(table >>> 0, entry), extra, size >>> 0);
+            guest.copy(extraAt(table, entry), extra, size >>> 0);
             return 1;
         }),
     };

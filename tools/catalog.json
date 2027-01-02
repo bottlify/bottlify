@@ -3167,7 +3167,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole",
+   "question": "A handler keeps whole each address its signature has the bridge hand it, and names by hand no place the signature does not have",
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-wide-arguments.test.js"

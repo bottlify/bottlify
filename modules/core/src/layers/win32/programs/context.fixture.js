@@ -18,8 +18,9 @@
 /**
  * @param {string} commandLine  argv[0] and all.
  * @param {(call: Recorded) => number | undefined} [answer]  0 when it says nothing.
+ * @param {4 | 8} [pointerSize]
  */
-export function fakeContext(commandLine, answer = ()=>0){
+export function fakeContext(commandLine, answer = ()=>0, pointerSize = 4){
     /** @type {Map<number, string>} */
     const strings = new Map();
     /** @type {Recorded[]} */
@@ -44,6 +45,7 @@ export function fakeContext(commandLine, answer = ()=>0){
     /** @type {import('./msiexec.js').ProgramContext} */
     const context = {
         commandLine,
+        pointerSize,
         call: async(library, name, args)=>answered({ library, name, args: shown(args) }),
         callGuest: async(entry, args)=>answered({ guest: entry, args: shown(args) }),
         wide: text=>place(`L"${text}"`),

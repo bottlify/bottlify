@@ -99,6 +99,7 @@ export function createProgramFunctions(host){
          */
         const contextFor = commandLine=>({
             commandLine,
+            pointerSize: guest.pointerSize,
             call,
             callGuest: (entry, args)=>host.callGuest(entry, args, thread),
             wide,

@@ -35,7 +35,7 @@ import {
     CLSID_PICTURE_DIB, CLSID_PICTURE_ENHMETAFILE, CLSID_PICTURE_METAFILE,
 } from './datacache.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
-import { MSG_LAYOUT } from '../user32/structs.js';
+import { MSG_LAYOUT } from '../../../system/layout.js';
 
 const S_OK = 0;
 const S_FALSE = 1;

@@ -14,7 +14,7 @@
     "tools/checks/check-lock-release.mjs": 1,
     "tools/checks/check-store-protocol.mjs": 1,
     "tools/checks/check-wide-addresses.mjs": 4,
-    "tools/checks/check-wide-arguments.mjs": 8,
+    "tools/checks/check-wide-arguments.mjs": 4,
     "tools/checks/copy-inventory.test.js": 1,
     "tools/checks/unused-code.mjs": 2,
     "tools/docs/assets/graph3d.js": 26,

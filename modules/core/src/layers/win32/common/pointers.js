@@ -358,8 +358,20 @@ export const forwarded = (args, index, signed = false)=>{
 
 /**
  * What another library's export answered its caller here: an address past 4 GiB as it is, all
- * else the dword the bridge would widen.
+ * else the dword the bridge would widen. A LONG_PTR comes as a bigint.
  *
- * @param {number} answer
+ * @param {number | bigint} answer
  */
-export const answered = answer=>(answer >= 2 ** 32 ? answer : answer | 0);
+export const answered = answer=>{
+    const whole = typeof answer === 'bigint' ? Number(BigInt.asIntN(64, answer)) : answer;
+    return whole >= 2 ** 32 ? whole : whole | 0;
+};
+
+/**
+ * user32's call on a window's long of a pointer's size: a 64-bit process has it apart from the
+ * LONG one, which refuses the procedure, the instance and the parent there.
+ *
+ * @param {number | undefined} pointerSize @param {'Get' | 'Set'} verb @param {'A' | 'W'} width
+ */
+export const windowLongCall = (pointerSize, verb, width)=>
+    `${verb}WindowLong${pointerSize === 8 ? 'Ptr' : ''}${width}`;

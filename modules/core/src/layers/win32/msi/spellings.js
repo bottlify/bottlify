@@ -20,13 +20,3 @@ export const both = (sig, make)=>{
     return { [`${name}A`]: { sig, handler: make(false) },
         [`${name}W`]: { sig, handler: make(true) } };
 };
-
-/**
- * The same for a family no public document gives a prototype: its name and the bytes it takes.
- *
- * @param {string} name @param {number} argBytes @param {Body} make
- */
-export const undocumented = (name, argBytes, make)=>({
-    [`${name}A`]: { argBytes, handler: make(false) },
-    [`${name}W`]: { argBytes, handler: make(true) },
-});

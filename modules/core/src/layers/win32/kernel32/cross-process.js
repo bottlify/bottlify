@@ -82,17 +82,30 @@ const CROSS_CALLS = new Set([
     DEBUG_ATTACH, DEBUG_BREAK,
 ]);
 
-/** @typedef {{ base: number, size: number, path: string }} LoadedModule */
+/** @typedef {{ base: number, size: number, path: string, entry?: number }} LoadedModule
+ *     `entry`: where it starts, zero for one that has no entry point; absent, not asked for. */
+
+/**
+ * Where a mapped module starts, by its own headers; 0 for none.
+ *
+ * @param {import('../../../system/port.js').Port} guest @param {number} base
+ */
+export const entryOf = (guest, base)=>{
+    const rva = guest.u32(base + guest.u32(base + 0x3c) + 40);
+    return rva === 0 ? 0 : base + rva;
+};
 
 /**
  * The loader's modules as a snapshot keeps them, the image first; one with no
  * path of its own is the system's.
  *
  * @param {{ name: string, base: number, size?: number, path?: string }[]} modules
+ * @param {import('../../../system/port.js').Port} [guest]  their headers' memory, for `entry`
  * @returns {LoadedModule[]}
  */
-export const loadedModules = modules=>modules.map(module=>({
-    base: module.base, size: (module.size ?? 0) >>> 0,
+export const loadedModules = (modules, guest)=>modules.map(module=>({
+    base: module.base, entry: guest ? entryOf(guest, module.base) : undefined,
+    size: (module.size ?? 0) >>> 0,
     path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}` }));
 
 /**

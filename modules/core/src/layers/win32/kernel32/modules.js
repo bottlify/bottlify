@@ -23,6 +23,8 @@
 import { afterWait } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
+import { LIST_MODULES, askChild, entryOf } from './cross-process.js';
+import { PROCESS_QUERY_INFORMATION, PROCESS_VM_READ } from './process-target.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -83,6 +85,10 @@ const ERROR_BAD_EXE_FORMAT = 193;
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NOACCESS = 998;
+const ERROR_ACCESS_DENIED = 5;
+/** K32EnumProcessModulesEx's filters. */
+const LIST_MODULES_32BIT = 1;
+const LIST_MODULES_ALL = 3;
 /** What GetMappedFileName answers for an address no file is mapped at. */
 const ERROR_UNEXP_NET_ERR = 59;
 /** psapi's MODULEINFO: the base, the image's size and its entry point. */
@@ -193,6 +199,9 @@ export function searchesBesideProgram(knownDll, mappedFromFile){
  *           Stops telling a library of the threads that start and end. A
  *           library with static thread-local storage goes on being told: its
  *           TLS callbacks build each thread's thread-local objects.
+ * @property {(process: number, right: number) => import('./process-target.js').ProcessTarget}
+ *           [processTarget]  The process a handle names; absent, every one is this.
+ * @property {import('./cross-process.js').AskHost['askChild']} [askChild]
  * @property {() => { base: number, name: string, path?: string }[]} [list]
  *           Every module of the process, the image first: what psapi's
  *           EnumProcessModules hands out.
@@ -435,38 +444,105 @@ export function createModuleFunctions(host){
         return fits ? path.length : room;
     };
 
+    const refused = (/** @type {number} */ code)=>{
+        host.setLastError(code);
+        return /** @type {0} */ (0);
+    };
+    /** This process's modules as a snapshot has them, the image first. */
+    const ownModules = ()=>{
+        /** @type {import('./cross-process.js').LoadedModule[]} */
+        const modules = [];
+        for (const module of host.list?.() ?? [])
+        {
+            const { base } = module;
+            modules.push({ base, size: guest.u32(base + guest.u32(base + 0x3c) + 80),
+                path: fileNameOf(module), entry: entryOf(guest, base) });
+        }
+        return modules;
+    };
     /**
-     * A module's path or its file name, ANSI or wide, cut to `size`
-     * characters with the terminator inside them; the characters written.
+     * A child's, asked of it where it runs.
      *
-     * @param {number} handle @param {number} buffer @param {number} size
+     * @param {any} child @param {Parameters<typeof ofProcess>[1]} answer
+     */
+    const ofChild = (child, answer)=>{
+        const thread = host.callerThread?.();
+        const failed = (/** @type {number} */ code)=>{
+            host.setLastErrorOn?.(thread, code);
+            return /** @type {0} */ (0);
+        };
+        return askChild({ askChild: host.askChild, guest, currentThread: ()=>thread,
+            // cold: a process looked into by another
+            setLastErrorFor: (on, code)=>void host.setLastErrorOn?.(on, code) }, child,
+        // cold: a process looked into by another
+        { call: LIST_MODULES, args: [] }, [], ({ modules })=>(modules
+            ? answer(modules, failed) : 0)) ?? refused(ERROR_ACCESS_DENIED);
+    };
+    /**
+     * The module a handle names, the program's for NULL.
+     *
+     * @param {import('./cross-process.js').LoadedModule[]} modules @param {number} handle
+     */
+    const moduleOf = (modules, handle)=>{
+        for (const module of modules)
+        {
+            if (handle === 0 || module.base === handle)
+            {
+                return module;
+            }
+        }
+        return null;
+    };
+    /**
+     * A psapi query answered over the modules of the process it names: this one's, or a
+     * child's, asked of it where it runs. A process handle needs both rights Windows asks for.
+     *
+     * @param {number} process
+     * @param {(modules: import('./cross-process.js').LoadedModule[],
+     *     fail: (code: number) => 0) => number} answer
+     * @returns {number | Promise<number>}
+     */
+    const ofProcess = (process, answer)=>{
+        const target = host.processTarget?.(process, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ);
+        if (!target || 'here' in target)
+        {
+            return answer(ownModules(), refused);
+        }
+        return 'error' in target ? refused(target.error) : ofChild(target.child, answer);
+    };
+
+    /**
+     * psapi's two name queries: a module's path, or the file's name alone; a NULL handle is
+     * the program's.
+     *
      * @param {boolean} wide @param {boolean} baseName
      */
-    const moduleText = (handle, buffer, size, wide, baseName)=>{
-        const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
+    const moduleText = (wide, baseName)=>(/** @type {number[]} */
+        // cold: a process looked into
+        [process, handle, buffer, size])=>ofProcess(process, (modules, fail)=>{
+        const module = moduleOf(modules, handle);
         if (!module)
         {
-            host.setLastError(ERROR_INVALID_HANDLE);
-            return 0;
+            return fail(ERROR_INVALID_HANDLE);
         }
-        const path = handle === 0 ? host.imagePath() : fileNameOf(module);
+        const { path } = module;
         return cutText(baseName ? path.slice(path.lastIndexOf(SEPARATOR) + 1) : path,
-            buffer, size, wide);
-    };
+            buffer, size, wide, fail);
+    });
 
     /**
      * Text cut to `size` characters with the terminator inside them, ANSI or
      * wide, as psapi's name queries write it; the characters written.
      *
      * @param {string} text @param {number} buffer @param {number} size @param {boolean} wide
+     * @param {(code: number) => 0} [fail]
      */
-    const cutText = (text, buffer, size, wide)=>{
+    const cutText = (text, buffer, size, wide, fail = refused)=>{
         if ((size >>> 0) === 0)
         {
-            host.setLastError(ERROR_INSUFFICIENT_BUFFER);
-            return 0;
+            return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        return guest.setText(wholeAddress(buffer), text, wide, size >>> 0);
+        return guest.setText(buffer, text, wide, size >>> 0);
     };
 
     /**
@@ -550,25 +626,30 @@ export function createModuleFunctions(host){
     const handleSize = host.pointerSize ?? 4;
     /**
      * As many module handles as fit in `size` bytes, the image first, and the bytes
-     * all of them take: what EnumProcessModules writes.
+     * all of them take: what EnumProcessModules writes, the handles before the count.
      *
-     * @param {number} handles @param {number} size @param {number} needed
+     * @param {number} process @param {number} handles @param {number} size
+     * @param {number} needed @param {boolean} [none]  the filter keeps none
      */
-    const enumModules = (handles, size, needed)=>{
-        if (wholeAddress(needed) === 0)
-        {
-            host.setLastError(ERROR_NOACCESS);
-            return 0;
-        }
-        const bases = (host.list?.() ?? []).map(module=>module.base);
-        const fits = Math.min(bases.length, Math.floor((size >>> 0) / handleSize));
-        for (let at = 0; at < fits; at++)
-        {
-            guest.setPtr(wholeAddress(handles) + at * handleSize, bases[at]);
-        }
-        guest.set32(wholeAddress(needed), bases.length * handleSize);
-        return 1;
-    };
+    const enumModules = (process, handles, size, needed, none = false)=>ofProcess(process,
+        (all, fail)=>{
+            const modules = none ? [] : all;
+            const fits = Math.min(modules.length, Math.floor((size >>> 0) / handleSize));
+            if (fits > 0 && handles === 0)
+            {
+                return fail(ERROR_NOACCESS);
+            }
+            for (let at = 0; at < fits; at++)
+            {
+                guest.setPtr(handles + at * handleSize, modules[at].base);
+            }
+            if (needed === 0)
+            {
+                return fail(ERROR_NOACCESS);
+            }
+            guest.set32(needed, modules.length * handleSize);
+            return 1;
+        });
 
     /**
      * The directories a library is looked for in (`DLL_SEARCH_PATH`): under
@@ -886,35 +967,27 @@ export function createModuleFunctions(host){
 
         /**
          * psapi's GetModuleInformation as kernel32 exports it: where a module
-         * of this process is mapped, the size of its image and where it starts,
+         * of the process is mapped, the size of its image and where it starts,
          * read from its own headers -- a NULL handle is the program's.
          */
         K32GetModuleInformation: {
             sig: 'BOOL K32GetModuleInformation(HANDLE hProcess, HMODULE hModule, '
                 + 'LPMODULEINFO lpmodinfo, DWORD cb)',
             /** @param {number[]} args */
-            handler: ([, handle, info, size])=>{
-                const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
-                if (!module)
-                {
-                    host.setLastError(ERROR_INVALID_HANDLE);
-                    return 0;
-                }
+            // cold: a process looked into
+            handler: ([process, handle, info, size])=>ofProcess(process, (modules, fail)=>{
+                const module = moduleOf(modules, handle);
                 const fields = MODULEINFO.at(host.pointerSize);
-                if ((size >>> 0) < fields.SIZE)
+                if (!module || (size >>> 0) < fields.SIZE)
                 {
-                    host.setLastError(ERROR_INSUFFICIENT_BUFFER);
-                    return 0;
+                    return fail(module ? ERROR_INSUFFICIENT_BUFFER : ERROR_INVALID_HANDLE);
                 }
-                const read = (/** @type {number} */ address)=>guest.u32(address);
-                const optional = module.base + read(module.base + 0x3c) + 24;
-                const entry = read(optional + 16);
-                const at = wholeAddress(info);
+                const at = info;
                 guest.setPtr(at + fields.lpBaseOfDll, module.base);
-                guest.set32(at + fields.SizeOfImage, read(optional + 56));
-                guest.setPtr(at + fields.EntryPoint, entry === 0 ? 0 : module.base + entry);
+                guest.set32(at + fields.SizeOfImage, module.size);
+                guest.setPtr(at + fields.EntryPoint, module.entry ?? 0);
                 return 1;
-            },
+            }),
         },
 
         /**
@@ -926,36 +999,45 @@ export function createModuleFunctions(host){
             sig: 'BOOL K32EnumProcessModules(HANDLE hProcess, HMODULE *lphModule, DWORD cb, '
                 + 'LPDWORD lpcbNeeded)',
             /** @param {number[]} args */
-            handler: ([, handles, size, needed])=>enumModules(handles, size, needed),
+            handler: ([process, handles, size, needed])=>
+                enumModules(process, handles, size, needed),
         },
 
         /**
-         * The same, filtered to the 32- or 64-bit modules: every module of a process
-         * is of its own width here, so the filter keeps them all.
+         * The same, filtered to the 32- or 64-bit modules (LIST_MODULES_32BIT, _64BIT; 0 is the
+         * process's own). Every module of a process is of its own width here, so a 64-bit one
+         * has none of the 32-bit, and a filter that names neither is refused.
          */
         K32EnumProcessModulesEx: {
             sig: 'BOOL K32EnumProcessModulesEx(HANDLE hProcess, HMODULE *lphModule, DWORD cb, '
                 + 'LPDWORD lpcbNeeded, DWORD dwFilterFlag)',
             /** @param {number[]} args */
-            handler: ([, handles, size, needed])=>enumModules(handles, size, needed),
+            handler: ([process, handles, size, needed, filter])=>{
+                const kinds = filter & LIST_MODULES_ALL;
+                if (filter !== 0 && kinds === 0)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+                return enumModules(process, handles, size, needed,
+                    handleSize === 8 && kinds === LIST_MODULES_32BIT);
+            },
         },
 
         /**
          * DWORD K32GetModuleFileNameExA(HANDLE hProcess, HMODULE hModule,
          *     LPSTR lpFilename, DWORD nSize) and the wide form: GetModuleFileName
-         *     asked about a process, which here is always this one.
+         *     asked about a process, by a handle to it.
          */
         K32GetModuleFileNameExA: {
             sig: 'DWORD K32GetModuleFileNameExA(HANDLE hProcess, HMODULE hModule, '
                 + 'LPSTR lpFilename, DWORD nSize)',
-            /** @param {number[]} args */
-            handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, false, false),
+            handler: moduleText(false, false),
         },
         K32GetModuleFileNameExW: {
             sig: 'DWORD K32GetModuleFileNameExW(HANDLE hProcess, HMODULE hModule, '
                 + 'LPSTR lpFilename, DWORD nSize)',
-            /** @param {number[]} args */
-            handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, true, false),
+            handler: moduleText(true, false),
         },
 
         /**
@@ -966,14 +1048,12 @@ export function createModuleFunctions(host){
         K32GetModuleBaseNameA: {
             sig: 'DWORD K32GetModuleBaseNameA(HANDLE hProcess, HMODULE hModule, '
                 + 'LPSTR lpBaseName, DWORD nSize)',
-            /** @param {number[]} args */
-            handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, false, true),
+            handler: moduleText(false, true),
         },
         K32GetModuleBaseNameW: {
             sig: 'DWORD K32GetModuleBaseNameW(HANDLE hProcess, HMODULE hModule, '
                 + 'LPSTR lpBaseName, DWORD nSize)',
-            /** @param {number[]} args */
-            handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, true, true),
+            handler: moduleText(true, true),
         },
 
         K32GetMappedFileNameA: mappedFileName(false),

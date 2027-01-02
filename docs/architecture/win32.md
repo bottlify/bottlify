@@ -106,7 +106,7 @@ a VARIANT (a pointer to the caller's copy there, read where it lies, past 4 GiB 
 counting `this` as 0: the signature is the declaration, and the bridge reads `argBytes: 20` and
 `quadwords: [1]` from it (`shapeOf`, [arguments and answers](arguments.md)). `npm run
 check:boundaries` runs `tools/checks/check-wide-arguments.mjs`, which holds the fields a spec
-still names beside its `sig`, and the comments that are left, to the signature.
+still names beside its `sig` to the signature, and fails a handler that cuts an address it names.
 
 A dword argument reaches the handler as its slot's low half; an address reaches it whole. The
 dwords that carry one are the function's `addresses` (`CreateThread` names `addresses: [2, 3]`

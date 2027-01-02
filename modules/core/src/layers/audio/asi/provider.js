@@ -692,7 +692,7 @@ export function createMp3Provider(host){
                     const stream = {
                         handle: nextHandle++,
                         user: user >>> 0,
-                        fetch: fetch >>> 0,
+                        fetch,
                         totalSize: totalSize >>> 0,
                         // Aligned to its size, so it lies whole in one of the
                         // guest's 64 KiB frames and its views are the bytes themselves.

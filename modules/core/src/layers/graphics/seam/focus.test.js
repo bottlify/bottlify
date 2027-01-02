@@ -92,10 +92,10 @@ function harness({ visible = false, foreground = 0, threads = {}, screen = [0, 0
         cover: hwnd=>{
             covered.push(hwnd);
         },
-        user32: name=>({ handler: (/** @type {number[]} */ args)=>{
+        user32: name=>(table[name] ? { handler: (/** @type {number[]} */ args)=>{
             calls.push([name, args]);
             return table[name](args);
-        } }),
+        } } : undefined),
         procedure: (name, handler)=>{
             if (name !== 'd3d focus window')
             {

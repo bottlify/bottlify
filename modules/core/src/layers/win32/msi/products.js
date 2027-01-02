@@ -21,7 +21,7 @@
 
 import { INSTALLSTATE } from './session.js';
 import { squashGuid, valueText } from './registration.js';
-import { both, undocumented } from './spellings.js';
+import { both } from './spellings.js';
 import { decodeShellLink } from '../common/shell-link.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 import { formatGuid } from '../../../system/guid.js';
@@ -704,21 +704,22 @@ export function createProductFunctions(context){
             putFixed(wide, product, buffer);
             return ERROR_SUCCESS;
         }),
-        ...undocumented('MsiGetProductCodeFromPackageCode', 8, wide=>([packageCode, buffer])=>{
-            const code = reader(wide)(packageCode);
-            if (code === null || squashGuid(code) === null || (buffer >>> 0) === 0)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            const product = registration.products().find(entry=>
-                info(entry, 'PackageCode').toUpperCase() === code.toUpperCase());
-            if (!product)
-            {
-                return ERROR_UNKNOWN_PRODUCT;
-            }
-            putFixed(wide, product, buffer);
-            return ERROR_SUCCESS;
-        }),
+        ...both('UINT MsiGetProductCodeFromPackageCode(LPCSTR, LPSTR)',
+            wide=>([packageCode, buffer])=>{
+                const code = reader(wide)(packageCode);
+                if (code === null || squashGuid(code) === null || (buffer >>> 0) === 0)
+                {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                const product = registration.products().find(entry=>
+                    info(entry, 'PackageCode').toUpperCase() === code.toUpperCase());
+                if (!product)
+                {
+                    return ERROR_UNKNOWN_PRODUCT;
+                }
+                putFixed(wide, product, buffer);
+                return ERROR_SUCCESS;
+            }),
         ...both('UINT MsiQueryComponentState(LPCSTR szProductCode, LPCSTR szUserSid, '
             + 'MSIINSTALLCONTEXT dwContext, LPCSTR szComponentCode, INSTALLSTATE *pdwState)',
         wide=>([product, sid, contextMask, component,
@@ -868,78 +869,83 @@ export function createProductFunctions(context){
             }
             return ERROR_SUCCESS;
         }),
-        ...undocumented('MsiDecomposeDescriptor', 20, wide=>([descriptor, product, feature,
-            component, used])=>{
-            const text = reader(wide)(descriptor);
-            const parts = text === null ? null : decomposeDescriptor(text);
-            if (!parts)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            if ((product >>> 0) !== 0)
-            {
-                putFixed(wide, parts.product, product);
-            }
-            if ((feature >>> 0) !== 0)
-            {
-                putFixed(wide, parts.feature, feature);
-            }
-            if ((component >>> 0) !== 0)
-            {
-                putFixed(wide, parts.component ?? '', component);
-            }
-            if ((used >>> 0) !== 0)
-            {
-                writeU32(used, parts.used);
-            }
-            return ERROR_SUCCESS;
-        }),
-        ...undocumented('MsiQueryFeatureStateFromDescriptor', 4, wide=>([descriptor])=>{
-            const text = reader(wide)(descriptor);
-            const parts = text === null ? null : decomposeDescriptor(text);
-            return parts ? featureState(parts.product, parts.feature) : INSTALLSTATE.INVALIDARG;
-        }),
-        ...undocumented('MsiProvideComponentFromDescriptor', 16, wide=>async([descriptor, buffer,
-            size, argsOffset])=>{
-            const text = reader(wide)(descriptor);
-            const parts = text === null ? null : decomposeDescriptor(text);
-            if (!parts)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            const { code, path } = await provide(parts.product, parts.feature, parts.component,
-                0);
-            if (code !== ERROR_SUCCESS)
-            {
-                return code;
-            }
-            if ((argsOffset >>> 0) !== 0)
-            {
-                writeU32(argsOffset, 0);
-            }
-            return answerString(wide, path, buffer, size);
-        }),
-        ...undocumented('MsiConfigureFeatureFromDescriptor', 8, wide=>async([descriptor, state])=>{
-            const text = reader(wide)(descriptor);
-            const parts = text === null ? null : decomposeDescriptor(text);
-            const request = new Map([[2, 'REMOVE'], [3, 'ADDLOCAL'], [4, 'ADDSOURCE'],
-                [5, 'ADDDEFAULT']]).get(state | 0);
-            if (!parts || request === undefined)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            return context.maintain(parts.product, `${request}="${parts.feature}"`);
-        }),
-        ...undocumented('MsiReinstallFeatureFromDescriptor', 8, wide=>async([descriptor])=>{
-            const text = reader(wide)(descriptor);
-            const parts = text === null ? null : decomposeDescriptor(text);
-            if (!parts)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            return context.maintain(parts.product,
-                `REINSTALL="${parts.feature}" REINSTALLMODE=omus`);
-        }),
+        ...both('UINT MsiDecomposeDescriptor(LPCSTR, LPSTR, LPSTR, LPSTR, DWORD *)',
+            wide=>([descriptor, product, feature,
+                component, used])=>{
+                const text = reader(wide)(descriptor);
+                const parts = text === null ? null : decomposeDescriptor(text);
+                if (!parts)
+                {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                if ((product >>> 0) !== 0)
+                {
+                    putFixed(wide, parts.product, product);
+                }
+                if ((feature >>> 0) !== 0)
+                {
+                    putFixed(wide, parts.feature, feature);
+                }
+                if ((component >>> 0) !== 0)
+                {
+                    putFixed(wide, parts.component ?? '', component);
+                }
+                if ((used >>> 0) !== 0)
+                {
+                    writeU32(used, parts.used);
+                }
+                return ERROR_SUCCESS;
+            }),
+        ...both('INSTALLSTATE MsiQueryFeatureStateFromDescriptor(LPCSTR)',
+            wide=>([descriptor])=>{
+                const text = reader(wide)(descriptor);
+                const parts = text === null ? null : decomposeDescriptor(text);
+                return parts ? featureState(parts.product, parts.feature) : INSTALLSTATE.INVALIDARG;
+            }),
+        ...both('UINT MsiProvideComponentFromDescriptor(LPCSTR, LPSTR, DWORD *, DWORD *)',
+            wide=>async([descriptor, buffer,
+                size, argsOffset])=>{
+                const text = reader(wide)(descriptor);
+                const parts = text === null ? null : decomposeDescriptor(text);
+                if (!parts)
+                {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                const { code, path } = await provide(parts.product, parts.feature, parts.component,
+                    0);
+                if (code !== ERROR_SUCCESS)
+                {
+                    return code;
+                }
+                if ((argsOffset >>> 0) !== 0)
+                {
+                    writeU32(argsOffset, 0);
+                }
+                return answerString(wide, path, buffer, size);
+            }),
+        ...both('UINT MsiConfigureFeatureFromDescriptor(LPCSTR, INSTALLSTATE)',
+            wide=>async([descriptor, state])=>{
+                const text = reader(wide)(descriptor);
+                const parts = text === null ? null : decomposeDescriptor(text);
+                const request = new Map([[2, 'REMOVE'], [3, 'ADDLOCAL'], [4, 'ADDSOURCE'],
+                    [5, 'ADDDEFAULT']]).get(state | 0);
+                if (!parts || request === undefined)
+                {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                return context.maintain(parts.product, `${request}="${parts.feature}"`);
+            }),
+        ...both('UINT MsiReinstallFeatureFromDescriptor(LPCSTR, DWORD)',
+            wide=>async([descriptor])=>{
+                const text = reader(wide)(descriptor);
+                const parts = text === null ? null : decomposeDescriptor(text);
+                if (!parts)
+                {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                return context.maintain(parts.product,
+                    `REINSTALL="${parts.feature}" REINSTALLMODE=omus`);
+            }),
         ...both('UINT MsiProvideComponent(LPCSTR szProduct, LPCSTR szFeature, LPCSTR szComponent, '
             + 'DWORD dwInstallMode, LPSTR lpPathBuf, LPDWORD pcchPathBuf)',
         wide=>async([product, feature, component, mode,
@@ -1707,23 +1713,29 @@ export function createProductFunctions(context){
                 return ERROR_SUCCESS;
             },
         },
-        ...undocumented('MsiNotifySidChange', 8, ()=>()=>ERROR_SUCCESS),
-        ...undocumented('MsiDeleteUserData', 12, ()=>()=>ERROR_SUCCESS),
-        ...undocumented('Migrate10CachedPackages', 16, ()=>()=>ERROR_SUCCESS),
-        ...undocumented('MsiLoadString', 20, ()=>([, , buffer, room])=>{
+        ...both('UINT MsiNotifySidChange(LPCSTR, LPCSTR)',
+            ()=>()=>ERROR_SUCCESS),
+        ...both('UINT MsiDeleteUserData(LPCSTR, LPCSTR, LPVOID)',
+            ()=>()=>ERROR_SUCCESS),
+        ...both('UINT Migrate10CachedPackages(LPCSTR, LPCSTR, LPCSTR, DWORD)',
+            ()=>()=>ERROR_SUCCESS),
+        ...both('LANGID MsiLoadString(HINSTANCE, UINT, LPSTR, int, LANGID)',
+            ()=>([, , buffer, room])=>{
             // msi.dll's own string table: none of its strings is carried here.
-            if ((buffer >>> 0) !== 0 && (room | 0) > 0)
-            {
-                context.guest.fill(buffer, 0, 2);
-            }
-            return 0;
-        }),
-        ...undocumented('MsiMessageBox', 24, wide=>async([, text, caption, type])=>
-            await context.messageBox?.(reader(wide)(text) ?? '', reader(wide)(caption) ?? '',
-                type >>> 0) ?? 0),
-        ...undocumented('MsiMessageBoxEx', 28, wide=>async([, text, caption, type])=>
-            await context.messageBox?.(reader(wide)(text) ?? '', reader(wide)(caption) ?? '',
-                type >>> 0) ?? 0),
+                if ((buffer >>> 0) !== 0 && (room | 0) > 0)
+                {
+                    context.guest.fill(buffer, 0, 2);
+                }
+                return 0;
+            }),
+        ...both('int MsiMessageBox(HWND, LPCSTR, LPCSTR, UINT, LANGID, DWORD)',
+            wide=>async([, text, caption, type])=>
+                await context.messageBox?.(reader(wide)(text) ?? '', reader(wide)(caption) ?? '',
+                    type >>> 0) ?? 0),
+        ...both('int MsiMessageBoxEx(HWND, LPCSTR, LPCSTR, UINT, DWORD, LANGID, DWORD)',
+            wide=>async([, text, caption, type])=>
+                await context.messageBox?.(reader(wide)(text) ?? '', reader(wide)(caption) ?? '',
+                    type >>> 0) ?? 0),
         QueryInstanceCount: { argBytes: 0, handler: ()=>0 },
     };
 

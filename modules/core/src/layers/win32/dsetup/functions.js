@@ -61,7 +61,7 @@ function licenceIn(library, language){
     }
     try
     {
-        const image = parsePe(library);
+        const image = parsePe(library, { wide: true });
         const found = findResource(library, image, 'DATA', `SETUP_AGREEMENT_${suffix}`);
         const at = found ? rvaToFileOffset(image, found.rva) : -1;
         return found && at >= 0 ? library.subarray(at, at + found.size) : null;

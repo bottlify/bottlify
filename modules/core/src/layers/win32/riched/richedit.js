@@ -707,7 +707,7 @@ export function createRichEditControls(host, toolkit){
                 {
                     return 0;
                 }
-                return streamIn(record, wParam, lParam >>> 0, thread);
+                return streamIn(record, wParam, lParam, thread);
             case EM_SETTEXTEX: {
                 // SETTEXTEX { DWORD flags; UINT codepage } -- an installer
                 // hands its licence this way, RTF or plain; unanswered, the
@@ -716,12 +716,12 @@ export function createRichEditControls(host, toolkit){
                 const codePage = guest.u32(wParam + 4);
                 const chosen = (flags & ST_SELECTION) !== 0;
                 place(record, (lParam >>> 0) === 0 ? ''
-                    : textAt(lParam >>> 0, codePage, !chosen), chosen);
+                    : textAt(lParam, codePage, !chosen), chosen);
                 return 1;
             }
             case EM_STREAMOUT:
                 return (wParam & (SF_TEXT | SF_RTF | SF_TEXTIZED)) === 0 ? 0
-                    : streamOut(record, wParam, lParam >>> 0, thread);
+                    : streamOut(record, wParam, lParam, thread);
             case EM_SETSEL:
                 return choose(record, message, thread);
             case EM_EXLIMITTEXT:

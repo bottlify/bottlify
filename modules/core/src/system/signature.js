@@ -30,7 +30,8 @@ const U64 = ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t
 const I64 = ['LONGLONG', 'INT64', 'intmax_t', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
     'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID'];
 /** What one slot holds whole of eight bytes: an integer, or a structure of two dwords. */
-const QUAD = new Set([...U64, ...I64, 'FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL']);
+const QUAD = new Set([...U64, ...I64, 'FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL',
+    'LDT_ENTRY']);
 /** Floating types of eight bytes. */
 const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REFTIME']);
 /** Floating types of four bytes. */
@@ -560,7 +561,7 @@ const KIND_TYPES = [
         'SQLHWND', 'WSAEVENT']],
     // Eight bytes or less by value: the whole structure in one slot, as a quadword is.
     ['struct', ['FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL', 'COORD', 'BLENDFUNCTION',
-        'HTTPAPI_VERSION', 'in_addr', 'div_t', 'ldiv_t', ...STRUCT.keys()]],
+        'LDT_ENTRY', 'HTTPAPI_VERSION', 'in_addr', 'div_t', 'ldiv_t', ...STRUCT.keys()]],
 ];
 
 /**

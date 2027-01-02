@@ -967,8 +967,8 @@ export function createWin32Module(){
              * @param {Uint8Array | number} source @param {number} length
              */
             const byteVector = (source, length)=>{
-                const array = libraries['OLEAUT32.dll'].SafeArrayCreateVector
-                    .handler([17, 0, length]) >>> 0;
+                const array = wholeAddress(libraries['OLEAUT32.dll'].SafeArrayCreateVector
+                    .handler([17, 0, length]));
                 if (array !== 0 && length > 0)
                 {
                     const into = memory.readPointer(array + SAFEARRAY.DATA, SAFEARRAY.POINTER);
@@ -2386,12 +2386,13 @@ export function createWin32Module(){
                     return false;
                 }
             };
+            /** An HGLOBAL, read where kernel32's GlobalLock puts it. @param {number} handle */
+            const lockGlobal = handle=>/** @type {any} */ (libraries['KERNEL32.dll'])
+                ?.[GLOBAL_MEMORY]?.pointer(handle) || handle;
             const gdi = createGdiFunctions({
                 // What a bitmap the program has no address for keeps: the run's cache.
                 hold: (name, length)=>host.requireApi('cache').hold(name, length),
-                // A packed DIB's HGLOBAL, read where kernel32's GlobalLock puts it.
-                lockGlobal: handle=>/** @type {any} */ (libraries['KERNEL32.dll'])
-                    ?.[GLOBAL_MEMORY]?.pointer(handle) || handle,
+                lockGlobal,
                 guest,
                 windowContextCurrent: hdc=>windowService.refreshContext?.(hdc),
                 canWrite,
@@ -3270,7 +3271,8 @@ export function createWin32Module(){
                 registerDxDiagClasses({
                     registry: com, vtables: comVtables, heap, guest,
                     windows, directx, screen: config?.screen, physicalMemory,
-                    card,
+                    card, processorName: config?.processorName,
+                    wallClock: ()=>kernel.clock.wallClock(),
                     divergence: config?.divergence,
                 });
             });
@@ -3637,7 +3639,8 @@ export function createWin32Module(){
                     // The program's own stack sizes, from its optional header:
                     // SizeOfStackReserve and SizeOfStackCommit, 4 bytes each
                     // in PE32 and 8 in PE32+ (where they fit in the low half).
-                    const base = libraries['KERNEL32.dll'].GetModuleHandleW.handler([0]) >>> 0;
+                    const base = wholeAddress(
+                        libraries['KERNEL32.dll'].GetModuleHandleW.handler([0]));
                     if (base === 0)
                     {
                         return null;
@@ -4188,10 +4191,11 @@ export function createWin32Module(){
                 guest.writeAnsi(wanted, name);
                 try
                 {
-                    const module = (await as(()=>kernel32.LoadLibraryA.handler([text]))) >>> 0;
+                    const module = wholeAddress(await as(
+                        ()=>kernel32.LoadLibraryA.handler([text])));
                     return module === 0 ? 0
-                        : (await as(
-                            ()=>kernel32.GetProcAddress.handler([module, wanted]))) >>> 0;
+                        : wholeAddress(await as(
+                            ()=>kernel32.GetProcAddress.handler([module, wanted])));
                 }
                 finally
                 {
@@ -4335,7 +4339,8 @@ export function createWin32Module(){
                         guest,
                         pointerSize,
                         arena, physicalMemory, pageFile, commitRoom: memory.commitRoom, allocator,
-                        viewAt, back: commitBack, unback: arenaUnback, handed: heapHanded,
+                        viewAt, back: commitBack, unback: arenaUnback, backed: memory.backed,
+                        handed: heapHanded,
                         reprotected: fileReads.reprotected,
                         hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
                             /** @type {number} */ from, /** @type {number} */ to)=>
@@ -4855,6 +4860,8 @@ export function createWin32Module(){
                             const dos = path.replace(/^\\\\[.?]\\(?=[a-z]:\\)/i, '');
                             return volume.stat(dos)?.exists ? filesystem.resolve(dos).path : null;
                         },
+                        processTarget,
+                        askChild,
                         ...callers,
                         libraryHome,
                         list: ()=>modules.list?.() ?? [],
@@ -4902,6 +4909,8 @@ export function createWin32Module(){
                         pointerSize,
                         divergence: config?.divergence,
                         // Asked when called: the table is assembled by then.
+                        globalMemory: ()=>/** @type {any} */ (libraries['KERNEL32.dll'])[
+                            GLOBAL_MEMORY],
                         environmentVariable: name=>Object.entries(/** @type {any} */ (
                             libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
                             .find(([key])=>key.toUpperCase() === name.toUpperCase())?.[1],
@@ -5600,11 +5609,12 @@ export function createWin32Module(){
                         try
                         {
                             guest.writeAnsi(at, 'gdiplus.dll');
-                            const module = libraries['KERNEL32.dll'].GetModuleHandleA
-                                .handler([at]) >>> 0;
+                            const module = wholeAddress(libraries['KERNEL32.dll']
+                                .GetModuleHandleA.handler([at]));
                             guest.writeAnsi(at, name);
-                            return module === 0 ? 0 : await libraries['KERNEL32.dll']
-                                .GetProcAddress.handler([module, at]) >>> 0;
+                            return module === 0 ? 0 : wholeAddress(
+                                await libraries['KERNEL32.dll'].GetProcAddress
+                                    .handler([module, at]));
                         }
                         finally
                         {
@@ -5624,7 +5634,9 @@ export function createWin32Module(){
                 // No security package and no key storage provider: what a library
                 // that offers the system's TLS or a proxy sign-in falls back from.
                 'Secur32.dll': ({ createSecur32Functions })=>createSecur32Functions({ guest,
-                    setLastError: setError }),
+                    setLastError: setError, allocate: bytes=>heap.allocate(bytes),
+                    addressOf: name=>/** @type {any} */ (modules.find('Secur32.dll'))
+                        ?.addressOf(name) ?? 0 }),
                 'ncrypt.dll': ({ createNcryptFunctions })=>createNcryptFunctions({ guest,
                     setLastError: setError }),
 
@@ -5762,10 +5774,10 @@ export function createWin32Module(){
                         const names = encodeAnsi(`${file}\0DriverProc\0`);
                         const at = wholeAddress(kernel32.GlobalAlloc.handler([0x40, names.length]));
                         guest.setBytes(at, names);
-                        const module = await kernel32.LoadLibraryA.handler([at]) >>> 0;
+                        const module = wholeAddress(await kernel32.LoadLibraryA.handler([at]));
                         const proc = module
-                            ? await as(()=>kernel32.GetProcAddress
-                                .handler([module, at + file.length + 1])) >>> 0
+                            ? wholeAddress(await as(()=>kernel32.GetProcAddress
+                                .handler([module, at + file.length + 1])))
                             : 0;
                         as(()=>kernel32.GlobalFree.handler([at]));
                         return proc;
@@ -6696,6 +6708,7 @@ export function createWin32Module(){
                     fatal: notice=>config?.onProgramError?.(notice),
                     /** @param {string} text */
                     clipboard: text=>config?.onClipboard?.(text),
+                    lockGlobal,
                     pasteboard,
                     say: (/** @type {string} */ text)=>trace(text),
                     note: (/** @type {string} */ text)=>journal.write('info', 'windows', '{0}', text),
@@ -8261,7 +8274,7 @@ export function createWin32Module(){
                         [DEBUG_BREAK]: { handler: breakIn },
                         .../** @type {any} */ (libraries['KERNEL32.dll'])?.[VIRTUAL_MEMORY]
                             ?.served }),
-                    modules: ()=>loadedModules(modules.list?.() ?? []),
+                    modules: ()=>loadedModules(modules.list?.() ?? [], guest),
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>{
                         allocator.free(address);

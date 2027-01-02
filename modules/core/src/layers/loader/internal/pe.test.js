@@ -485,6 +485,16 @@ test('an image is taken for a process of its own machine and refused for the oth
     assert.throws(()=>mapImage(file, 0x400000, { bits: 64 }), { code: 'BAD_EXE_FORMAT' });
 });
 
+test('an image only read is as wide as its optional header, whatever machine it says', ()=>{
+    const marked = file64.slice();
+    new DataView(marked.buffer).setUint16(new DataView(marked.buffer).getUint32(0x3c, true) + 4,
+        0x14c, true);
+    assert.deepEqual(parsePe(marked, { wide: true }).sections,
+        parsePe(file64, { wide: true }).sections);
+    assert.throws(()=>parsePe(marked, { bits: 64 }), 'none is loaded so');
+    assert.throws(()=>parsePe(marked, { bits: 32 }));
+});
+
 test('headers of an x86-64 console executable, from its PE32+ fields', ()=>{
     const image = parsePe(file64, { wide: true });
     assert.equal(image.bits, 64);

@@ -190,7 +190,7 @@ const KERNEL32_ALIASES = Object.freeze({
 
 /** The handle types a Win32 name can stand for, whose names the named table keeps. */
 const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 'keyedevent', 'job',
-    'iocp']);
+    'iocp', 'debug-object']);
 
 /**
  * @typedef {Object} NtdllHost
@@ -630,12 +630,18 @@ export function createNtdllFunctions(host){
             ...host.processBlock ? { processBlock: host.processBlock } : {},
             arena: host.arena,
             version: host.windows,
-            handleType: host.handleType,
+            handleType: handle=>host.handleType?.(handle)
+                ?? (registry && registry.nameOf(handle) !== undefined ? 'key' : null),
             handleAccess: host.handleAccess,
             handleFlags: host.handleFlags,
             // A file's or folder's name is its path under the volume's device,
             // as GetFinalPathNameByHandle's VOLUME_NAME_NT spells it.
             objectName: handle=>{
+                const key = registry?.nameOf(handle);
+                if (key !== undefined)
+                {
+                    return key ?? { status: STATUS.KEY_DELETED };
+                }
                 const type = host.handleType?.(handle);
                 // A kernel object's name is the Win32 name it was made or
                 // opened by, under the object directory that name lives in;
@@ -900,6 +906,16 @@ export function createNtdllFunctions(host){
             },
         },
 
+        /** A program has no local descriptor table here: what a 64-bit Windows answers too. */
+        NtSetLdtEntries: {
+            sig: 'NTSTATUS NtSetLdtEntries(ULONG Selector0, LDT_ENTRY Entry0, ULONG Selector1, '
+                + 'LDT_ENTRY Entry1)',
+            handler: ()=>{
+                host.divergence?.('NtSetLdtEntries', 'there is no local descriptor table');
+                return STATUS.NOT_IMPLEMENTED;
+            },
+        },
+
         /**
          * kernel32's, which CloseHandle answers from: one handle table, so
          * whatever the handle names it closes the same way. A registry key
@@ -1143,7 +1159,7 @@ export function createNtdllFunctions(host){
                 {
                     guest.set32(size, length);
                     const ok = kernel32.GetLogicalProcessorInformationEx.handler(
-                        [relation, buffer >>> 0, size]) !== 0;
+                        [relation, buffer, size]) !== 0;
                     const needed = guest.u32(size);
                     if ((returnLength >>> 0) !== 0)
                     {

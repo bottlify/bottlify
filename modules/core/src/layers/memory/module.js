@@ -656,6 +656,8 @@ export function createMemoryModule(){
                         unback(from, to, caller);
                     }
                 },
+                /** Whether the frame of an address has RAM under it. @param {number} address */
+                backed: address=>!live() || /** @type {any} */ (cpu).backed(address),
                 /**
                  * Whether a page of [from, to) is lent and read in place still, so that
                  * `unback` of it would wait for the reader.

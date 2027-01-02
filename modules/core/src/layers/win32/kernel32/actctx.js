@@ -1695,7 +1695,7 @@ export function createActivationContexts(host){
             return STATUS_INVALID_PARAMETER;
         }
         const result = answer(target.context, target.handle, kind >>> 0, subInstance >>> 0,
-            buffer >>> 0);
+            buffer);
         if ('status' in result)
         {
             return result.status;

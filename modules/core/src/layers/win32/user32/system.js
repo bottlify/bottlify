@@ -2355,10 +2355,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const bits = scaleBits(bitsFromPicture(found.picture), across, height);
                 const handle = host.handles.open('icon', { hotSpot, width: across, height,
                     bits, picture: pictureFromBits(bits, hotSpot) });
-                guest.set32s((icons >>> 0) + made * 4, [handle]);
+                guest.set32s(icons + made * 4, [handle]);
                 if ((ids >>> 0) !== 0)
                 {
-                    guest.set32s((ids >>> 0) + made * 4, [found.id ?? 0]);
+                    guest.set32s(ids + made * 4, [found.id ?? 0]);
                 }
                 return next(made + 1);
             });
@@ -3403,7 +3403,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             const way = asked === SPI_ICONHORIZONTALSPACING ? 'across' : 'down';
             if ((value >>> 0) !== 0)
             {
-                guest.set32s(value >>> 0, [iconSpacing[way]]);
+                guest.set32s(value, [iconSpacing[way]]);
                 return 1;
             }
             iconSpacing[way] = Math.max(param | 0, LEAST_ICON_SPACING);

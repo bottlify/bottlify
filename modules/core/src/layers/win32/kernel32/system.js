@@ -598,7 +598,7 @@ export function createSystemFunctions(host){
                 // The module's own table first, then the system's when both
                 // are asked, as Windows looks.
                 format = (asked & FORMAT_MESSAGE_FROM_HMODULE) !== 0
-                    ? host.findMessage?.(source >>> 0, language >>> 0, messageId >>> 0) ?? null
+                    ? host.findMessage?.(source, language >>> 0, messageId >>> 0) ?? null
                     : null;
                 if (format === null && (asked & FORMAT_MESSAGE_FROM_SYSTEM) !== 0)
                 {

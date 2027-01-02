@@ -162,7 +162,8 @@ export function viewAt(file, offset, length){
  * @returns {PeImage}
  */
 export function parsePe(bytes, { wide = false, bits: processBits } = {}){
-    const image = parseHeaders(bytes, wide || processBits !== undefined);
+    const image = parseHeaders(bytes, wide || processBits !== undefined,
+        wide && processBits === undefined);
     if (processBits !== undefined && image.bits !== processBits)
     {
         throw Object.assign(new Error(`${image.bits === 64 ? 'an x86-64' : 'an i386'} image`
@@ -234,9 +235,10 @@ export const HEADERS_MOST = 0x10000;
  * before fetching any additional directories or sections.
  *
  * @param {Uint8Array | FileBytes} file @param {boolean} wide
+ * @param {boolean} [reading]  an image only read may say another machine than its header's form
  * @returns {PeImage}
  */
-function parseHeaders(file, wide){
+function parseHeaders(file, wide, reading = false){
     const dos = viewAt(file, 0, 0x40);
     if (dos.byteLength < 0x40 || dos.getUint16(0, true) !== DOS_MAGIC)
     {
@@ -248,7 +250,7 @@ function parseHeaders(file, wide){
         throw new Error('not a PE image: missing PE signature');
     }
     const view = viewAt(file, peOffset, Math.min(PeTables.prefix, file.length - peOffset));
-    const tables = new PeTables(view, peOffset, wide);
+    const tables = new PeTables(view, peOffset, wide, reading);
     while (tables.length)
     {
         const { offset, length } = tables;
@@ -270,8 +272,9 @@ export class PeTables {
     /**
      * @param {DataView} view  at the PE signature
      * @param {number} peOffset @param {boolean} wide
+     * @param {boolean} [reading]  `parseHeaders`'s
      */
-    constructor(view, peOffset, wide){
+    constructor(view, peOffset, wide, reading = false){
         if (view.byteLength < 0xf8 || view.getUint32(0, true) !== PE_SIGNATURE)
         {
             throw new Error('not a PE image: missing PE signature');
@@ -284,12 +287,13 @@ export class PeTables {
             throw Object.assign(new Error(`unsupported machine 0x${machine.toString(16)}: only i386`
                 + `${wide ? ' and x86-64 are' : ' is'} supported`), { code: 'BAD_EXE_FORMAT' });
         }
-        const bits = machine === MACHINE_AMD64 ? 64 : 32;
         const sectionCount = view.getUint16(coff + 2, true);
         const optionalSize = view.getUint16(coff + 16, true);
 
         const optional = coff + 20;
-        if (view.getUint16(optional, true) !== (bits === 64 ? PE32_PLUS_MAGIC : PE32_MAGIC))
+        const magic = view.getUint16(optional, true);
+        const bits = (reading ? magic === PE32_PLUS_MAGIC : machine === MACHINE_AMD64) ? 64 : 32;
+        if (magic !== (bits === 64 ? PE32_PLUS_MAGIC : PE32_MAGIC))
         {
             throw new Error(`unsupported image: a ${bits === 64 ? 'x86-64 one must be PE32+'
                 : 'i386 one must be PE32'}`);

@@ -267,7 +267,7 @@ export function createPdhFunctions(host){
         sig: 'PDH_STATUS PdhAddCounterA(PDH_HQUERY hQuery, LPCSTR szFullCounterPath, '
             + 'DWORD_PTR dwUserData, PDH_HCOUNTER *phCounter)',
         /** @param {number[]} args */
-        handler: ([query])=>(queries.has(query >>> 0) ? PDH_CSTATUS_NO_OBJECT : PDH_INVALID_HANDLE),
+        handler: ([query])=>(queries.has(query) ? PDH_CSTATUS_NO_OBJECT : PDH_INVALID_HANDLE),
     };
 
     return {

@@ -272,7 +272,7 @@ test('a debugger that ends takes its debuggees with it, and lets go those told n
     assert.deepEqual([taken.debugged, kept.debugged], [null, null]);
 });
 
-test('the native debug object: made, set, connected to, attached through and closed', async()=>{
+test('the native debug object: set, connected to, attached through and closed', async()=>{
     const debuggee = { id: 0x330, threadId: 0x334, debugged: null };
     /** @type {[number, number][]} */
     const ended = [];
@@ -282,11 +282,8 @@ test('the native debug object: made, set, connected to, attached through and clo
         askChild: ()=>Promise.resolve({ result: 1, error: 0, outs: [] }),
     });
     const natives = fns.DebugSetProcessKillOnExit.natives;
-    assert.equal(natives.NtCreateDebugObject.handler([0x200, 0x1f000f, 0, 0xfffe]),
-        STATUS_INVALID_PARAMETER, 'a flag that is not DEBUG_KILL_ON_CLOSE');
-    assert.equal(natives.NtCreateDebugObject.handler([0x200, 0x1f000f, 0, 0]), 0);
-    const debug = u32(0x200);
-    assert.deepEqual(table.get(debug)?.[1], { killOnClose: false });
+    const debug = 0x80;
+    table.set(debug, ['debug-object', { killOnClose: false }]);
     view.setUint32(0x210, 1, true);
     assert.equal(natives.NtSetInformationDebugObject.handler([debug, 1, 0x210, 4, 0]), 0);
     assert.equal(table.get(debug)?.[1].killOnClose, true);

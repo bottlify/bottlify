@@ -38,18 +38,17 @@ import { ddbToBgra, iconImage } from './cursors.js';
 import {
     bitsFromPicture, blankBits, maskFromPixels, maskStride, pictureFromBits, scaleBits,
 } from './icon-bits.js';
-import { charactersOf } from '../common/scan-windows.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
 import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
 import { paired } from '../common/text.js';
+import { decodeOem, encodeOem } from '../kernel32/locale.js';
+import { MACHINE_LOCALE } from '../kernel32/locales.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 /** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
-/** @param {string} text @param {number} offset @param {Uint8Array} part */
-function appendCharacters(text, offset, part){
-    return text + charactersOf(part);
-}
+/** @param {string} text @param {number} _offset @param {Uint8Array} part */
+const appendOem = (text, _offset, part)=>text + decodeOem(part);
 
 /** The resource directories a cursor and an icon are named in. */
 export const RT_GROUP_CURSOR = 12;
@@ -195,6 +194,12 @@ const MIIM_FTYPE = 0x0100;
 /** HBMMENU_CALLBACK is -1, the system's own bitmaps 1 to 11; a handle is above them. */
 const HBMMENU_LAST = 11;
 
+/** A scroll bar control's messages. */
+const SBM_SETPOS = 0x00e0;
+const SBM_GETPOS = 0x00e1;
+const SBM_GETRANGE = 0x00e3;
+const SBM_SETSCROLLINFO = 0x00e9;
+const SBM_GETSCROLLINFO = 0x00ea;
 /** SCROLLINFO. */
 const SCROLLINFO = Object.freeze({
     cbSize: 0,
@@ -216,6 +221,7 @@ const SIF_TRACKPOS = 0x0010;
 /** Which bar: the two a window has, or a scroll-bar control. */
 const SB_HORZ = 0;
 const SB_VERT = 1;
+const SB_CTL = 2;
 const SB_BOTH = 3;
 
 /** EnableScrollBar's wArrows: both arrows usable is the state a bar starts in. */
@@ -264,6 +270,14 @@ const MAX_TEXT = 1 << 16;
 const CF_TEXT = 1;
 const CF_OEMTEXT = 7;
 const CF_UNICODETEXT = 13;
+const CF_LOCALE = 16;
+/** The text formats, each made of any other, in the order the system adds them. */
+const TEXT_FORMATS = Object.freeze([CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT]);
+/** And by what each keeps of a text: the one that loses nothing first. */
+const TEXT_SOURCES = Object.freeze([CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT]);
+const WM_RENDERFORMAT = 0x0305;
+const ERROR_ACCESS_DENIED = 5;
+const ERROR_CLIPBOARD_NOT_OPEN = 1418;
 const MAX_CLIPBOARD_TEXT = 1 << 20;
 
 /**
@@ -711,12 +725,28 @@ export function createObjectFunctions(options){
     /** @type {Map<string, number>} */
     const loadedAccelerators = new Map();
 
+    const succeeded = ()=>1;
+
     /**
      * The clipboard, and who has it open. Zero is a valid owner -- a program may
      * open the clipboard without naming a window -- so whether it is open is a
-     * flag of its own rather than a non-zero owner.
+     * flag of its own rather than a non-zero owner. Each format has its handle; 0,
+     * one its owner makes when it is asked for (delayed rendering); or null, one the
+     * system makes of another format.
      */
-    const clipboard = { open: false, owner: 0, formats: new Map(), changed: false, emptiedAt: 0 };
+    const clipboard = { open: false, owner: 0, /** @type {any} */ thread: null, changed: false,
+        rendering: false, emptiedAt: 0, /** @type {Map<number, number | null>} */
+        formats: new Map() };
+
+    /** Whether the calling thread has the clipboard open; ERROR_CLIPBOARD_NOT_OPEN where not. */
+    const holdsClipboard = ()=>{
+        const held = clipboard.open && clipboard.thread === host.callerThread?.();
+        if (!held)
+        {
+            host.setLastError?.(ERROR_CLIPBOARD_NOT_OPEN);
+        }
+        return held;
+    };
 
     /**
      * Who the clipboard belongs to, which is the window that had it open
@@ -750,9 +780,6 @@ export function createObjectFunctions(options){
     const ownerNow = ()=>(hostText() === null && ownership.window !== 0
         && live(ownership.window) ? ownership.window : 0);
 
-    /** The text formats a host paste answers for. */
-    const TEXT_FORMATS = new Set([CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT]);
-
     /**
      * The guest copies of the host's pasted text, one per format asked for,
      * kept until the host pastes again: the handle a program is given has
@@ -777,19 +804,15 @@ export function createObjectFunctions(options){
 
     /**
      * The pasted text laid down in guest memory in one format: UTF-16 for
-     * CF_UNICODETEXT, the ANSI page for CF_TEXT, one byte per character
-     * otherwise with what does not fit a byte as '?', a terminator after it
-     * each way.
+     * CF_UNICODETEXT, the ANSI page for CF_TEXT, the OEM page for CF_OEMTEXT,
+     * a terminator after it each way.
      *
      * @param {number} format @param {string} text @returns {number}
      */
     const layDown = (format, text)=>{
         const clipped = text.slice(0, MAX_CLIPBOARD_TEXT);
-        // CF_OEMTEXT is Latin-1 here, with what does not fit a byte as '?'.
         const bytes = format === CF_UNICODETEXT ? guest.W.encode(clipped, true)
-            : format === CF_TEXT ? guest.A.encode(clipped, true)
-                : Uint8Array.from(`${clipped}\0`, one=>(one.charCodeAt(0) < 0x100
-                    ? one.charCodeAt(0) : 0x3f));
+            : format === CF_TEXT ? guest.A.encode(clipped, true) : encodeOem(`${clipped}\0`);
         const address = host.allocate(bytes.length);
         guest.setBytes(address, bytes);
         return address;
@@ -803,7 +826,7 @@ export function createObjectFunctions(options){
      */
     const pastedHandle = format=>{
         const board = hostText();
-        if (!board || !TEXT_FORMATS.has(format) || !host.allocate)
+        if (!board || !TEXT_FORMATS.includes(format) || !host.allocate)
         {
             return 0;
         }
@@ -828,35 +851,131 @@ export function createObjectFunctions(options){
     /** Every format the clipboard holds, the program's own first. */
     const clipboardFormats = ()=>[
         ...clipboard.formats.keys(),
-        ...(hostText() ? [...TEXT_FORMATS].filter(format=>!clipboard.formats.has(format)) : []),
+        ...(hostText() ? TEXT_FORMATS.filter(format=>!clipboard.formats.has(format)) : []),
     ];
 
+    /** A format's text, read where GlobalLock puts its handle. @param {number} format @param {number} handle */
+    const textAs = (format, handle)=>{
+        const at = host.lockGlobal?.(handle) ?? handle;
+        return format === CF_OEMTEXT
+            ? guest.foldBytes(at, guest.stringByteLength(at, false, MAX_CLIPBOARD_TEXT), appendOem,
+                '')
+            : guest.text(at, format === CF_UNICODETEXT, MAX_CLIPBOARD_TEXT);
+    };
+
     /**
-     * The text the clipboard holds, if it holds any. Unicode is preferred
-     * over the byte formats because it is the one that lost nothing; a null
-     * handle is delayed rendering, which nothing here asks the owner for.
+     * The text the clipboard holds, if it holds any: of a format with its data there, not one
+     * its owner is still to make.
      *
      * @returns {string | null}
      */
     const clipboardText = ()=>{
-        const wide = clipboard.formats.get(CF_UNICODETEXT);
-        if (wide)
+        for (const format of TEXT_SOURCES)
         {
-            return guest.text(wide, true, MAX_CLIPBOARD_TEXT);
+            const handle = clipboard.formats.get(format);
+            if (handle)
+            {
+                return textAs(format, handle);
+            }
         }
-        const ansi = clipboard.formats.get(CF_TEXT);
-        if (ansi)
-        {
-            return guest.text(ansi, false, MAX_CLIPBOARD_TEXT);
-        }
-        const oem = clipboard.formats.get(CF_OEMTEXT);
-        return oem ? guest.foldBytes(oem, guest.stringByteLength(oem, false, MAX_CLIPBOARD_TEXT),
-            appendCharacters, '') : null;
+        return null;
     };
 
     /**
-     * What a control put on the clipboard is memory of ours, given back when
-     * the clipboard is next emptied, as Windows frees what it held.
+     * What the system can make of the formats put there, added after them as the clipboard is
+     * closed: a text in the other two forms, and the locale its bytes are of.
+     * ponytail: bitmaps and metafiles are not made of one another.
+     */
+    const addSynthesized = ()=>{
+        const { formats } = clipboard;
+        // cold: a copy made
+        if (TEXT_FORMATS.some(format=>formats.has(format)))
+        {
+            for (const format of [CF_LOCALE, ...TEXT_FORMATS])
+            {
+                if (!formats.has(format))
+                {
+                    formats.set(format, null);
+                }
+            }
+        }
+    };
+
+    /**
+     * A format's data: as it was put there, made by its owner (WM_RENDERFORMAT) or by the
+     * system of another format. 0 for none.
+     *
+     * @param {number} format @returns {number | Promise<number>}
+     */
+    const dataOf = format=>{
+        const { formats } = clipboard;
+        const held = formats.get(format);
+        if (held === undefined)
+        {
+            return pastedHandle(format);
+        }
+        if (held === null)
+        {
+            return madeOfAnother(format);
+        }
+        return held !== 0 || !send || !live(ownership.window) || clipboard.rendering ? held
+            : askOwner(format, send);
+    };
+
+    /** A format the system makes, once what it is made of is there. @param {number} format */
+    const madeOfAnother = format=>{
+        let data = /** @type {number | Promise<number>} */ (0);
+        for (const source of format === CF_LOCALE ? [] : TEXT_SOURCES)
+        {
+            if ((clipboard.formats.get(source) ?? null) !== null)
+            {
+                data = dataOf(source);
+                break;
+            }
+        }
+        return typeof data === 'number' ? synthesized(format) : synthesizedAfter(data, format);
+    };
+    /** @param {Promise<unknown>} data @param {number} format */
+    const synthesizedAfter = (data, format)=>
+        // cold: a paste in another form
+        data.then(()=>synthesized(format));
+
+    /**
+     * A format its owner left to be made when it is wanted.
+     *
+     * @param {number} format @param {NonNullable<typeof send>} told
+     */
+    const askOwner = (format, told)=>{
+        clipboard.rendering = true;
+        const made = ()=>{
+            clipboard.rendering = false;
+            return clipboard.formats.get(format) ?? 0;
+        };
+        const answer = /** @type {any} */ (told(ownership.window, WM_RENDERFORMAT, format, 0,
+            host.callerThread?.()));
+        return typeof answer?.then === 'function' ? answer.then(made) : made();
+    };
+
+    /** @param {number} format */
+    const synthesized = format=>{
+        const text = format === CF_LOCALE ? '' : clipboardText();
+        if (text === null || !host.allocate)
+        {
+            return 0;
+        }
+        const handle = format === CF_LOCALE ? host.allocate(4) : layDown(format, text);
+        if (format === CF_LOCALE)
+        {
+            guest.set32(handle, MACHINE_LOCALE.lcid);
+        }
+        clipboard.formats.set(format, handle);
+        controlCopies.add(handle);
+        return handle;
+    };
+
+    /**
+     * What a control put on the clipboard, and what the system made of another format, is
+     * memory of ours, given back when it is next emptied, as Windows frees what it held.
      *
      * @type {Set<number>}
      */
@@ -868,6 +987,32 @@ export function createObjectFunctions(options){
         }
         controlCopies.clear();
     };
+
+    /** @returns {number | Promise<number>} */
+    const closeClipboard = ()=>{
+        clipboard.open = false;
+        clipboard.thread = null;
+        if (clipboard.changed)
+        {
+            clipboard.changed = false;
+            addSynthesized();
+            const text = clipboardText();
+            if (text !== null)
+            {
+                host.clipboard?.(text);
+            }
+            const told = /** @type {any} */ (drawClipboard());
+            return typeof told?.then === 'function' ? told.then(succeeded) : 1;
+        }
+        return 1;
+    };
+    // A thread that ends with the clipboard open closes it.
+    host.onThreadEnd?.((/** @type {any} */ thread)=>{
+        if (clipboard.open && clipboard.thread === thread)
+        {
+            void closeClipboard();
+        }
+    });
 
     clipboardService?.({
         text: ()=>(clipboard.open ? null : clipboardText() ?? hostText()?.text ?? null),
@@ -886,6 +1031,7 @@ export function createObjectFunctions(options){
                 const handle = layDown(CF_TEXT, text);
                 clipboard.formats.set(CF_TEXT, handle);
                 controlCopies.add(handle);
+                addSynthesized();
             }
             host.clipboard?.(text);
             // Told as a program's CloseClipboard would tell it; what the
@@ -1840,6 +1986,23 @@ export function createObjectFunctions(options){
             accelerates(entry, message, key, held));
         return match ? runAccelerator(target, match.command) : 0;
     };
+
+    const itself = (/** @type {number} */ answer)=>answer;
+    /**
+     * A call on a scroll bar control (SB_CTL) is the control's to answer, its procedure's or one
+     * put over it: sent to it as the message Windows makes of the call.
+     *
+     * @param {any} record @param {number} message @param {number} wParam @param {number} lParam
+     * @param {(answer: number) => number} [answered]
+     * @returns {any}
+     */
+    const askBar = (record, message, wParam, lParam, answered = itself)=>{
+        const answer = /** @type {any} */ (send?.(record.hwnd, message, wParam, lParam,
+            host.callerThread?.()));
+        return typeof answer?.then === 'function' ? answer.then(answered) : answered(answer ?? 0);
+    };
+    /** @param {number} bar */
+    const isControl = bar=>(bar | 0) === SB_CTL && send !== undefined;
 
     /** @param {any} record @param {number} bar */
     const scrollOf = (record, bar)=>{
@@ -2815,12 +2978,16 @@ export function createObjectFunctions(options){
             sig: 'BOOL OpenClipboard(HWND hWndNewOwner)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
-                if (clipboard.open)
+                const owner = hwnd >>> 0;
+                // Open already, it opens again for the same window alone, whose thread takes it.
+                if (clipboard.open && clipboard.owner !== owner)
                 {
+                    host.setLastError?.(ERROR_ACCESS_DENIED);
                     return 0;
                 }
                 clipboard.open = true;
-                clipboard.owner = hwnd >>> 0;
+                clipboard.owner = owner;
+                clipboard.thread = host.callerThread?.();
                 return 1;
             },
         },
@@ -2834,20 +3001,11 @@ export function createObjectFunctions(options){
         CloseClipboard: {
             sig: 'BOOL CloseClipboard(void)',
             handler: ()=>{
-                const wasOpen = clipboard.open;
-                clipboard.open = false;
-                if (wasOpen && clipboard.changed)
+                if (!holdsClipboard())
                 {
-                    clipboard.changed = false;
-                    const text = clipboardText();
-                    if (text !== null)
-                    {
-                        host.clipboard?.(text);
-                    }
-                    const told = /** @type {any} */ (drawClipboard());
-                    return typeof told?.then === 'function' ? told.then(()=>1) : 1;
+                    return 0;
                 }
-                return wasOpen ? 1 : 0;
+                return closeClipboard();
             },
         },
 
@@ -2859,7 +3017,7 @@ export function createObjectFunctions(options){
         EmptyClipboard: {
             sig: 'BOOL EmptyClipboard(void)',
             handler: ()=>{
-                if (!clipboard.open)
+                if (!holdsClipboard())
                 {
                     return 0;
                 }
@@ -2892,10 +3050,11 @@ export function createObjectFunctions(options){
             sig: 'UINT EnumClipboardFormats(UINT format)',
             /** @param {number[]} args */
             handler: ([format])=>{
-                if (!clipboard.open)
+                if (!holdsClipboard())
                 {
                     return 0;
                 }
+                host.setLastError?.(0);
                 const formats = clipboardFormats();
                 const at = (format >>> 0) === 0 ? -1 : formats.indexOf(format >>> 0);
                 return at === -1 && (format >>> 0) !== 0 ? 0 : formats[at + 1] ?? 0;
@@ -2906,11 +3065,18 @@ export function createObjectFunctions(options){
             sig: 'HANDLE SetClipboardData(UINT uFormat, HANDLE hMem)',
             /** @param {number[]} args */
             handler: ([format, memory])=>{
-                if (!clipboard.open)
+                // The owner asked for a format puts it there from its own thread: no change.
+                if (clipboard.rendering)
+                {
+                    clipboard.formats.set(format >>> 0, memory);
+                    return memory;
+                }
+                // Another thread may add to what an owner has put there while it is open.
+                if (!(clipboard.open && live(ownership.window)) && !holdsClipboard())
                 {
                     return 0;
                 }
-                clipboard.formats.set(format >>> 0, memory >>> 0);
+                clipboard.formats.set(format >>> 0, memory);
                 clipboard.changed = true;
                 ownership.changes++;
                 return wholeAddress(memory);
@@ -2918,17 +3084,14 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * A handle a program put there goes back as it came in: what it names
-         * is the caller's own global memory, and nothing here reads through
-         * it. What the host pasted is laid down in guest memory in the
-         * format asked for, as a handle GlobalLock answers with itself.
+         * A handle a program put there goes back as it came in; a format the system makes, or
+         * the owner was to make, is made now. What the host pasted is laid down in guest memory
+         * in the format asked for, as a handle GlobalLock answers with itself.
          */
         GetClipboardData: {
             sig: 'HANDLE GetClipboardData(UINT uFormat)',
             /** @param {number[]} args */
-            handler: ([format])=>(clipboard.open
-                ? clipboard.formats.get(format >>> 0) ?? pastedHandle(format >>> 0)
-                : 0),
+            handler: ([format])=>(holdsClipboard() ? dataOf(format >>> 0) : 0),
         },
 
         /**
@@ -3357,6 +3520,10 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_GETSCROLLINFO, 0, info, succeeded);
+                }
                 const mask = guest.u32(info + SCROLLINFO.fMask);
                 const held = scrollOf(record, bar);
                 if ((mask & SIF_RANGE) !== 0)
@@ -3388,12 +3555,16 @@ export function createObjectFunctions(options){
         SetScrollInfo: {
             sig: 'int SetScrollInfo(HWND hwnd, int nBar, LPCSCROLLINFO lpsi, BOOL redraw)',
             /** @param {number[]} args */
-            handler: ([hwnd, bar, info])=>{
+            handler: ([hwnd, bar, info, redraw])=>{
                 const record = live(hwnd);
                 if (!record || wholeAddress(info) === 0
                     || guest.u32(info + SCROLLINFO.cbSize) !== SCROLLINFO.SIZE)
                 {
                     return 0;
+                }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_SETSCROLLINFO, redraw, info);
                 }
                 const mask = guest.u32(info + SCROLLINFO.fMask);
                 const held = scrollOf(record, bar);
@@ -3417,11 +3588,15 @@ export function createObjectFunctions(options){
         SetScrollPos: {
             sig: 'int SetScrollPos(HWND hWnd, int nBar, int nPos, BOOL bRedraw)',
             /** @param {number[]} args */
-            handler: ([hwnd, bar, position])=>{
+            handler: ([hwnd, bar, position, redraw])=>{
                 const record = live(hwnd);
                 if (!record)
                 {
                     return 0;
+                }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_SETPOS, position, redraw);
                 }
                 const held = scrollOf(record, bar);
                 const previous = held.pos;
@@ -3444,6 +3619,10 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_GETRANGE, minOut, maxOut, succeeded);
+                }
                 const held = scrollOf(record, bar);
                 if (wholeAddress(minOut) !== 0)
                 {
@@ -3460,11 +3639,27 @@ export function createObjectFunctions(options){
         SetScrollRange: {
             sig: 'BOOL SetScrollRange(HWND hWnd, int nBar, int nMinPos, int nMaxPos, BOOL bRedraw)',
             /** @param {number[]} args */
-            handler: ([hwnd, bar, min, max])=>{
+            handler: ([hwnd, bar, min, max, redraw])=>{
                 const record = live(hwnd);
                 if (!record)
                 {
                     return 0;
+                }
+                if (isControl(bar))
+                {
+                    // The structure's message, as Windows NT sends it, not SBM_SETRANGE.
+                    const info = host.allocate?.(SCROLLINFO.SIZE) ?? 0;
+                    if (info === 0)
+                    {
+                        return 0;
+                    }
+                    guest.fill(info, 0, SCROLLINFO.SIZE);
+                    guest.set32s(info, [SCROLLINFO.SIZE, SIF_RANGE, min, max]);
+                    // cold: a range set on a control
+                    return askBar(record, SBM_SETSCROLLINFO, redraw, info, ()=>{
+                        host.release?.(info);
+                        return 1;
+                    });
                 }
                 const held = scrollOf(record, bar);
                 held.min = min | 0;
@@ -3479,7 +3674,8 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, bar])=>{
                 const record = live(hwnd);
-                return record ? scrollOf(record, bar).pos : 0;
+                return !record ? 0
+                    : isControl(bar) ? askBar(record, SBM_GETPOS, 0, 0) : scrollOf(record, bar).pos;
             },
         },
 

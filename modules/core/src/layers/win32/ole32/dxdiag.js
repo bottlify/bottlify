@@ -8,22 +8,26 @@
  * DxDiag's provider, as dxdiagn serves it in process: CLSID_DxDiagProvider,
  * a tree of named containers, and the properties of the two a program reads
  * -- DxDiag_SystemInfo, to learn which DirectX it runs on, and
- * DxDiag_DisplayDevices, to learn what card and how much video memory.
+ * DxDiag_DisplayDevices, to learn what card and how much video memory -
+ * and of the sound device; the rest are there, empty.
  *
  * The DirectX SDK's own way of telling 9.0c from 9.0 goes through here: the
  * major and minor numbers and the release letter. Its fallback, when the
  * provider will not come up, reads file versions, and those only ever say
  * 9.0 -- so an installer that wants 9.0c refuses a machine without the
  * provider however new its files are. The numbers are the ones the registry
- * and every DirectX file carry. A container this build does not keep is
- * refused as an unknown one is, and said through the divergence reporter.
+ * and every DirectX file carry. A container there is none of is refused, and
+ * said through the divergence reporter.
  */
 
 import { DIRECTX_RELEASES } from '../advapi32/registry.js';
 import { createComObject } from './objects.js';
 import {
-    DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME, videoCard, videoHardwareId,
+    DISPLAY_DEVICE_NAME, SOUND_ADAPTER_NAME, SOUND_DEVICE_GUID, VIDEO_ADAPTER_NAME, videoCard,
+    videoHardwareId,
 } from '../devices.js';
+import { COMPUTER_NAME } from '../kernel32/drives.js';
+import { PROCESSOR_NAME } from '../kernel32/processor.js';
 import { struct } from '../../../system/layout.js';
 import { VARIANT } from '../common/variant.js';
 
@@ -54,8 +58,8 @@ const MAX_NAME = 256;
 
 /**
  * @typedef {{ vt: number, value: number | string }} DxDiagProperty
- * @typedef {{ properties: Map<string, DxDiagProperty>, children: Map<string, DxDiagNode> }}
- *     DxDiagNode
+ * @typedef {{ properties: Map<string, DxDiagProperty>, children: Map<string, DxDiagNode>,
+ *     root?: boolean }} DxDiagNode  `root`: the provider's own container
  */
 
 /** @param {number} value @returns {DxDiagProperty} */
@@ -154,6 +158,35 @@ function displayDevice(screen, card){
     };
 }
 
+/** The containers a program finds under the root, in dxdiagn's order. */
+const ROOT_CHILDREN = Object.freeze(['DxDiag_SystemInfo', 'DxDiag_DisplayDevices',
+    'DxDiag_DirectSound', 'DxDiag_DirectMusic', 'DxDiag_DirectInput', 'DxDiag_DirectPlay',
+    'DxDiag_SystemDevices', 'DxDiag_DirectXFiles', 'DxDiag_DirectShowFilters',
+    'DxDiag_LogicalDisks']);
+/** Those with nothing in them here: a program that lists one finds it empty, and that is said. */
+const UNTOLD = new Set(ROOT_CHILDREN.slice(3));
+
+/**
+ * The one sound device, as dxdiagn lists an output.
+ *
+ * @returns {Record<string, DxDiagProperty>}
+ */
+const soundDevice = ()=>({
+    szDescription: text(SOUND_ADAPTER_NAME),
+    szGuidDeviceID: text(SOUND_DEVICE_GUID),
+    szHardwareID: text('ROOT\\MEDIA\\0000'),
+    szDriverName: text('bottlify.sys'),
+    szDriverPath: text('C:\\WINDOWS\\system32\\drivers\\bottlify.sys'),
+    szDriverVersion: text('1.0.0.0'),
+    bDefaultSoundPlayback: bool(true),
+    bDefaultVoicePlayback: bool(true),
+    bDriverBeta: bool(false),
+    bDriverDebug: bool(false),
+    bDriverSigned: bool(true),
+    szNotesEnglish: text('No problems found.'),
+    szNotesLocalized: text('No problems found.'),
+});
+
 /**
  * The tree the provider answers from, as Initialize gathers it: the display
  * mode is the one the desktop is in then. DxDiag's long form of the version
@@ -164,12 +197,20 @@ function displayDevice(screen, card){
  * @param {import('../advapi32/registry.js').DirectXRelease} [directx]  Absent, 9.0c.
  * @param {number} [physicalMemory]  The bytes GlobalMemoryStatusEx calls physical.
  * @param {import('../devices.js').VideoCard} [card]
+ * @param {string} [processorName] @param {number} [time]  The machine's clock, as a Date's.
  * @returns {DxDiagNode}
  */
 export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physicalMemory = 0,
-    card = videoCard())
+    card = videoCard(), processorName = PROCESSOR_NAME, time = 0)
 {
     const [major, minor, release, build] = directx.version.split('.');
+    const longVersion = `${major}.${minor}.${release.padStart(4, '0')}.${build}`;
+    const megabytes = Math.floor(physicalMemory / 0x100000);
+    const build32 = `(${windows.major}.${windows.minor}, Build ${windows.build})`;
+    const pack = windows.csdVersion === '' ? '' : ` ${windows.csdVersion}`;
+    /** A text in its Localized and English form, one language here. */
+    const both = (/** @type {string} */ name, /** @type {string} */ value)=>({
+        [`${name}Localized`]: text(value), [`${name}English`]: text(value) });
     /** @type {Record<string, DxDiagProperty>} */
     const systemInfo = {
         dwOSMajorVersion: variantU4(windows.major),
@@ -179,8 +220,21 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
         dwDirectXVersionMajor: variantU4(directx.major),
         dwDirectXVersionMinor: variantU4(directx.minor),
         szDirectXVersionLetter: text(directx.letter),
-        szDirectXVersionEnglish: text(`${major}.${minor}.${release.padStart(4, '0')}.${build}`),
+        szDirectXVersionEnglish: text(longVersion),
+        szDirectXVersionLongEnglish: text(`DirectX ${directx.major}.${directx.minor}${
+            directx.letter} (${longVersion})`),
         bDebug: bool(false),
+        bNECPC98: bool(false),
+        bNetMeetingRunning: bool(false),
+        szCSDVersion: text(windows.csdVersion),
+        ...both('szMachineName', COMPUTER_NAME),
+        ...both('szLanguages', 'English (Regional Setting: English)'),
+        ...both('szTime', new Date(time).toUTCString()),
+        ...both('szPageFile', `0MB used, ${megabytes}MB available`),
+        ...both('szOS', windows.productName),
+        ...both('szOSEx', `${windows.productName} ${build32}${pack}`),
+        ...both('szOSExLong', `${windows.productName} ${build32}${pack} (${windows.build})`),
+        szProcessorEnglish: text(processorName),
         szWindowsDir: text('C:\\WINDOWS'),
         // The memory as GlobalMemoryStatusEx reports it, its 64-bit counts
         // written in decimal as BSTRs, which is how DxDiag gives them: a
@@ -189,7 +243,7 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
         ullPhysicalMemory: text(String(physicalMemory)),
         ullUsedPageFile: text('0'),
         ullAvailPageFile: text(String(physicalMemory)),
-        szPhysicalMemoryEnglish: text(`${Math.floor(physicalMemory / 0x100000)}MB RAM`),
+        szPhysicalMemoryEnglish: text(`${megabytes}MB RAM`),
         // The retail runtimes, none of the SDK's debug ones, at no debug level.
         ...Object.fromEntries(['bIsD3D8DebugRuntimeAvailable', 'bIsD3DDebugRuntime',
             'bIsDInput8DebugRuntimeAvailable', 'bIsDInput8DebugRuntime',
@@ -202,11 +256,18 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
     /** @type {(properties: Record<string, DxDiagProperty>) => DxDiagNode} */
     const node = properties=>({ properties: new Map(Object.entries(properties)),
         children: new Map() });
-    const root = node({});
-    root.children.set('DxDiag_SystemInfo', node(systemInfo));
-    const displays = node({});
-    displays.children.set('0', node(displayDevice(screen, card)));
-    root.children.set('DxDiag_DisplayDevices', displays);
+    const root = { ...node({}), root: true };
+    for (const name of ROOT_CHILDREN)
+    {
+        root.children.set(name, node(name === 'DxDiag_SystemInfo' ? systemInfo : {}));
+    }
+    const under = (/** @type {string} */ name)=>
+        /** @type {DxDiagNode} */ (root.children.get(name)).children;
+    under('DxDiag_DisplayDevices').set('0', node(displayDevice(screen, card)));
+    const sounds = node({});
+    sounds.children.set('0', node(soundDevice()));
+    under('DxDiag_DirectSound').set('DxDiag_SoundDevices', sounds);
+    under('DxDiag_DirectSound').set('DxDiag_SoundCaptureDevices', node({}));
     return root;
 }
 
@@ -226,6 +287,8 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
  *           provider is initialised.
  * @property {number} [physicalMemory]  The bytes GlobalMemoryStatusEx calls physical.
  * @property {import('../devices.js').VideoCard} [card]  The machine's; absent, one not known.
+ * @property {() => number} [wallClock]  The machine's time, in milliseconds from 1970.
+ * @property {string} [processorName]  As the registry names it; absent, the default one.
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -259,12 +322,13 @@ export function registerDxDiagClasses(host){
 
     /**
      * A name at an index, into a buffer of `size` characters: truncated to fit
-     * and refused as too small when it did not, and an empty string for an
-     * index past the end, as dxdiagn fills both enumerations.
+     * and refused as too small when it did not. An index past the end empties
+     * the buffer (`empties`) or leaves it, as dxdiagn's two enumerations differ.
      *
      * @param {string[]} names @param {number} index @param {number} out @param {number} size
+     * @param {boolean} empties
      */
-    const enumerate = (names, index, out, size)=>{
+    const enumerate = (names, index, out, size, empties)=>{
         if (out === 0 || (size >>> 0) === 0)
         {
             return E_INVALIDARG;
@@ -272,7 +336,10 @@ export function registerDxDiagClasses(host){
         const name = names[index >>> 0];
         if (name === undefined)
         {
-            guest.writeWide(out, '');
+            if (empties)
+            {
+                guest.writeWide(out, '');
+            }
             return E_INVALIDARG;
         }
         guest.writeWide(out, name.slice(0, (size >>> 0) - 1));
@@ -323,10 +390,11 @@ export function registerDxDiagClasses(host){
                     nodeOf(object).children.size) },
             { sig: 'HRESULT EnumChildContainerNames(DWORD, LPWSTR, DWORD)',
                 name: 'EnumChildContainerNames', invoke: (object, [index, out, size])=>
-                    enumerate([...nodeOf(object).children.keys()], index, out, size) },
+                    enumerate([...nodeOf(object).children.keys()], index, out, size, true) },
             /**
              * A name may be a path, its parts joined by dots, each one a
-             * level further down.
+             * level further down; an empty last one is the container before it, where that
+             * is not the root.
              */
             { sig: 'HRESULT GetChildContainer(LPCWSTR pwszContainer, IDxDiagContainer **)',
                 name: 'GetChildContainer', invoke: (object, [name, out])=>{
@@ -337,15 +405,26 @@ export function registerDxDiagClasses(host){
                     const path = readName(name);
                     /** @type {DxDiagNode | undefined} */
                     let node = nodeOf(object);
-                    for (const part of path.split('.'))
+                    const parts = path.split('.');
+                    if (parts.at(-1) === '' && (parts.length > 1 || !node.root))
                     {
-                        node = part === '' ? undefined : node?.children.get(part);
+                        parts.pop();
+                    }
+                    for (const part of parts)
+                    {
+                        node = node?.children.get(part);
                     }
                     if (!node)
                     {
                         host.divergence?.('IDxDiagContainer::GetChildContainer',
                             `no container ${path}`);
+                        guest.setPtr(out, 0);
                         return E_INVALIDARG;
+                    }
+                    if (UNTOLD.has(path))
+                    {
+                        host.divergence?.('IDxDiagContainer::GetChildContainer',
+                            `${path} has nothing in it here`);
                     }
                     return publishContainer(node, out);
                 } },
@@ -354,7 +433,7 @@ export function registerDxDiagClasses(host){
                     nodeOf(object).properties.size) },
             { sig: 'HRESULT EnumPropNames(DWORD, LPWSTR, DWORD)',
                 name: 'EnumPropNames', invoke: (object, [index, out, size])=>
-                    enumerate([...nodeOf(object).properties.keys()], index, out, size) },
+                    enumerate([...nodeOf(object).properties.keys()], index, out, size, false) },
             /**
              * A copy the caller owns: a string is a BSTR it frees with
              * VariantClear. The VARIANT is written over, as one a caller has
@@ -419,7 +498,8 @@ export function registerDxDiagClasses(host){
                             }
                             tree = dxDiagTree(host.windows,
                                 host.screen ?? { width: 640, height: 480, bitsPerPixel: 32 },
-                                host.directx, host.physicalMemory ?? 0, host.card);
+                                host.directx, host.physicalMemory ?? 0, host.card,
+                                host.processorName, host.wallClock?.());
                             return S_OK;
                         } },
                     { sig: 'HRESULT GetRootContainer(IDxDiagContainer **ppInstance)',

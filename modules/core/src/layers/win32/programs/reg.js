@@ -380,7 +380,7 @@ export async function runReg(context){
     const plan = asked;
     /** @param {number} access @returns {Promise<[number, number]>} the code and the key */
     const open = async access=>{
-        const out = context.block(4);
+        const out = context.block(context.pointerSize);
         const code = await advapi('RegOpenKeyExW', [plan.root, context.wide(plan.path), 0,
             access | plan.view, out]);
         return [code, code === ERROR_SUCCESS ? context.u32(out) : 0];
@@ -459,7 +459,7 @@ export async function runReg(context){
 
     if (plan.operation === 'add')
     {
-        const out = context.block(4);
+        const out = context.block(context.pointerSize);
         const code = await advapi('RegCreateKeyExW', [plan.root, context.wide(plan.path), 0, 0,
             0, KEY_ALL_ACCESS | plan.view, 0, out, 0]);
         if (code !== ERROR_SUCCESS)
@@ -595,7 +595,7 @@ export async function runReg(context){
             text += '\r\n';
             for (const sub of subkeys)
             {
-                const out = context.block(4);
+                const out = context.block(context.pointerSize);
                 if (await advapi('RegOpenKeyExW', [at, context.wide(sub), 0, KEY_READ | plan.view,
                     out]) === ERROR_SUCCESS)
                 {

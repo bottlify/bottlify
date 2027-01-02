@@ -990,7 +990,7 @@ export function createUrlFunctions(host, { A, W }){
         ...both('LPCSTR UrlGetLocation(PCSTR pszURL)', (width, [pointer])=>{
             const url = width.read(pointer);
             const at = url === null ? null : locationIndex(url);
-            return at === null ? 0 : (pointer >>> 0) + at * width.unit;
+            return at === null ? 0 : pointer + at * width.unit;
         }),
 
         /**

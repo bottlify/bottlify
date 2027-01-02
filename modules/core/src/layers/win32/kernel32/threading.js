@@ -858,6 +858,10 @@ export function createThreadingFunctions(host){
         /** @param {Given} given @param {boolean} manual */
         timer: (given, manual)=>createNamed('timer', given,
             ()=>kernel.createTimer({ manualReset: manual, name: given.name ?? 'timer' })),
+        /** @param {Given} given @param {boolean} killOnClose */
+        debugObject: (given, killOnClose)=>createNamed('debug-object', given,
+            // cold: as a debugger starts
+            ()=>({ killOnClose })),
     };
     /**
      * A SECURITY_ATTRIBUTES' lpSecurityDescriptor, or 0: recorded as a fresh

@@ -143,7 +143,7 @@ export function createConsoleIoFunctions(host){
         {
             host.write(handle >>> 0, textOf(wholeAddress(buffer), characters, isWide));
         }
-        writeDwordIf(written >>> 0, characters);
+        writeDwordIf(written, characters);
         return 1;
     };
 
@@ -154,7 +154,7 @@ export function createConsoleIoFunctions(host){
      * @param {number} read  Where the count of what was read goes.
      */
     const readNothing = read=>{
-        writeDwordIf(read >>> 0, 0);
+        writeDwordIf(read, 0);
         return fail(ERROR_INVALID_HANDLE);
     };
 

@@ -2001,7 +2001,7 @@ export function createDwriteFunctions(host){
               + 'DWRITE_MATRIX const*, DWRITE_RENDERING_MODE, DWRITE_MEASURING_MODE, '
               + 'FLOAT baselineOriginX, FLOAT baselineOriginY, IDWriteGlyphRunAnalysis**)',
         name: 'CreateGlyphRunAnalysis', invoke: (_o, args)=>{
-            const out = args[7] >>> 0;
+            const out = args[7];
             if (out === 0)
             {
                 return E_INVALIDARG;

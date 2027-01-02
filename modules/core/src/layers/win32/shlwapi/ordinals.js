@@ -18,7 +18,7 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { asCaller } from '../after-wait.js';
-import { answered, wholeAddress } from '../common/pointers.js';
+import { answered, wholeAddress, windowLongCall } from '../common/pointers.js';
 import { DISPPARAMS, VARIANT } from '../common/variant.js';
 import { utf16z } from '../common/utf16.js';
 import { variadic } from '../msvcrt/cdecl.js';
@@ -214,7 +214,7 @@ export function createOrdinalFunctions(host){
     const FDSA = FDSA_INFO.at(guest.pointerSize);
     const CLASS = WNDCLASSA.at(guest.pointerSize);
     /** What sets a window's pointer-sized word. */
-    const SET_LONG = guest.pointerSize === 8 ? 'SetWindowLongPtrA' : 'SetWindowLongA';
+    const SET_LONG = windowLongCall(guest.pointerSize, 'Set', 'A');
     /**
      * Another library's function, called with the arguments a program would
      * pass; what it answers, which an asynchronous one answers later.

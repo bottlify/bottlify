@@ -2807,8 +2807,8 @@ movs and runs on one executor only on such a host.
 **A278. A 64-bit handler's `size_t` / `SIZE_T` result is sign-extended into RAX.** Handlers answer
 in dwords, and the C runtime's sizes carry their errors as `(size_t)-1` and `(size_t)-2` (mbrtowc's
 INCOMPLETE, wcstombs' failure): only a sign-extension makes those the quadword a 64-bit caller
-compares against. So a size is no address to the bridge (`check-wide-arguments.mjs` refuses
-`returns: 'pointer'` over one). The cost: a host size of 2 GiB or more comes back wrong unless its
+compares against. So a size is no address to the bridge (`resultOf`,
+`system/signature.js`). The cost: a host size of 2 GiB or more comes back wrong unless its
 handler answers a quadword. Pointer-sized integers (`ULONG_PTR`, `UINT_PTR`, `DWORD_PTR`,
 `uintptr_t`, `WPARAM`) are decided by meaning: GetClassLongPtr's value may be an address and is
 declared one. A function that has guest code is the exception, because its code answers too: its

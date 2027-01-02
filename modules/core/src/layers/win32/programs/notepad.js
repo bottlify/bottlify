@@ -24,6 +24,8 @@
 import { argumentsOf } from './command-line.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { utf16le, utf8 } from '../../../system/text.js';
+import { MSG_LAYOUT, WNDCLASSA, write } from '../../../system/layout.js';
+import { bufferPort } from '../../../system/port.js';
 
 const GENERIC_READ = 0x80000000;
 const FILE_SHARE_READ = 0x1;
@@ -41,9 +43,6 @@ const ES_AUTOVSCROLL = 0x0040;
 const ES_AUTOHSCROLL = 0x0080;
 /** The frame's class, as Notepad names it. */
 const FRAME_CLASS = 'Notepad';
-/** WNDCLASSW, as RegisterClassW reads it. */
-const WNDCLASSW = Object.freeze({ lpfnWndProc: 4, hInstance: 16, hCursor: 24,
-    hbrBackground: 28, lpszClassName: 36, SIZE: 40 });
 const IDC_ARROW = 32512;
 const COLOR_WINDOW = 5;
 const CW_USEDEFAULT = 0x80000000;
@@ -56,9 +55,6 @@ const MB_ICONEXCLAMATION = 0x30;
 
 /** How long the loop waits for a message before it looks whether the window is still there. */
 const IDLE_WAIT_MS = 250;
-/** MSG's size, and where its message field is. */
-const MSG_SIZE = 28;
-const MSG_MESSAGE = 4;
 
 /**
  * A text file's bytes as its text: UTF-16 or UTF-8 when it opens with that
@@ -145,15 +141,20 @@ export async function runNotepad(context){
     // Loaded rather than looked up: the image imports nothing but the
     // engine's own library, so USER32 may not be in the process yet.
     const user32 = await call('KERNEL32.dll', 'LoadLibraryW', [wide('USER32.dll')]);
-    const fields = new DataView(new ArrayBuffer(WNDCLASSW.SIZE));
-    fields.setUint32(WNDCLASSW.lpfnWndProc, await call('KERNEL32.dll', 'GetProcAddress',
-        [user32, context.ansi('DefWindowProcW')]), true);
-    fields.setUint32(WNDCLASSW.hInstance, instance, true);
-    fields.setUint32(WNDCLASSW.hCursor, await call('USER32.dll', 'LoadCursorW',
-        [0, IDC_ARROW]), true);
-    fields.setUint32(WNDCLASSW.hbrBackground, COLOR_WINDOW + 1, true);
-    fields.setUint32(WNDCLASSW.lpszClassName, wide(FRAME_CLASS), true);
-    await call('USER32.dll', 'RegisterClassW', [context.bytes(new Uint8Array(fields.buffer))]);
+    const WNDCLASSW = WNDCLASSA.at(context.pointerSize, 2);
+    const fields = new Uint8Array(WNDCLASSW.SIZE);
+    const port = bufferPort(fields, context.pointerSize);
+    for (const [name, value] of /** @type {const} */ ([
+        ['lpfnWndProc', await call('KERNEL32.dll', 'GetProcAddress',
+            [user32, context.ansi('DefWindowProcW')])],
+        ['hInstance', instance],
+        ['hCursor', await call('USER32.dll', 'LoadCursorW', [0, IDC_ARROW])],
+        ['hbrBackground', COLOR_WINDOW + 1],
+        ['lpszClassName', wide(FRAME_CLASS)]]))
+    {
+        write(port, 0, WNDCLASSW, name, value);
+    }
+    await call('USER32.dll', 'RegisterClassW', [context.bytes(fields)]);
     const frame = await call('USER32.dll', 'CreateWindowExW', [0, wide(FRAME_CLASS),
         wide(`${title} - Notepad`), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, 640, 480, 0, 0, instance, 0]);
@@ -177,12 +178,13 @@ export async function runNotepad(context){
     }
 
     // The program's message loop, for as long as its window stands.
-    const message = context.block(MSG_SIZE);
+    const MSG = MSG_LAYOUT.at(context.pointerSize);
+    const message = context.block(MSG.SIZE);
     while (await call('USER32.dll', 'IsWindow', [frame]) !== 0)
     {
         if (await call('USER32.dll', 'PeekMessageW', [message, 0, 0, 0, PM_REMOVE]) !== 0)
         {
-            if (new DataView(context.read(message + MSG_MESSAGE, 4).buffer)
+            if (new DataView(context.read(message + MSG.message, 4).buffer)
                 .getUint32(0, true) === WM_QUIT)
             {
                 break;

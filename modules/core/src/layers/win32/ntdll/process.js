@@ -336,7 +336,7 @@ export function createProcessFunctions(host){
      */
     const environmentBytes = (block, own)=>{
         const current = block === 0 && kernel32.GetEnvironmentStringsW
-            ? kernel32.GetEnvironmentStringsW.handler([]) >>> 0 : 0;
+            ? wholeAddress(kernel32.GetEnvironmentStringsW.handler([])) : 0;
         const from = block !== 0 ? block
             : current !== 0 ? current : own !== 0 ? guest.ptr(own + PARAMETERS.Environment) : 0;
         if (from === 0)

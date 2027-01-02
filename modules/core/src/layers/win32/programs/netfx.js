@@ -21,6 +21,7 @@
  * program's work.
  */
 
+import { struct } from '../../../system/layout.js';
 import { FRAMEWORK_LAYERS } from '../mscoree/need.js';
 import { FRAMEWORK_V4, SHIM_IMPLEMENTATION } from '../mscoree/names.js';
 import { utf16le } from '../../../system/text.js';
@@ -28,6 +29,10 @@ import { utf16le } from '../../../system/text.js';
 const MAX_PATH = 260;
 const INVALID_FILE_ATTRIBUTES = 0xffffffff;
 const PROCESSOR_ARCHITECTURE_AMD64 = 9;
+const SYSTEM_INFO = struct([['wProcessorArchitecture', 'u16'], [null, 'u16'], ['dwPageSize', 'u32'],
+    ['lpMinimumApplicationAddress', 'ptr'], ['lpMaximumApplicationAddress', 'ptr'],
+    ['dwActiveProcessorMask', 'ptr'], ['dwNumberOfProcessors', 'u32'], ['dwProcessorType', 'u32'],
+    ['dwAllocationGranularity', 'u32'], ['wProcessorLevel', 'u16'], ['wProcessorRevision', 'u16']]);
 
 /** The setup's exit code with nothing left to do and no restart. */
 export const NETFX_SUCCESS = 0;
@@ -39,7 +44,7 @@ export const NETFX_SUCCESS = 0;
 export async function runFrameworkSetup(context){
     /** @param {string} name @param {number[]} args */
     const kernel32 = (name, args)=>context.call('KERNEL32.dll', name, args);
-    const info = context.block(36);
+    const info = context.block(SYSTEM_INFO.sizeOf(context.pointerSize));
     await kernel32('GetNativeSystemInfo', [info]);
     const architecture = context.read(info, 2);
     const wide = (architecture[0] | architecture[1] << 8) === PROCESSOR_ARCHITECTURE_AMD64;

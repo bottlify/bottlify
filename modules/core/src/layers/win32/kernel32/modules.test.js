@@ -387,7 +387,8 @@ test("K32GetModuleInformation reads a module's base, size and entry from its own
     view.setUint32(0x80 + 24 + 16, 0x1234, true);
     view.setUint32(0x80 + 24 + 56, 0x9000, true);
     plant(0x10000, image);
-    const fns = createModuleFunctions(host);
+    const fns = createModuleFunctions({ ...host,
+        list: ()=>[{ base: 0x10000, name: 'd3d9.dll' }] });
     const entry = fns.K32GetModuleInformation;
     assert.equal(argBytesOf(entry), 16);
     assert.equal(entry.handler([0xffffffff, 0x10000, 0x500, 12]), 1);
@@ -408,7 +409,8 @@ test('a 64-bit K32GetModuleInformation answers MODULEINFO with pointers of eight
     view.setUint32(0x80 + 24 + 56, 0x9000, true);
     plant(0x10000, image);
     plant(0x500, new Uint8Array(24).fill(0xcc));
-    const entry = createModuleFunctions({ ...host, pointerSize: 8 }).K32GetModuleInformation;
+    const entry = createModuleFunctions({ ...host, pointerSize: 8,
+        list: ()=>[{ base: 0x10000, name: 'x.dll' }] }).K32GetModuleInformation;
     assert.equal(entry.handler([-1, 0x10000, 0x500, 16]), 0, 'sixteen bytes are short');
     assert.equal(lastError(), 122, 'ERROR_INSUFFICIENT_BUFFER');
     assert.equal(entry.handler([-1, 0x10000, 0x500, 24]), 1);
@@ -641,12 +643,52 @@ test('a 64-bit process\'s module handles are quadwords, EnumProcessModulesEx\'s 
     }
 });
 
+for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    test(`psapi answers for the process it is handed, ${width * 8}-bit`, async()=>{
+        const { host, lastError } = hostFor({ lookup: {} }, width);
+        const [OWN, CHILD, QUERY_ONLY] = [0xffffffff, 0x80, 0x84];
+        const ERROR_ACCESS_DENIED = 5;
+        const ERROR_NOACCESS = 998;
+        const fns = createModuleFunctions({
+            ...host,
+            pointerSize: width,
+            list: ()=>[{ base: 0x400000, name: 'parent.exe', path: 'C:\\App\\parent.exe' }],
+            processTarget: process=>(process === OWN ? { here: true }
+                : process === CHILD ? { child: {} } : { error: ERROR_ACCESS_DENIED }),
+            askChild: ()=>Promise.resolve({ result: 1, error: null, outs: [], modules: [
+                { base: 0x500000, size: 0x3000, path: 'C:\\App\\child.exe', entry: 0x501000 }] }),
+        });
+        const [LIST, NEEDED, INFO] = [0x500, 0x600, 0x700];
+        assert.equal(await fns.K32EnumProcessModules.handler([CHILD, LIST, 2 * width, NEEDED]), 1);
+        assert.deepEqual([host.guest.ptr(LIST), host.guest.u32(NEEDED)], [0x500000, width]);
+        assert.equal(await fns.K32GetModuleBaseNameA.handler([CHILD, 0x500000, LIST, 64]), 9);
+        assert.equal(host.guest.cstr(LIST, 64), 'child.exe');
+        assert.equal(await fns.K32GetModuleInformation.handler([CHILD, 0, INFO, 3 * width]), 1);
+        assert.deepEqual([host.guest.ptr(INFO), host.guest.u32(INFO + width),
+            host.guest.ptr(INFO + 2 * width)], [0x500000, 0x3000, 0x501000]);
+
+        assert.equal(fns.K32EnumProcessModules.handler([QUERY_ONLY, 0, 0, NEEDED]), 0);
+        assert.equal(lastError(), ERROR_ACCESS_DENIED);
+        // The handles are written before the count that has nowhere to go.
+        assert.equal(fns.K32EnumProcessModules.handler([OWN, LIST, width, 0]), 0);
+        assert.deepEqual([lastError(), host.guest.ptr(LIST)], [ERROR_NOACCESS, 0x400000]);
+        host.setLastError(0);
+        assert.equal(fns.K32EnumProcessModules.handler([OWN, 0, width, NEEDED]), 0);
+        assert.equal(lastError(), ERROR_NOACCESS);
+        assert.equal(fns.K32EnumProcessModulesEx.handler([OWN, LIST, width, NEEDED, 0x400]), 0);
+        assert.equal(lastError(), 87, 'ERROR_INVALID_PARAMETER');
+        assert.equal(fns.K32EnumProcessModulesEx.handler([OWN, LIST, width, NEEDED, 1]), 1);
+        assert.equal(host.guest.u32(NEEDED), width === 8 ? 0 : 4, 'the 32-bit ones');
+    });
+}
+
 test('K32GetModuleFileNameEx and K32GetModuleBaseName answer a path and its file name', ()=>{
     const { host, lastError, written } = hostFor({ lookup: { 'engine.dll': 0x10000000 } });
     const fns = createModuleFunctions({
         ...host,
-        /** @param {string | null} name */
-        find: name=>name === null ? record('speedDemo.exe', 0x400000) : host.find(name),
+        list: ()=>[{ base: 0x400000, name: 'speedDemo.exe', path: 'C:\\App\\speedDemo.exe' },
+            { base: 0x10000000, name: 'engine.dll', path: 'C:\\App\\engine.dll' }],
     });
     /** The text written there and its terminator. @param {number} address */
     const ansi = address=>{

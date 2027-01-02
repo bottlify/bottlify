@@ -57,6 +57,7 @@ const MK_E_INTERMEDIATEINTERFACENOTSUPPORTED = 0x800401e7 | 0;
 const MK_E_NOTBINDABLE = 0x800401e8 | 0;
 const MK_E_NOTBOUND = 0x800401e9 | 0;
 const MK_E_CANTOPENFILE = 0x800401ea | 0;
+const MK_E_NOSTORAGE = 0x800401ed | 0;
 const MK_E_NOINVERSE = 0x800401ec | 0;
 const MK_E_NOPREFIX = 0x800401ee | 0;
 const MK_S_REDUCED_TO_SELF = 0x000401e2;
@@ -105,6 +106,8 @@ export const CLSID_ANTI_MONIKER = '{00000305-0000-0000-C000-000000000046}';
 export const CLSID_POINTER_MONIKER = '{00000306-0000-0000-C000-000000000046}';
 export const CLSID_COMPOSITE_MONIKER = '{00000309-0000-0000-C000-000000000046}';
 export const CLSID_CLASS_MONIKER = '{0000031A-0000-0000-C000-000000000046}';
+/** comsvcs', by the ProgID `new`. */
+export const CLSID_NEW_MONIKER = '{ECABAFC6-7F19-11D2-978E-0000F8757E2A}';
 export const CLSID_OBJREF_MONIKER = '{00000327-0000-0000-C000-000000000046}';
 const IID_IMARSHAL = '{00000003-0000-0000-C000-000000000046}';
 /** An OBJREF_CUSTOM's bytes before its data: signature, flags, IID, CLSID, two counts. */
@@ -229,12 +232,13 @@ const FILE_MONIKER_WIDE_TAG = 3;
  * kind; the kind says which carry meaning.
  *
  * @typedef {Object} MonikerState
- * @property {'item' | 'file' | 'class' | 'pointer' | 'anti' | 'composite'} kind
+ * @property {'item' | 'file' | 'class' | 'pointer' | 'anti' | 'composite' | 'new'} kind
+ *     `new`: no system moniker, but the one "new:" names, which makes an object of a class.
  * @property {number} self  Its IMoniker pointer, once published.
  * @property {string | null} delimiter  An item's, null when it has none.
- * @property {string} name   An item's name.
+ * @property {string} name   An item's name; the ProgID a new moniker was named by, if it was.
  * @property {string} path   A file's path.
- * @property {string} clsid  A class moniker's class.
+ * @property {string} clsid  A class moniker's class, or a new moniker's.
  * @property {Uint8Array} extra
  *           What follows a class moniker's CLSID in its display name, as it
  *           persists it: UTF-16 with its terminator, or nothing.
@@ -249,13 +253,13 @@ const FILE_MONIKER_WIDE_TAG = 3;
 const CLASS_OF = Object.freeze({
     item: CLSID_ITEM_MONIKER, file: CLSID_FILE_MONIKER, class: CLSID_CLASS_MONIKER,
     pointer: CLSID_POINTER_MONIKER, anti: CLSID_ANTI_MONIKER,
-    composite: CLSID_COMPOSITE_MONIKER,
+    composite: CLSID_COMPOSITE_MONIKER, new: CLSID_NEW_MONIKER,
 });
 
 const MKSYS_OF = Object.freeze({
     item: MKSYS.ITEMMONIKER, file: MKSYS.FILEMONIKER, class: MKSYS.CLASSMONIKER,
     pointer: MKSYS.POINTERMONIKER, anti: MKSYS.ANTIMONIKER,
-    composite: MKSYS.GENERICCOMPOSITE,
+    composite: MKSYS.GENERICCOMPOSITE, new: MKSYS.NONE,
 });
 
 /**
@@ -410,6 +414,7 @@ const comparisonDataOf = state=>{
         case 'file':
             return concat(clsid, utf16z(foldName(state.path)));
         case 'class':
+        case 'new':
             return concat(clsid, guidBytes(state.clsid));
         case 'anti':
             return concat(clsid, le32(state.count));
@@ -1828,6 +1833,22 @@ export function createMonikerFunctions(env){
                 state.extra = extra.bytes;
                 return S_OK;
             }
+            case 'new': {
+                const header = await readExactly(stream, GUID_SIZE + 4, STG_E_READFAULT, thread);
+                const length = header.hr < 0 ? 0 : readU32Of(header.bytes, GUID_SIZE);
+                if (header.hr < 0 || length > MAX_STRING * 2)
+                {
+                    return header.hr < 0 ? header.hr : E_OUTOFMEMORY;
+                }
+                // The ProgID, then a dword that is zero.
+                const rest = await readExactly(stream, length + 4, STG_E_READFAULT, thread);
+                if (rest.hr >= 0)
+                {
+                    state.clsid = formatGuid(header.bytes);
+                    state.name = decodeWide(rest.bytes.subarray(0, length));
+                }
+                return rest.hr;
+            }
             case 'anti': {
                 const read = await readStream(stream, 4, thread);
                 if (read.hr < 0)
@@ -1902,6 +1923,11 @@ export function createMonikerFunctions(env){
             case 'class':
                 return writeStream(stream, concat(guidBytes(state.clsid), le32(state.extra.length),
                     state.extra), thread);
+            case 'new': {
+                const name = utf16(state.name);
+                return writeStream(stream, concat(guidBytes(state.clsid), le32(name.length), name,
+                    le32(0)), thread);
+            }
             case 'anti':
                 return writeStream(stream, le32(state.count), thread);
             case 'composite': {
@@ -1953,6 +1979,9 @@ export function createMonikerFunctions(env){
                 break;
             case 'class':
                 size = GUID_SIZE + 4 + state.extra.length;
+                break;
+            case 'new':
+                size = GUID_SIZE + 8 + state.name.length * 2;
                 break;
             case 'anti':
                 size = 4 + 16;
@@ -2030,6 +2059,19 @@ export function createMonikerFunctions(env){
             }
             case 'class':
                 return bindClass(state.clsid, context, left, iid, out, thread);
+            case 'new': {
+                guest.setPtr(out, 0);
+                const factory = await outCall(slot=>bindClass(state.clsid, context, 0,
+                    IID_ICLASSFACTORY, slot, thread));
+                if (factory.hr < 0)
+                {
+                    return factory.hr;
+                }
+                const hr = await call(factory.value, SLOT.CREATE_INSTANCE, [0, iidAt, out],
+                    thread);
+                await release(factory.value, thread);
+                return hr;
+            }
             case 'pointer':
                 if (state.target === 0)
                 {
@@ -2113,6 +2155,9 @@ export function createMonikerFunctions(env){
                 }
                 return iid === IID_ISTREAM || iid === IID_ILOCKBYTES ? E_FAIL : E_NOINTERFACE;
             }
+            case 'new':
+                guest.setPtr(out, 0);
+                return MK_E_NOSTORAGE;
             case 'class':
             case 'pointer':
                 return bindToObject(state, [context, left, iidAt, out], thread);
@@ -2276,7 +2321,7 @@ export function createMonikerFunctions(env){
         }
         if (out === 0)
         {
-            return E_INVALIDARG;
+            return state.kind === 'new' ? E_POINTER : E_INVALIDARG;
         }
         guest.setPtr(out, 0);
         if (state.kind !== 'composite')
@@ -2326,6 +2371,7 @@ export function createMonikerFunctions(env){
             case 'file':
                 return sameName(state.path, theirs.path) ? S_OK : S_FALSE;
             case 'class':
+            case 'new':
                 return state.clsid === theirs.clsid ? S_OK : S_FALSE;
             case 'pointer':
                 return state.target === theirs.target ? S_OK : S_FALSE;
@@ -2370,6 +2416,7 @@ export function createMonikerFunctions(env){
                 value = fileHash(state.path);
                 break;
             case 'class':
+            case 'new':
                 value = readU32Of(guidBytes(state.clsid), 0);
                 break;
             case 'pointer':
@@ -2410,6 +2457,8 @@ export function createMonikerFunctions(env){
         {
             case 'class':
                 return E_NOTIMPL;
+            case 'new':
+                return S_FALSE;
             case 'pointer':
                 return S_OK;
             case 'file':
@@ -2495,6 +2544,7 @@ export function createMonikerFunctions(env){
         switch (state.kind)
         {
             case 'class':
+            case 'new':
                 return MK_E_UNAVAILABLE;
             case 'pointer':
             case 'anti':
@@ -2666,7 +2716,8 @@ export function createMonikerFunctions(env){
                 }
                 return answerMade(await commonPrefix(state.self, other, thread));
             case 'class':
-                if (theirs && theirs.kind === 'class')
+            case 'new':
+                if (theirs && theirs.kind === state.kind)
                 {
                     return theirs.clsid === state.clsid ? answer(state.self, MK_S_US)
                         : MK_E_NOPREFIX;
@@ -2763,6 +2814,7 @@ export function createMonikerFunctions(env){
         switch (state.kind)
         {
             case 'class':
+            case 'new':
                 if (out === 0)
                 {
                     return E_POINTER;
@@ -2888,6 +2940,8 @@ export function createMonikerFunctions(env){
                 return answerString(state.path, out);
             case 'class':
                 return answerString(classDisplayName(state), out);
+            case 'new':
+                return answerString(`new:${state.name || state.clsid}:`, out);
             default:
                 return answerString('\\..'.repeat(state.count), out);
         }
@@ -2946,6 +3000,17 @@ export function createMonikerFunctions(env){
         const parseArgs = [context, name, eaten, out];
         switch (state.kind)
         {
+            case 'new': {
+                const text = oleString(name);
+                if (text === null || eaten === 0 || out === 0)
+                {
+                    return E_POINTER;
+                }
+                const parsed = newFromDisplayName(text);
+                guest.set32(eaten, parsed.eaten);
+                guest.setPtr(out, 0);
+                return parsed.state === null ? parsed.hr : answerMoniker(parsed.state, out, thread);
+            }
             case 'item': {
                 if (left === 0)
                 {
@@ -3133,7 +3198,7 @@ export function createMonikerFunctions(env){
                 return E_POINTER;
             }
             guest.set32(out, state.objref ? MKSYS.OBJREFMONIKER : MKSYS_OF[state.kind]);
-            return S_OK;
+            return state.kind === 'new' ? S_FALSE : S_OK;
         }),
     ];
 
@@ -3666,6 +3731,25 @@ export function createMonikerFunctions(env){
     };
 
     /**
+     * The moniker "new:" begins: a class, in braces or not, or a ProgID, to the name's end or
+     * the colon that ends it.
+     *
+     * @param {string} text
+     * @returns {{ hr: number, state: MonikerState | null, eaten: number }}
+     */
+    const newFromDisplayName = text=>{
+        const named = /^new:([^:]+):?/i.exec(text);
+        const clsid = !named ? null
+            : canonicalGuid(named[1].startsWith('{') ? named[1] : `{${named[1]}}`);
+        const ofProgId = named && clsid === null ? classOfProgId(named[1]) : null;
+        return !named || (clsid ?? ofProgId) === null
+            ? { hr: MK_E_SYNTAX, state: null, eaten: 0 }
+            : { hr: S_OK, eaten: named[0].length, state: newState('new', {
+                clsid: /** @type {string} */ (clsid ?? ofProgId),
+                name: clsid === null ? named[1] : '' }) };
+    };
+
+    /**
      * The class moniker a "clsid:" display name names, and how much of the
      * name it took: the class, with or without braces; anything after it up
      * to a colon, which the moniker keeps; and the colon.
@@ -3787,7 +3871,7 @@ export function createMonikerFunctions(env){
 
     /**
      * MkParseDisplayName: the first moniker from the name -- a class
-     * moniker, a ProgID's, or a file -- then each moniker so far asked to
+     * moniker, a new one, a ProgID's, or a file -- then each moniker so far asked to
      * parse what is left, its answer composed onto it.
      *
      * @param {number} context @param {number} nameAt @param {number} eatenAt
@@ -3803,9 +3887,11 @@ export function createMonikerFunctions(env){
         guest.setPtr(out, 0);
         /** @type {{ hr: number, value: number, eaten: number }} */
         let first = { hr: MK_E_SYNTAX, value: 0, eaten: 0 };
-        if (text.slice(0, 6).toLowerCase() === 'clsid:')
+        const system = text.slice(0, 6).toLowerCase() === 'clsid:' ? classFromDisplayName
+            : text.slice(0, 4).toLowerCase() === 'new:' ? newFromDisplayName : null;
+        if (system)
         {
-            const parsed = classFromDisplayName(text);
+            const parsed = system(text);
             if (parsed.state)
             {
                 const moniker = await makeMoniker(parsed.state, thread);

@@ -120,6 +120,7 @@ const NONE = Object.freeze([]);
 const WHOLE = Object.freeze({
     keyedevent: STANDARD_RIGHTS_REQUIRED | KEYEDEVENT_WAIT | KEYEDEVENT_WAKE,
     mapping: STANDARD_RIGHTS_REQUIRED | 0x001f,
+    key: STANDARD_RIGHTS_REQUIRED | 0x003f,
     token: STANDARD_RIGHTS_REQUIRED | 0x01ff,
     iocp: STANDARD_RIGHTS_ALL | 0x0003,
     job: STANDARD_RIGHTS_ALL | 0x001f,

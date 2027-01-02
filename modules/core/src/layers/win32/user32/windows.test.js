@@ -6982,12 +6982,57 @@ test('GetWindowLongPtrW and GetClassLongPtrW read a procedure as the wide calls 
     fns.SetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC, 0x402000]);
     assert.equal(fns.GetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC]), 0x402000n,
         'set wide, read wide: its address');
-    assert.equal(fns.GetWindowLongW.handler([hwnd, GWLP_WNDPROC]), 0x402000);
+    assert.equal(fns.GetWindowLongW.handler([hwnd, GWLP_WNDPROC]), 0, 'by the Ptr call alone');
 
     fns.SetClassLongPtrW.handler([hwnd, GCLP_WNDPROC, 0x403000]);
     assert.equal(fns.GetClassLongPtrW.handler([hwnd, GCLP_WNDPROC]), 0x403000n);
     assert.equal(fns.GetClassLongW.handler([hwnd, GCLP_WNDPROC]), 0x403000);
 });
+
+for (const pointerSize of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    test(`a window long is reached by the calls of its size, ${pointerSize * 8}-bit`, ()=>{
+        const context = setup({ pointerSize });
+        const { memory, errors } = context;
+        const fns = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
+            /** @type {unknown} */ (context.fns));
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 4
+            ? [0x0003, WNDPROC, 0, 0, HINSTANCE, 0x11, 0x22, 0x33, 0, CLASS_NAME]
+            : [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0, 0x33, 0, 0, 0,
+                CLASS_NAME, 0]);
+        fns.RegisterClassA.handler([CLASS_STRUCT]);
+        const hwnd = createWindow(fns, memory);
+        const [PROCEDURE, INSTANCE, PARENT, ID, USERDATA] = [-4, -6, -8, -12, -21];
+        /** What a call answers, or the last error where it set one. */
+        const asked = (/** @type {string} */ call, /** @type {number[]} */ ...args)=>{
+            errors.length = 0;
+            const answer = fns[call].handler([hwnd, ...args]);
+            return errors.length > 0 ? `error ${errors.at(-1)}` : answer;
+        };
+        const REFUSED = 'error 1413';
+        const wide = pointerSize === 8;
+        assert.equal(asked('GetWindowLongA', PROCEDURE), wide ? REFUSED : WNDPROC);
+        assert.equal(asked('GetWindowLongA', INSTANCE), wide ? REFUSED : HINSTANCE);
+        assert.equal(asked('GetWindowLongA', PARENT), wide ? REFUSED : 0);
+        if (wide)
+        {
+            assert.equal(asked('SetWindowLongA', PROCEDURE, 0xdeadbeef), REFUSED);
+            assert.equal(asked('GetWindowLongPtrA', PROCEDURE), BigInt(WNDPROC), 'as it was');
+            assert.equal(asked('GetWindowLongPtrA', 0x1000), REFUSED);
+        }
+        assert.equal(asked('GetWindowLongA', 0x1000), REFUSED, 'past the class\'s own bytes');
+        assert.equal(asked('SetWindowLongA', USERDATA, 0x1007b), 0);
+        assert.equal(asked('GetWindowWord', USERDATA), 0x7b);
+        assert.equal(asked('SetWindowWord', USERDATA, 0x7c), 0x7b);
+        assert.equal(asked('GetWindowLongA', USERDATA), 0x1007c);
+        for (const index of [PROCEDURE, INSTANCE, PARENT, ID])
+        {
+            assert.equal(asked('GetWindowWord', index), REFUSED);
+            assert.equal(asked('SetWindowWord', index, 1), REFUSED);
+        }
+    });
+}
 
 test('a 64-bit window\'s GWLP_ longs: an address zero-extended, USERDATA and ID whole', ()=>{
     // A program linked /LARGEADDRESSAWARE keeps addresses past 2 GiB in a window: its procedure

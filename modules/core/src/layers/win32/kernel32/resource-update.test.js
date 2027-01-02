@@ -99,9 +99,6 @@ function setup(full = false, absent = ''){
     const disk = new Map();
     const memory = new Uint8Array(8 << 20);
     const heap = heapOver(0x20000, memory.length);
-    /** @type {Map<number, { type: string, object: any }>} */
-    const table = new Map();
-    let next = 0x40;
     /** @type {number[]} */
     const errors = [];
     /** Files open now, how often: as on the volume, one that is open is not opened to be written. */
@@ -167,23 +164,10 @@ function setup(full = false, absent = ''){
         guest: heapGuest(memory),
         heap,
         setLastError: code=>errors.push(code),
-        handles: {
-            open: (type, object)=>{
-                const handle = next;
-                next += 4;
-                table.set(handle, { type, object });
-                return handle;
-            },
-            resolve: (handle, type)=>{
-                const held = table.get(handle);
-                if (!held || (type && held.type !== type))
-                {
-                    throw new Error('bad handle');
-                }
-                return held.object;
-            },
-            close: handle=>table.delete(handle),
-        },
+        // Every block its own handle.
+        globalMemory: ()=>/** @type {any} */ ({ pointer: (/** @type {number} */ at)=>at,
+            global: { free: heap.free, allocate: (/** @type {number} */ flags,
+                /** @type {number} */ bytes)=>heap.allocate(bytes) } }),
     }));
     /** @param {number} at @param {string} text */
     const ansi = (at, text)=>{
@@ -200,7 +184,7 @@ function setup(full = false, absent = ''){
     /** The image on the disk, read the way the loader reads one. */
     const onDisk = ()=>{
         const bytes = /** @type {Uint8Array} */ (disk.get(PATH));
-        return { bytes, pe: parsePe(bytes), view: new DataView(bytes.buffer) };
+        return { bytes, pe: parsePe(bytes, { wide: true }), view: new DataView(bytes.buffer) };
     };
     return { fns, disk, errors, ansi, put, NAME, PATH, onDisk, memory, heap };
 }
@@ -309,6 +293,30 @@ test('a 64-bit image is rewritten as a 32-bit one is, its directories where its 
             assert.equal(wide.found === null, resources.length === 0, what);
         }
     });
+
+test('a 64-bit image is updated as a 32-bit one is, its directories where PE32+ has them', ()=>{
+    const { fns, disk, PATH, NAME, put, onDisk } = setup();
+    disk.set(PATH, image([section('.rsrc', 3 * PAGE, 1), section('.reloc', 4 * PAGE, 1)],
+        { wide: true, directories: { 5: 4 * PAGE + 0x10 }, checksum: 0x1234 }));
+    const handle = fns.BeginUpdateResourceA.handler([NAME, 1]);
+    assert.notEqual(handle, 0);
+    fns.UpdateResourceA.handler([handle, 10, 1, 0x409, put(0x10000, new Array(0x1800).fill(7)),
+        0x1800]);
+    assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 1);
+    const grown = onDisk();
+    assert.equal(findResource(grown.bytes, grown.pe, 10, 1, 0x409)?.size, 0x1800);
+    assert.equal(grown.pe.directories[5].address, 5 * PAGE + 0x10, 'the section after it moved');
+    assert.equal(grown.view.getUint32(0x98, true), peChecksum(grown.bytes, 0x98));
+
+    const bare = image([section('.text', PAGE, 1)], { wide: true, resources: 0 });
+    disk.set(PATH, bare);
+    const added = fns.BeginUpdateResourceA.handler([NAME, 0]);
+    fns.UpdateResourceA.handler([added, 24, 1, 0, put(0x400, [0x3c, 0x3f]), 2]);
+    assert.equal(fns.EndUpdateResourceA.handler([added, 0]), 1);
+    const { bytes, pe } = onDisk();
+    assert.equal(pe.sections[1].name, '.rsrc');
+    assert.equal(findResource(bytes, pe, 24, 1, 0)?.size, 2);
+});
 
 test('named resources come first, kept in upper case, and are found by name', ()=>{
     const { fns, disk, PATH, NAME, ansi, put, onDisk } = setup();
@@ -445,10 +453,12 @@ test('an image past a mebibyte is read, kept and rewritten in the program heap',
     assert.notEqual(handle, 0);
     assert.ok(isDeepStrictEqual(memory.subarray(blocks[0], blocks[0] + big.length),
         big), 'Begin read the file into the heap');
-    assert.deepEqual([...heap.live], [], 'and let it go: the image had no resources to keep');
+    // The update's handle and the file's name in it stay until End.
+    const HANDLE = 2;
+    assert.equal(heap.live.size, HANDLE, 'and let it go: the image had no resources to keep');
     const BYTES = put(0x1000, [1, 2, 3, 4, 5]);
     assert.equal(fns.UpdateResourceA.handler([handle, 10, 1, 0, BYTES, 5]), 1);
-    assert.equal(heap.live.size, 1, 'the resource kept in a block of its own');
+    assert.equal(heap.live.size, HANDLE + 1, 'the resource kept in a block of its own');
     memory.fill(0, BYTES, BYTES + 5);
     assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 1);
     assert.equal(heap.live.size, 0, 'End let the file, the new image and the resource go');

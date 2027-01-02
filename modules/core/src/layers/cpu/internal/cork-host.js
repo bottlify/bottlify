@@ -6797,6 +6797,10 @@ export function createCorkHost(config){
                         const next = (frameOf(from) + 1) * 0x10000;
                         outsideEngine(placed(from), Math.min(end, next) - from, fillRam, 0);
                     }
+                    else
+                    {
+                        unbackedHandler?.(from, end);
+                    }
                 }
                 invalidate(address, length);
                 return;
