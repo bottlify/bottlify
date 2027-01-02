@@ -97,7 +97,7 @@ export const Rounds = Object.freeze({ MAP: 0, LEFT: 1, RAN: 2, INTERPRETED: 3, U
 export const Slices = Object.freeze({ HOSTS: 0, BEGUN: 1, PENDING: 2, PAGES: 3, COOL: 4, RAN: 5,
     INTERPRETED: 6, STRETCHES: 7, WATCHED: 8, WATCHES: 5, CALLED: 18, TIMED: 19, ENDS: 20,
     TAKEN: 21, MADE: 22, RAN_ALL: 23, WORKED: 24, STRETCHED: 25, TINY: 26, EPOCH: 27,
-    RETIRED: 28, GO: 29, WORDS: 30 });
+    RETIRED: 28, GO: 29, BY_RAN: 30, WORDS: 31 });
 /** What of a slice is the host's before one begins in wasm, a bit each of `Slices.HOSTS`, which it
  * alone writes: none are let run there; the program's start is to be read; what waits is to be
  * translated; a thread's stack is watched; a tool looks at each. */
@@ -173,9 +173,9 @@ const createSliceEnds = (buffer, at, slices)=>{
     };
 };
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
- * eleven a place, 4,096 places). */
+ * eleven a place, 16,384 places). */
 const HOT_STARTS_AT = CLOCK_AT + 16 + 15 & ~15;
-const HOT_STARTS_BYTES = 11 * 4096;
+const HOT_STARTS_BYTES = 11 << 14;
 /** Where in the area an instance keeps what is its own. */
 export const TIER_OWN_AT = HOT_STARTS_AT + HOT_STARTS_BYTES;
 /** Bytes the tier keeps past the tables. */
@@ -291,7 +291,8 @@ function wasmModule(key, shared, build){
  *     parkBase: number, atomic?: boolean, lowHash?: number,
  *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
  *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
- *     playing?: () => number | undefined, table?: () => WebAssembly.Table | null }} options
+ *     playing?: () => number | undefined, table?: () => WebAssembly.Table | null,
+ *     warmCode?: boolean }} options
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
@@ -307,7 +308,8 @@ function wasmModule(key, shared, build){
  */
 export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
-    rdtsc = ()=>{}, ports, playing = ()=>undefined, table = ()=>null })
+    rdtsc = ()=>{}, ports, playing = ()=>undefined, table = ()=>null,
+    warmCode = false })
 {
     const long = layout.bits === 64;
     const wide = layout.space !== undefined;
@@ -420,7 +422,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             ({ exitHigh } = exports);
         }
         // The one in C, the reference of the tests, decides nothing of starts.
-        exports.configureHot?.(place(area + HOT_STARTS_AT));
+        exports.configureHot?.(place(area + HOT_STARTS_AT), warmCode ? 1 : 0);
         hot = exports;
         exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
             place(layout.x87Control), place(layout.x87Status), place(layout.xmm),
