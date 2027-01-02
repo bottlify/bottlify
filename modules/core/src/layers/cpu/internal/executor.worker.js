@@ -519,7 +519,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
     };
     /** How long from now a wait of `ms` of the guest's lasts: till the whole millisecond of its
-     * clock it is over at (`dueAfter`), by the clock as the process last moved it. @param {number} ms */
+     * clock it is over at (`dueAfter`), by the clock as the process last moved it.
+     * @param {number} ms */
     const lastsFor = ms=>{
         const at = words.load(Word.CLOCK) * 4;
         const clock = clockAt?.byteOffset === at ? clockAt

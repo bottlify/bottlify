@@ -61,19 +61,25 @@ The process's own thread answers as now, and may ask the same functions.
 
 ## Sleeping on the executor
 
-The scheduler's, as the first piece of its second part: one object or a time, and nobody ready to run. It
-wants four things.
+In the product since 2027-01-02, for `WaitForSingleObject` of an event or a semaphore (`sched-rust/sleeps.rs`,
+linked by each executor as a small module of its own, `cpu/internal/sleeps-rust`):
 
-1. **Who queues the thread.** The object's queue is written by the process's thread alone today: a short lock
-   over the queue and the threads' rows.
-2. **Who wakes it.** A mark in its row, "asleep on executor N": it runs at once where it is, and N's bell is rung.
-3. **Who ends it by its time.** The executor: it sleeps no longer than that, and settles with one exchange who
-   came first, the time or the one that woke it.
-4. **When it is given up.** A thread is ready and has no executor, or the sleeper is stopped, ended or handed an
-   APC: it is rung, takes itself off the queue and says 0.
+1. **Who queues the thread.** The executor, under the lock on the queues, the threads' rows and the list of the
+   words the host keeps (`lock.rs`). An object is slept on once somebody waited for it by the process's doing:
+   from then on it keeps its place while it has its word.
+2. **Who wakes it.** The process's thread, which hands out as to anyone: a row that sleeps is not put to run anew,
+   its executor is rung.
+3. **Who ends it by its time.** The executor, at the millisecond of the guest's clock the process would.
+4. **When it is given up.** Somebody waits for an executor, the thread is stopped or ended, or 20 ms went by:
+   it leaves the queue, and the process is asked for what is left of the time.
 
-What to expect: waits are 21 % of the second executor's idle time in Call of Duty 4 and 2 to 5 % in Crysis,
-and one that ran out costs 42 to 58 us today (the scheduler's measurements, in node).
+An executor never changes what an object is: a word the host keeps and that can be taken is the process's to
+answer. So nobody is let in between the process's look at an object and its joining the queue. A call that does
+change one, as a mutex let go is, wants the wait to look again once it has queued.
+
+*Gates:* `kernel/sleeps.itest.js`, 1, 2 and 4 workers beside the process's own waits; `sleeps-elsewhere.itest.js`,
+whole programs, both ways. *In node*, a turn handed to and fro 400 times: the process asked 34 and 16 times (32 and
+64 bits) where it was 403 and 368. Not measured in a game.
 
 ## Order
 
@@ -82,5 +88,5 @@ and one that ran out costs 42 to 58 us today (the scheduler's measurements, in n
    3,000 seeded programs of three threads whose calls are the guest's, the table's or the host's, played
    again with the host alone; `posted-wakes.itest.js`, programs on two executors. It found one loss as it was
    written: a mutex given up hands on an event waited for with it, so that word is out of date too.
-3. The sleep, by the scheduler, in the same table.
+3. The sleep, by the scheduler: done for one object, beside the table.
 4. Cork calls the table from the region.
