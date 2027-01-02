@@ -55,8 +55,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
  * @property {() => WebAssembly.Memory | null} [ringMemory]  the memory the RAM is a part of
- * @property {(address: number, length: number) => number} [placedRun]  where a span
- *     lies whole in the shared RAM, or -1 (the frame table's place)
+ * @property {(address: number, length: number) => number} [placedRun]  where one lies, or -1
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM shared, from address 0
  */
 
