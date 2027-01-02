@@ -893,7 +893,9 @@ export function createGraphicsModule(){
                 // texels, so it holds no names for them.
                 const own = { ...services, texelCache: device ? ownTexels() : null, scratches,
                     holds, ...name === 'd3d9'
-                        ? { sharing: shares.of(++sharers, services.backend) } : {} };
+                        ? { sharing: shares.of(++sharers, services.backend),
+                            direct3dValues: apiCode.get('direct3d').valuesInCrate(config?.run,
+                                config?.divergence) } : {} };
                 return drawsHere
                     ? rootHere(apiCode.get('direct3dHere').direct3dHere.bind(null, name), factory,
                         own) : factory(own);

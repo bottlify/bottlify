@@ -25,7 +25,7 @@ import { createLogReader } from '../log/reader.js';
 import { D3DERR_DEVICELOST, D3DFMT, D3DPOOL, D3DRTYPE, D3DUSAGE, D3D_OK } from './d3d9/constants.js';
 import { D3DLOCK, D3DPT, D3DTA, D3DTOP, D3DTSS } from './d3d8/constants.js';
 import { IID_IDirectDraw } from './seam/iids.js';
-import { testCache, testScratch } from '../cache/testing.fixture.js';
+import { devicesRun, testCache, testScratch } from '../cache/testing.fixture.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
@@ -161,11 +161,12 @@ test('a Direct3D 9 object made by the module can write guest memory', async()=>{
     };
     // Each surface its own block: a copy between two at one address moves nothing.
     let next = 0x1000;
-    const api = await graphicsModule.create({ allocate: (/** @type {number} */ size)=>{
-        const at = next;
-        next += Math.ceil(size / 0x1000) * 0x1000;
-        return at;
-    } }, await hostWith(memory));
+    const api = await graphicsModule.create({ run: devicesRun,
+        allocate: (/** @type {number} */ size)=>{
+            const at = next;
+            next += Math.ceil(size / 0x1000) * 0x1000;
+            return at;
+        } }, await hostWith(memory));
     const d3d9 = api.create('d3d9');
     /** @type {{ device?: any }} */
     const out = {};

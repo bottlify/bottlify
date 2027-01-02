@@ -14,7 +14,6 @@ import { RUST_APIS } from './apis.js';
 import { placedHere } from './at-once.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
-import { valuesInCrate } from '../d3d9/values-in-crate.js';
 
 /** @type {import('./apis.js').PlayedPart | null} */
 let player = null;
@@ -48,8 +47,7 @@ export function direct3dHere(api, factory, services, process){
     const played = player.PLAY[api]({ ...services, run, gpuDevice: device, borrower: here.borrower,
         writeBack: here.writeBack });
     // cold: once a root.
-    const recorded = { ...services, holdPages,
-        direct3dValues: valuesInCrate(run, services.divergence) };
+    const recorded = { ...services, holdPages };
     const transport = here.carrier(played);
     const root = api === 'd3d7' ? recordedDirect3D7(services.ddraw, recorded, transport)
         : recordedDirect3D(factory, recorded, transport);

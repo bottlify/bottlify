@@ -417,7 +417,8 @@ function createValues(run, divergence, of){
             holds.lights.forEach(setLights);
             engine.block(id, number, APPLY);
         },
-        letGo: ()=>void engine.block(id, number, RELEASE) });
+        // A block that held the device last goes after it, with all that was the device's.
+        letGo: ()=>void (engine.head !== 0 && engine.block(id, number, RELEASE)) });
     /** @param {ReturnType<typeof nothingHeld>} holds @param {string} name @param {number} type
      * @returns {import('./stateblock.js').ValueBlock | null} */
     const made = (holds, name, type)=>
