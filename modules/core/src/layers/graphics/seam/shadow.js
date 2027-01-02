@@ -51,6 +51,7 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { openTape } from '@bottlify/cellar/advanced';
 import { LateAnswer } from '../../../system/late-answer.js';
 import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
@@ -74,6 +75,7 @@ import { transformInto } from './structs.js';
 
 /** @typedef {import('../../../system/port.js').Port} GuestPort */
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {NonNullable<ReturnType<typeof openTape>>} Tape */
 
 /** @param {GuestPort} guest @param {number} block @param {number} value */
 function spareIndex(guest, block, value){
@@ -334,11 +336,14 @@ export function wordsInPlace(memory, address, length){
  * @param {(address: number, length: number) => number} [deps.placedRun]  where a span lies
  *     whole until `unpinRun`, or -1 for a split range or one that cannot be held
  * @param {(address: number, length: number) => void} [deps.unpinRun]
+ * @param {() => WebAssembly.Memory | null} [deps.ringMemory]  the memory the RAM is a part of: Rust
+ *     finds the whole records then and clears what was read, and any thread may ask how far it is
+ * @param {number} [deps.marks]  where the block has the reader's words for that
  * @param {number} [deps.plays]  a word of the block that counts the plays with draws in them
  *     (`SHADOW.PLAYS`): other APIs' blocks have words of their own there
  */
 export function createCommandReader(deps){
-    const { block, ring, guest, take, refuse, plays,
+    const { block, ring, guest, take, refuse, plays, marks = -1,
         bytes = COMMAND_RING_BYTES, slack = COMMAND_SLACK } = deps;
     /**
      * Where the block and the ring lie in shared memory, each whole and held there, or both are
@@ -353,6 +358,8 @@ export function createCommandReader(deps){
     let ramWords = null;
     let blockWords = 0;
     let ringWords = 0;
+    /** The ring as Rust reads it, null where this does (`openTape`). @type {Tape | null} */
+    let tape = null;
     /** The ring's bytes there, one view for every take. @type {Uint8Array | null} */
     let ringBytes = null;
     /**
@@ -369,6 +376,10 @@ export function createCommandReader(deps){
             ringWords = ofRing.at;
             ramWords = ofRing.words;
             ringBytes = new Uint8Array(ramWords.buffer, ramWords.byteOffset + ringWords * 4, bytes);
+            const memory = marks < 0 ? null : deps.ringMemory?.() ?? null;
+            const words = ofBlock.words.byteOffset + blockWords * 4;
+            tape = memory && openTape({ memory, at: ringBytes.byteOffset, bytes, slack,
+                head: words + SHADOW.COMMAND_HEAD, marks: words + marks });
             return;
         }
         if (ofBlock)
@@ -429,6 +440,44 @@ export function createCommandReader(deps){
      */
     const lengthAt = at=>(together ? Atomics.load(unread.words, unread.at + at + LENGTH_WORD)
         : guest.load32(ring + tail + (at + LENGTH_WORD) * 4)) >>> 2;
+    /**
+     * How many of the `available` unread words whole records are. Each record's length first, each
+     * an atomic read of the routine's `xchg`, and its words after: on a host that reorders stores
+     * (arm64) a plain read could find a length whose record, or the vertices the program wrote
+     * before the call, were not there yet.
+     *
+     * @param {number} available
+     */
+    const wholeByWords = available=>{
+        let whole = 0;
+        findUnread(available);
+        while (whole < available)
+        {
+            const length = lengthAt(whole);
+            if (length === 0)
+            {
+                break;
+            }
+            if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
+            {
+                refuse('a command record the routines could not have written');
+                return available;
+            }
+            whole += length;
+        }
+        return whole;
+    };
+    /** How many of the unread words whole records are, by Rust. @param {Tape} of
+     * @param {number} available */
+    const wholeByTape = (of, available)=>{
+        const end = of.whole(tail);
+        if ((end & 1) === 0)
+        {
+            return (end - tail) >>> 2;
+        }
+        refuse('a command record the routines could not have written');
+        return available;
+    };
     let reading = false;
     let closed = false;
     /** @param {number} length */
@@ -483,28 +532,10 @@ export function createCommandReader(deps){
                 cleared = Math.min(cleared, tail);
                 return;
             }
-            // Each record's length first, each an atomic read of the routine's
-            // `xchg`, and its words after: on a host that reorders stores
-            // (arm64) a plain read could find a length whose record, or the
-            // vertices the program wrote before the call, were not there yet.
             const available = (head - tail) >>> 2;
-            let whole = 0;
-            findUnread(available);
-            while (whole < available)
-            {
-                const length = lengthAt(whole);
-                if (length === 0)
-                {
-                    break;
-                }
-                if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
-                {
-                    refuse('a command record the routines could not have written');
-                    whole = available;
-                    break;
-                }
-                whole += length;
-            }
+            const whole = tape === null ? wholeByWords(available) : wholeByTape(tape, available);
+            // And by those found whole since.
+            raised ||= blockWord(SHADOW.DRAWS_PENDING);
             if (whole > 0)
             {
                 before?.();
@@ -513,6 +544,11 @@ export function createCommandReader(deps){
                 taken += takeSpan(whole * 4);
             }
             tail += whole * 4;
+            if (tape !== null)
+            {
+                tail = tape.done(tail);
+                return;
+            }
             const over = tail === head && head > bytes - slack;
             if (over || tail - cleared >= CLEARED_AT_ONCE)
             {
@@ -558,7 +594,7 @@ export function createCommandReader(deps){
             {
                 deps.unpinRun?.(block, SHADOW.SIZE);
                 deps.unpinRun?.(ring, bytes);
-                blockIn = ramWords = ringBytes = span.within = null;
+                blockIn = ramWords = ringBytes = span.within = tape = null;
             }
         },
         /** The bytes of records written and not taken yet. */
@@ -856,6 +892,7 @@ export function createDeviceRings(ringAt){
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM until `unpinRun`, or -1 (the frame table's place)
  * @property {(address: number, length: number) => void} [unpinRun]
+ * @property {() => WebAssembly.Memory | null} [ringMemory]  the memory the RAM is a part of
  * @property {() => Uint8Array | null} [shared]  the RAM over shared memory, byte 0 at
  *     address 0: the command ring read where it lies (`createCommandReader`)
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
@@ -2127,7 +2164,8 @@ export function createShadow(deps){
                     commandReader = createCommandReader({ block: address, ring: commands,
                         plays: SHADOW.PLAYS,
                         guest, shared: deps.shared, placedRun: deps.placedRun,
-                        unpinRun: deps.unpinRun,
+                        unpinRun: deps.unpinRun, ringMemory: deps.ringMemory,
+                        marks: SHADOW.READER,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });
@@ -2883,8 +2921,11 @@ export function createShadow(deps){
             commandCalls: commandReader?.taken() ?? 0,
             commandsQueued: commandReader?.queued() ?? 0,
             // Why routines left for the host, as they counted (`LEFT_HELD`...).
-            left: address === 0 ? { held: 0, full: 0, checks: 0 } : {
+            left: address === 0 ? { held: 0, host: 0, waited: 0, full: 0, checks: 0 } : {
                 held: guest.u32(address + SHADOW.LEFT_HELD),
+                host: guest.u32(address + SHADOW.LEFT_HOST),
+                // No leaving: a lock another routine held, had by a short wait.
+                waited: guest.u32(address + SHADOW.HELD_WAITED),
                 full: guest.u32(address + SHADOW.LEFT_FULL),
                 checks: guest.u32(address + SHADOW.LEFT_CHECKS),
             },

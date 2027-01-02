@@ -38,7 +38,8 @@
  *   | { kind: 'array', elem: Type, length: number }
  *   | { kind: 'struct', name: string, members: Member[] }
  *   | { kind: 'sampler', dim: Dim }
- *   | { kind: 'texture', dim: Dim, elem?: Type, samples?: number }} Type
+ *   | { kind: 'texture', dim: Dim, elem?: Type, samples?: number }
+ *   | { kind: 'stream', of: 'point' | 'line' | 'triangle', elem: Type }} Type
  * A Shader Model 4 texture carries what a texel holds (`Texture2D<uint4>`), float4 when absent.
  */
 
@@ -198,6 +199,12 @@ export function textureOf(dim, elem, samples){
 }
 
 /**
+ * A geometry shader's stream of vertices.
+ * @param {'point' | 'line' | 'triangle'} of @param {Type} elem @returns {Type}
+ */
+export const streamOf = (of, elem)=>({ kind: 'stream', of, elem });
+
+/**
  * Whatever shape and base a numeric type has, rebuilt with a different base.
  *
  * @param {Type} t @param {Base} base
@@ -228,10 +235,14 @@ export function fromTypeRef(ref, resolveNamed, unsigned = false){
         case 'void': return VOID;
         case 'string': return STRING;
         case 'shader': return SHADER;
-        case 'sampler': return samplerOf(ref.dim ?? 'any');
+        case 'sampler': return samplerOf(/** @type {Dim} */ (ref.dim ?? 'any'));
         case 'texture': {
             const elem = ref.elem ? fromTypeRef(ref.elem, resolveNamed, unsigned) : null;
-            return textureOf(ref.dim ?? 'any', elem ?? undefined, ref.samples);
+            return textureOf(/** @type {Dim} */ (ref.dim ?? 'any'), elem ?? undefined, ref.samples);
+        }
+        case 'stream': {
+            const elem = ref.elem ? fromTypeRef(ref.elem, resolveNamed, unsigned) : null;
+            return elem && streamOf(/** @type {any} */ (ref.dim), elem);
         }
         case 'named': return resolveNamed(/** @type {string} */ (ref.name)) ?? null;
         default: break;
@@ -289,6 +300,8 @@ export function typeToString(t){
             return t.dim === 'any' ? 'texture' : `texture${t.dim === 'cube' ? 'CUBE'
                 : t.dim.toUpperCase()}`;
         }
+        case 'stream': return `${{ point: 'PointStream', line: 'LineStream',
+            triangle: 'TriangleStream' }[t.of]}<${typeToString(t.elem)}>`;
         default: return '?';
     }
 }
@@ -320,6 +333,10 @@ export function sameType(a, b){
         }
         case 'struct': return a.name === /** @type {typeof a} */ (b).name;
         case 'sampler': return a.dim === /** @type {typeof a} */ (b).dim;
+        case 'stream': {
+            const o = /** @type {typeof a} */ (b);
+            return a.of === o.of && sameType(a.elem, o.elem);
+        }
         case 'texture': {
             const o = /** @type {typeof a} */ (b);
             return a.dim === o.dim && (a.elem === o.elem || Boolean(a.elem && o.elem

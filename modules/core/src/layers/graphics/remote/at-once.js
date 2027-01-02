@@ -52,7 +52,7 @@ export function placedHere({ run, ram, table: { frames, frameCount, base, entryB
         carrier(played){
             // cold: once a root.
             transport = playedAtOnce(played, { lent: { lending, identity: run.identity,
-                ramAt: ram.byteOffset, base, frames, entryBytes, frameCount }, calls });
+                ramAt: ram.byteOffset, base, frames, entryBytes, frameCount }, calls, run });
             return transport;
         },
         close(){

@@ -3949,3 +3949,10 @@ stays in the tree, where the gates compare the two and `graphics.rust: false` st
 with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL and Direct3D 10 and 11 alone),
 `driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
 *2027-01-02.*
+
+**A389. The pixels of pictures are counted in Rust alone; their files are still read in JavaScript.**
+D3DX's texels, WIC's conversions, scaling, turning and palettes, and GDI+'s, go to one crate
+(`win32/images-rust`), and the JavaScript before it is the tests' reference, in no package. PNG, JPEG,
+GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has not. A grey averaged to
+the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
+back, whose last bit is the machine's. *2027-01-02.*
