@@ -182,6 +182,12 @@ each, against 432 for a full ring. If the walk leaves much of it, the ring is pl
 0.2 ms with the lock let go of between, at the end of a record in `take` (`seam/shadow.js`).
 `DRAWS_PENDING` then stays raised to the last piece, or the guest writes under a draw not played; each
 piece settles what was unlocked and is held first; and the end is the one seen as the play began.
+Since 2027-01-02 a routine waits for the engine's hold on the spot for some 0.2 ms before it leaves
+(`HELD_TRIES`). A program that draws on one thread and sends textures on another, 300 frames of 200 draws,
+node 24, three executors, a fake GPU: left for the engine's hold 963 to 1,233 times a run before, 128 to 178
+after, and the executors waited for 0.45 to 0.61 s before, 0.24 to 0.28 after (six runs and three). The engine held the lock
+for 8 us in the median, 0.06 ms in nine of ten, 0.2 to 0.3 in 99 of a hundred and 9 ms at the most: what is left is
+those last, and the play in pieces is for them.
 
 ## The last step: the worker reads the ring
 

@@ -5,32 +5,30 @@
  */
 
 /**
- * quartz's renderers and qedit's Null Renderer on the filter base: the Video
- * Renderer, the DirectSound Renderer, and the renderer that takes anything and
- * keeps nothing. The Video Mixing Renderers are not here: a program configures
- * one through IVMRFilterConfig before it connects, and a class without it is
- * one the program cannot use.
- *
- * A renderer is a filter with one input pin and no output: what makes each one
- * itself is the media type its pin takes, the name Windows gives that pin, and
- * the end of the stream, which a renderer passes on to the graph as EC_COMPLETE
- * through IMediaEventSink, the graph counting one per renderer. What a
- * renderer draws or plays belongs to the graph's own playback path; a sample a
- * program's source pushes into one of these is taken and let go.
+ * A renderer holds a paused presentation sample until run, stop or flush. The graph
+ * counts EC_COMPLETE once per renderer, including one with no samples.
  */
 
 import {
-    FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
-    waitForFilter, wakeFilter,
+    FORMAT_VIDEO_INFO, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO, mediaType,
+    serialReceiver, waitForFilter, wakeFilter,
 } from './filter.js';
+import {
+    audioControls, audioFormat, basicAudio, loadAudioDevice, playSample, sampleBuffer,
+} from './controls.js';
+import { videoWindow, windowControls } from './video-window.js';
+import { rendererWindows } from './overlay.js';
+import { basicVideo, connectVideo, currentImage, videoControls } from './video.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
-import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
+import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS, VTABLE } from './interfaces.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
+const VFW_E_SAMPLE_REJECTED_EOS = 0x8004022c | 0;
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 const E_POINTER = 0x80004003 | 0;
+const E_FAIL = 0x80004005 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
 /** IQualProp: a video renderer's frame counts. */
 const IID_IQUAL_PROP = '{1BD0ECB0-F8E2-11CE-AAC6-0020AF0B99A3}';
@@ -45,6 +43,12 @@ const IQUAL_PROP_SLOTS = [
 const CLSID_SYSTEM_CLOCK = '{E436EBB1-524F-11CE-9F53-0020AF0BA770}';
 const IID_IMEDIA_EVENT_SINK = '{56A868A2-0AD4-11CE-B03A-0020AF0BA770}';
 const EC_COMPLETE = 0x01;
+const EC_USERABORT = 0x02;
+const IS_PREROLL = 9;
+const GET_TIME = 5;
+const CLOCK_TIME = 3;
+const TICKS_PER_MS = 10_000;
+const E_OUTOFMEMORY = 0x8007000e | 0;
 /** IMediaEventSink::Notify's slot. */
 const NOTIFY = 3;
 
@@ -54,39 +58,33 @@ export const CLSID_DSOUND_RENDER = '{79376820-07D0-11CF-A24D-0020AFD79767}';
 const CLSID_AUDIO_RENDER = '{E30629D1-27E5-11CE-875D-00608CB78066}';
 export const CLSID_NULL_RENDERER = '{C1F400A4-3F08-11D3-9F0B-006008039E37}';
 
-const MEDIASUBTYPE_PCM = '{00000001-0000-0010-8000-00AA00389B71}';
-const MEDIASUBTYPE_IEEE_FLOAT = '{00000003-0000-0010-8000-00AA00389B71}';
+const AUDIO_OFFER = mediaType({ major: MEDIATYPE_AUDIO, sub: GUID_NULL });
 
 /**
  * @typedef {Object} RendererSpec
  * @property {string} clsid
  * @property {string} pin       The input pin's name, as Windows names it.
  * @property {string} [id]      Its id, where it is not the name.
- * @property {(type: import('./filter.js').MediaType) => boolean} accepts
+ * @property {(type: import('./filter.js').MediaType,
+ *     host: import('./filter.js').FilterHost) => boolean} accepts
  * @property {boolean} [video]  Counts its frames (IQualProp), as a video renderer.
- * @property {boolean} [clock]  Exposes a reference clock, as the audio renderer does.
- * @property {boolean} [quality]  Answers IQualityControl, as quartz's renderers do.
+ * @property {boolean} [audio]  Provides volume, balance and a reference clock.
  */
+
+/** @type {RendererSpec['accepts']} */
+const audioAccepted = (type, host)=>audioFormat(host, type) === S_OK;
 
 /** @type {RendererSpec[]} */
 const RENDERERS = [
     {
-        clsid: CLSID_VIDEO_RENDERER, pin: 'Input', id: 'In', video: true, quality: true,
-        accepts: type=>type.major === MEDIATYPE_VIDEO && type.formatType === FORMAT_VIDEO_INFO,
+        clsid: CLSID_VIDEO_RENDERER, pin: 'Input', id: 'In', video: true,
+        accepts: type=>type.major === MEDIATYPE_VIDEO && type.sub !== GUID_NULL
+            && type.formatType === FORMAT_VIDEO_INFO,
     },
-    {
-        clsid: CLSID_DSOUND_RENDER, pin: 'Audio Input pin (rendered)', clock: true,
-        quality: true,
-        accepts: type=>type.major === MEDIATYPE_AUDIO && type.formatType === FORMAT_WAVE_FORMAT_EX
-            && (type.sub === MEDIASUBTYPE_PCM || type.sub === MEDIASUBTYPE_IEEE_FLOAT),
-    },
-    // The waveOut one takes what the DirectSound one takes, as Windows' does.
-    {
-        clsid: CLSID_AUDIO_RENDER, pin: 'Audio Input pin (rendered)', clock: true,
-        quality: true,
-        accepts: type=>type.major === MEDIATYPE_AUDIO && type.formatType === FORMAT_WAVE_FORMAT_EX
-            && (type.sub === MEDIASUBTYPE_PCM || type.sub === MEDIASUBTYPE_IEEE_FLOAT),
-    },
+    ...[CLSID_DSOUND_RENDER, CLSID_AUDIO_RENDER].map(clsid=>({
+        clsid, pin: 'Audio Input pin (rendered)', audio: true,
+        accepts: audioAccepted,
+    })),
     // qedit's: anything at all, nothing kept.
     { clsid: CLSID_NULL_RENDERER, pin: 'In', accepts: ()=>true },
 ];
@@ -97,56 +95,56 @@ const RENDERERS = [
  * @param {ReturnType<typeof import('./filter.js').createFilterBase>} base
  * @param {import('./filter.js').FilterHost} host
  * @param {ReturnType<typeof import('./passthru.js').createPassThru>} passThru
+ * @param {import('./clock.js').ClockHost} [clock]
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
  */
-export function createRenderers(base, host, passThru){
+export function createRenderers(base, host, passThru, clock){
     const { guest } = host;
     /**
-     * EC_COMPLETE to the graph the filter is in, which counts one per renderer.
-     *
      * @param {import('./filter.js').Filter} filter
+     * @param {number} code @param {boolean} [streaming]
      */
-    const complete = async filter=>{
+    const notify = async(filter, code, streaming = false)=>{
         if (filter.graph === 0)
         {
             return;
         }
-        const sink = await base.queryInterface(filter.graph, IID_IMEDIA_EVENT_SINK);
+        const invoke = streaming ? base.callStreaming : base.call;
+        const sink = await base.queryInterface(filter.graph, IID_IMEDIA_EVENT_SINK, streaming);
         if (sink === 0)
         {
             return;
         }
-        const self = host.publish(/** @type {any} */ (filter.object),
-            '{56A86895-0AD4-11CE-B03A-0020AF0BA770}');
-        await base.call(sink, NOTIFY, [EC_COMPLETE, S_OK, self]);
-        await base.release(sink);
+        try
+        {
+            const self = code === EC_COMPLETE ? host.publish(/** @type {any} */ (filter.object),
+                '{56A86895-0AD4-11CE-B03A-0020AF0BA770}') : 0;
+            await invoke(sink, NOTIFY, [code, S_OK, self]);
+        }
+        finally
+        {
+            await invoke(sink, VTABLE.Release);
+        }
     };
 
     /**
-     * What every renderer here does with time, as the SDK's base renderer
-     * documents it: paused, it holds the first sample it is given - the
-     * picture a paused film shows - and its Receive does not return until the
-     * filter runs, stops or is flushed; until that sample (or the end of the
-     * stream) has come, Pause answers S_FALSE and GetState
-     * VFW_S_STATE_INTERMEDIATE. The end of the stream reaches the graph as
-     * EC_COMPLETE once the filter runs, at once if it is running.
-     *
-     * @typedef {Object} RendererState
-     * @property {boolean} sample   The sample of this pause has come.
-     * @property {boolean} ended    The end of the stream has come.
-     * @property {boolean} told     EC_COMPLETE is sent for this run.
-     * @property {(() => void)[]} held     Receives waiting to return.
-     * @property {(() => void)[]} waiting  GetStates waiting for a sample.
-     * @property {number} drawn    Samples rendered since the filter was made.
-     * @property {number} clock    The reference clock it exposes, one reference
-     *     held; 0 not made yet.
+     * @typedef {import('./controls.js').Playback & {
+     *     needsFrame: boolean, primed: boolean, told: boolean, waiting: (() => void)[],
+     *     window: Record<string, number>, stamp: number[], end: number,
+     *     completion: { cancel: () => void } | null,
+     *     aborted: boolean, hwnd: number, destroyed: boolean, opening: Promise<void> | null,
+     *     drawn: number, dropped: number, clock: number, video: ReturnType<typeof videoControls>
+     * }} RendererState
      */
 
     /** @param {import('./filter.js').Filter} filter @returns {RendererState} */
     const stateOf = filter=>filter.state2;
 
     /** Lets every held Receive return. @param {RendererState} state */
-    const releaseHeld = state=>wakeFilter(state.held);
+    const releaseHeld = state=>{
+        state.video.frame = 0;
+        wakeFilter(state.held);
+    };
     /** Wakes every GetState waiting. @param {RendererState} state */
     const wake = state=>wakeFilter(state.waiting);
 
@@ -154,16 +152,106 @@ export function createRenderers(base, host, passThru){
     const connected = filter=>filter.pins[0]?.peer !== 0;
 
     /** @param {import('./filter.js').Filter} filter */
-    const ready = filter=>!connected(filter) || stateOf(filter).sample || stateOf(filter).ended;
+    const ready = filter=>!connected(filter) || filter.state === base.STATE_STOPPED
+        || (filter.state === base.STATE_RUNNING && !stateOf(filter).needsFrame)
+        || stateOf(filter).primed;
 
-    /** EC_COMPLETE once a run. @param {import('./filter.js').Filter} filter */
+    const windows = rendererWindows(host, async filter=>{
+        const state = stateOf(filter);
+        cancelEnd(state);
+        state.aborted = true;
+        state.generation++;
+        releaseHeld(state);
+        await notify(filter, EC_USERABORT);
+    });
+
+    /**
+     * A sample's stop time belongs to its segment, including while paused.
+     * @param {RendererState} state @param {number} sample @param {any} thread
+     */
+    const timestamp = async(state, sample, thread)=>{
+        const scratch = host.allocate(16);
+        if (!scratch)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const { stamp, generation } = state;
+        try
+        {
+            stamp[0] = sample;
+            stamp[1] = scratch;
+            stamp[2] = scratch + 8;
+            const hr = await host.callGuest(guest.method(sample, GET_TIME), stamp, thread);
+            if (generation === state.generation)
+            {
+                state.end = hr === S_OK ? Number(guest.i64(scratch + 8)) : 0;
+            }
+            return S_OK;
+        }
+        finally
+        {
+            stamp[0] = stamp[1] = stamp[2] = 0;
+            host.free(scratch);
+        }
+    };
+
+    /** @param {RendererState} state */
+    const cancelEnd = state=>{
+        state.completion?.cancel();
+        state.completion = null;
+    };
+
+    /** EC_COMPLETE once the final sample has played. @param {import('./filter.js').Filter} filter */
     const tellEnd = async filter=>{
         const state = stateOf(filter);
-        if (state.ended && !state.told)
+        if (!filter.pins[0].ended || state.told || state.completion || state.aborted)
         {
-            state.told = true;
-            await complete(filter);
+            return S_OK;
         }
+        if (clock && filter.clock && state.end > 0)
+        {
+            const scratch = host.allocate(8);
+            if (!scratch)
+            {
+                return E_OUTOFMEMORY;
+            }
+            const generation = state.generation;
+            try
+            {
+                const hr = await base.call(filter.clock, CLOCK_TIME, [scratch]);
+                if (state.generation !== generation || filter.state !== base.STATE_RUNNING
+                    || state.told || state.completion)
+                {
+                    return S_OK;
+                }
+                if ((hr | 0) < 0)
+                {
+                    return hr;
+                }
+                const delay = filter.start + state.end - Number(guest.i64(scratch));
+                if (delay > 0)
+                {
+                    const timer = clock.at(clock.now() + Math.ceil(delay / TICKS_PER_MS),
+                        0, ()=>{
+                            if (state.completion === timer)
+                            {
+                                state.completion = null;
+                                state.told = true;
+                                void notify(filter, EC_COMPLETE, true);
+                            }
+                        });
+                    state.completion = timer;
+                    return S_OK;
+                }
+            }
+            finally
+            {
+                host.free(scratch);
+            }
+        }
+        state.told = true;
+        await notify(filter, EC_COMPLETE);
+        return S_OK;
     };
 
     /**
@@ -171,11 +259,23 @@ export function createRenderers(base, host, passThru){
      */
     const changed = async(filter, from, to)=>{
         const state = stateOf(filter);
+        if (to !== base.STATE_STOPPED && to !== from && state.video.header)
+        {
+            await windows.show(filter);
+        }
+        cancelEnd(state);
+        if (state.audio.track)
+        {
+            state.audio.track.paused = to === base.STATE_PAUSED;
+        }
         if (to === base.STATE_STOPPED)
         {
+            state.end = 0;
+            state.aborted = false;
+            state.generation++;
+            state.audio.track?.reset();
             filter.state = to;
-            state.sample = false;
-            state.ended = false;
+            state.primed = false;
             state.told = false;
             releaseHeld(state);
             wake(state);
@@ -186,16 +286,28 @@ export function createRenderers(base, host, passThru){
             releaseHeld(state);
             filter.state = to;
             wake(state);
-            await tellEnd(filter);
+            if (from !== to && !connected(filter))
+            {
+                // There is no input stream to send EndOfStream for this run.
+                await notify(filter, EC_COMPLETE);
+            }
+            else
+            {
+                return tellEnd(filter);
+            }
             return S_OK;
         }
         if (from === base.STATE_STOPPED)
         {
-            state.sample = false;
-            state.ended = false;
+            state.primed = false;
             state.told = false;
         }
-        return ready(filter) ? S_OK : S_FALSE;
+        // A running video sample has already returned to the producer.
+        if (from === base.STATE_RUNNING && state.needsFrame)
+        {
+            state.primed = filter.pins[0].ended;
+        }
+        return !connected(filter) || state.primed ? S_OK : S_FALSE;
     };
 
     /**
@@ -205,7 +317,7 @@ export function createRenderers(base, host, passThru){
      * @param {import('./filter.js').Filter} filter @param {number} timeout
      */
     const stateAnswer = async(filter, timeout)=>{
-        if (filter.state !== base.STATE_PAUSED || ready(filter))
+        if (ready(filter))
         {
             return S_OK;
         }
@@ -214,8 +326,7 @@ export function createRenderers(base, host, passThru){
             const state = stateOf(filter);
             await waitForFilter(state.waiting, timeout);
         }
-        return ready(filter) || filter.state !== base.STATE_PAUSED ? S_OK
-            : VFW_S_STATE_INTERMEDIATE;
+        return ready(filter) ? S_OK : VFW_S_STATE_INTERMEDIATE;
     };
 
     /** @param {number} out @param {number} value */
@@ -228,29 +339,30 @@ export function createRenderers(base, host, passThru){
         return S_OK;
     };
 
+    const device = base.persistBag((_filter, [bag, log])=>loadAudioDevice(host, base, bag, log));
+
     /**
-     * The renderer's own faces: seeking is passed to the pin feeding it, the
-     * video and audio renderers take quality messages, a video renderer counts
-     * its frames, the audio renderer has a clock - the system clock, which it
-     * is driven by. None of them answers IAMFilterMiscFlags, as Windows'
-     * renderers do not: the graph knows a renderer by its pins.
-     *
+     * The graph recognizes a renderer by its pins. Seeking goes to the source.
      * @param {RendererSpec} spec @param {import('./filter.js').Filter} filter
      */
     const faces = (spec, filter)=>[
-        ...spec.quality ? [base.qualityControl] : [],
+        ...spec.clsid === CLSID_DSOUND_RENDER ? [device] : [],
+        ...spec.audio || spec.video ? [base.qualityControl] : [],
         ...passThru.seekingFaces(()=>filter.pins[0]?.peer ?? 0),
+        ...spec.video ? [videoWindow(guest, host, ()=>stateOf(filter))] : [],
+        ...spec.video ? [basicVideo(guest, host, ()=>stateOf(filter).video,
+            (_, [size, image])=>currentImage(host, stateOf(filter).video,
+                filter.state === base.STATE_PAUSED, size, image))] : [],
         ...spec.video ? [describe(IID_IQUAL_PROP, IQUAL_PROP_SLOTS, {
-            // Every sample is drawn as it comes, so none is dropped and none
-            // is late: the counts are the frames drawn and zeros.
-            get_FramesDroppedInRenderer: (_f, [out])=>answerLong(out, 0),
+            get_FramesDroppedInRenderer: (_f, [out])=>answerLong(out, stateOf(filter).dropped),
             get_FramesDrawn: (_f, [out])=>answerLong(out, stateOf(filter).drawn),
             get_AvgFrameRate: (_f, [out])=>answerLong(out, 0),
             get_Jitter: (_f, [out])=>answerLong(out, 0),
             get_AvgSyncOffset: (_f, [out])=>answerLong(out, 0),
             get_DevSyncOffset: (_f, [out])=>answerLong(out, 0),
         })] : [],
-        ...spec.clock ? [describe(IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS,
+        ...spec.audio ? [basicAudio(guest, ()=>stateOf(filter).audio, host)] : [],
+        ...spec.audio ? [describe(IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS,
             Object.fromEntries(IREFERENCE_CLOCK_SLOTS.map((sig, index)=>[partsOf(sig).name,
                 async(/** @type {any} */ _f, /** @type {number[]} */ args)=>{
                     const state = stateOf(filter);
@@ -267,11 +379,18 @@ export function createRenderers(base, host, passThru){
 
     return new Map(RENDERERS.map(spec=>[spec.clsid, base.defineFilter({
         clsid: spec.clsid,
-        state: ()=>/** @type {RendererState} */ ({ sample: false, ended: false, told: false,
-            held: [], waiting: [], drawn: 0, clock: 0 }),
+        state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
+            needsFrame: !!spec.video, window: windowControls(),
+            aborted: false, hwnd: 0, destroyed: false, opening: null,
+            end: 0, completion: null, stamp: [0, 0, 0],
+            held: [], waiting: [], drawn: 0, dropped: 0, clock: 0, audio: audioControls(),
+            address: 0, length: 0, video: videoControls(),
+            generation: 0, pointer: [0, 0], self: [0] }),
         interfaces: filter=>faces(spec, filter),
         destroy: filter=>{
             const state = stateOf(filter);
+            cancelEnd(state);
+            windows.destroy(filter);
             releaseHeld(state);
             wake(state);
             if (state.clock !== 0)
@@ -281,33 +400,119 @@ export function createRenderers(base, host, passThru){
         },
         changed,
         stateAnswer,
-        pins: ()=>[{
+        pins: owner=>[{
             name: spec.pin,
+            managesAllocator: spec.video,
+            unavailable: spec.video ? E_FAIL : undefined,
+            interfaces: spec.video ? [windows.overlay(owner)] : [],
             id: spec.id,
             direction: 'input',
-            types: ()=>[],
-            accepts: (_pin, type)=>type.major !== GUID_NULL && spec.accepts(type),
-            receive: pin=>{
-                const filter = pin.filter;
-                const state = stateOf(filter);
-                state.sample = true;
-                state.drawn++;
-                wake(state);
-                if (filter.state !== base.STATE_PAUSED)
+            types: ()=>spec.audio ? [AUDIO_OFFER] : [],
+            accepts: (_pin, type)=>type.major !== GUID_NULL && spec.accepts(type, host),
+            connected: (pin, type)=>{
+                if (!spec.video)
                 {
                     return S_OK;
                 }
-                // Held until the filter runs, stops or is flushed.
-                return new Promise(done=>state.held.push(()=>done(S_OK)));
+                const state = stateOf(pin.filter);
+                const hr = connectVideo(state.video, type);
+                if (hr !== S_OK)
+                {
+                    return hr;
+                }
+                state.window.Width = state.video.width;
+                state.window.Height = state.video.height;
+                return host.windows ? windows.connect(pin.filter) : S_OK;
             },
+            disconnected: pin=>{
+                const state = stateOf(pin.filter);
+                state.generation++;
+                cancelEnd(state);
+                state.end = 0;
+                state.video.header = null;
+                state.video.rgb = null;
+                state.video.clientWidth = state.video.clientHeight = 0;
+                state.video.width = state.video.height = 0;
+                state.audio.track?.close();
+                state.audio.track = null;
+                state.audio.device = null;
+                releaseHeld(state);
+            },
+            receive: serialReceiver(async(sample, thread)=>{
+                const state = stateOf(owner);
+                if (state.aborted)
+                {
+                    return E_UNEXPECTED;
+                }
+                if (owner.pins[0].ended)
+                {
+                    return spec.video ? E_UNEXPECTED : VFW_E_SAMPLE_REJECTED_EOS;
+                }
+                const generation = state.generation;
+                try
+                {
+                    if (spec.video && state.video.header)
+                    {
+                        const hr = await sampleBuffer(host, sample, state, thread);
+                        if (hr !== S_OK || generation !== state.generation)
+                        {
+                            return hr;
+                        }
+                        if (state.length < state.video.bytes)
+                        {
+                            // An empty AVI chunk repeats the last picture. A damaged
+                            // picture loses just that frame. Refusal ends the stream.
+                            if (state.length)
+                            {
+                                state.dropped++;
+                            }
+                            return S_OK;
+                        }
+                        state.video.frame = state.address;
+                    }
+                    if (clock && owner.clock && (spec.video || spec.audio))
+                    {
+                        const hr = await timestamp(state, sample, thread);
+                        if (hr !== S_OK || generation !== state.generation)
+                        {
+                            return hr;
+                        }
+                    }
+                    state.primed = true;
+                    wake(state);
+                    if (spec.audio)
+                    {
+                        // Preroll makes the stream ready but lies outside the segment.
+                        state.self[0] = sample;
+                        const preroll = await host.callGuest(guest.method(sample, IS_PREROLL),
+                            state.self, thread);
+                        if (preroll === S_OK || generation !== state.generation)
+                        {
+                            return S_OK;
+                        }
+                    }
+                    state.drawn++;
+                    if (owner.state === base.STATE_PAUSED)
+                    {
+                        await waitForFilter(state.held, 0xffffffff);
+                    }
+                    return spec.audio && generation === state.generation
+                        ? await playSample(host, owner.pins[0], sample, state, thread) : S_OK;
+                }
+                finally
+                {
+                    state.address = state.length = state.video.frame = 0;
+                    state.pointer[0] = state.pointer[1] = state.self[0] = 0;
+                }
+            }),
             endOfStream: async pin=>{
                 const filter = pin.filter;
                 const state = stateOf(filter);
-                state.ended = true;
+                state.primed = true;
                 wake(state);
                 if (filter.state === base.STATE_RUNNING)
                 {
-                    await tellEnd(filter);
+                    return tellEnd(filter);
                 }
                 return S_OK;
             },
@@ -315,13 +520,19 @@ export function createRenderers(base, host, passThru){
                 const state = stateOf(pin.filter);
                 if (begin)
                 {
+                    cancelEnd(state);
+                    state.end = 0;
+                    // A held frame goes away. A preroll sample has already returned.
+                    if (state.held.length)
+                    {
+                        state.primed = false;
+                    }
+                    state.generation++;
+                    state.audio.track?.reset();
                     releaseHeld(state);
                 }
                 else
                 {
-                    // A flushed renderer waits for a sample again.
-                    state.sample = false;
-                    state.ended = false;
                     state.told = false;
                 }
                 return S_OK;

@@ -106,7 +106,7 @@ const threadFields = slotLayout({
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, perMs: RATE, cpuMs: CPU, crossRate: CROSS,
     instructions: RETIRED, hostTotal: HOST_TOTAL, wokenAt: WOKEN_AT,
     publishedAt: PUBLISHED_AT, windowCpu: WINDOW_CPU,
-    windowCrossed: WINDOW_CROSSED, wokeHereAt: WOKE_HERE,
+    windowCrossed: WINDOW_CROSSED, wokeHereAt: WOKE_HERE, blockedAt: BLOCKED_AT,
     besideAt: BESIDE_AT } = threadFields.index;
 
 /**
@@ -369,6 +369,7 @@ const isOpen = (remotes, index)=>remoteAt(remotes, index) !== null;
  * @param {import('@bottlify/cellar').Table} options.counters   One row of `SCHEDULER_COUNTERS`.
  * @param {import('@bottlify/cellar').Table} [options.threadTable]
  * @param {import('@bottlify/cellar').Table} [options.slowSliceTable]
+ * @param {ReturnType<typeof import('./frame-waits.js').createFrameWaits>} [options.frameWaits]
  * @param {(text: string) => number} [options.intern]  A name as a dictionary id.
  * @param {{ thread: number }} [options.ids]  The run's next thread id, shared with
  *        the schedulers of the processes beside or after this one.
@@ -429,6 +430,8 @@ export function createScheduler(options){
     const slowSliceTable = options.slowSliceTable ?? null;
     const intern = options.intern ?? (()=>-1);
     counters.set(0, 0, quantum);
+    /** What a long frame waited for (`frame-waits.js`); null where no report is made. */
+    const frameWaits = options.frameWaits ?? null;
     const starvation = options.starvation ?? 4000;
     /** Slices ended early for a thread of higher priority that came due. */
     let preemptions = 0;
@@ -828,6 +831,8 @@ export function createScheduler(options){
             // The host's to answer (`parkUntil`): it looks at the clock itself.
             return;
         }
+        frameWaits?.ended(thread, thread.waitingOn ?? '?', 'its time',
+            threadFields.numbers(thread)[BLOCKED_AT], wallMs[0]);
         thread.waitResult = thread.timeoutResult ?? 0;
         thread.state = ThreadState.READY;
         threadFields.numbers(thread)[READY_SINCE] = expiringAt[0];
@@ -862,6 +867,7 @@ export function createScheduler(options){
         expiringAt[0] = at;
         // What was posted was so before the time ran out.
         cpu.takePosts();
+        frameWaits === null || readWall();
         // Timers first: one of them may signal an object and wake a waiter,
         // and that wake has to be visible to the selection this turn makes.
         // A timer cancelled from inside another's callback is not fired.
@@ -3171,6 +3177,8 @@ export function createScheduler(options){
             }
             readNow();
             readWall();
+            frameWaits?.ended(thread, thread.waitingOn ?? '?', current?.name ?? 'the host',
+                threadFields.numbers(thread)[BLOCKED_AT], wallMs[0]);
             const said = choice.wakes(thread, wallMs[0], current);
             thread.waitingOn = null;
             thread.alertable = false;

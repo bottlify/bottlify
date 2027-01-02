@@ -485,6 +485,37 @@ impl Resources {
         }
         Ok(())
     }
+    // Moved between two runs, by a call and no record of a ring.
+    fn rename(&mut self, id: u32, address: f64) -> Checked<()> {
+        let owner = self.lookup(id)?;
+        if !(address > 0.) {
+            return Err(INVALID);
+        }
+        let slot = self.storage(owner, address)?;
+        let left = self.activate(owner, slot);
+        self.left(owner, left);
+        Ok(())
+    }
+    // A storage the program's side gave back to its heap: another may come at its address, of this
+    // buffer or not. One the draws are still on goes with the buffer, named by nobody.
+    fn drop_storage(&mut self, id: u32, address: f64) -> Checked<()> {
+        let owner = self.lookup(id)?;
+        let slot = self.storage(owner, address)?;
+        if slot == owner || self.entries[slot].locks != 0 {
+            return Err(INVALID);
+        }
+        if self.entries[owner].active == slot {
+            self.entries[slot].address = 0.;
+            return Ok(());
+        }
+        let mut before = owner;
+        while self.entries[before].sibling != slot {
+            before = self.entries[before].sibling;
+        }
+        self.entries[before].sibling = self.entries[slot].sibling;
+        self.free(slot);
+        Ok(())
+    }
     /// What a run moves is moved for that run alone until it is found sound.
     pub fn begin_run(&mut self) {
         self.run = self.run.wrapping_add(1).max(1);
@@ -746,7 +777,13 @@ pub unsafe extern "C" fn release_buffer(id: u32) -> i32 {
     status((*addr_of_mut!(BUFFERS)).release(id, &state))
 }
 
+/// A storage of a buffer that comes, is moved onto outside a run, goes, or is its first: 0 to 3.
 #[no_mangle]
-pub unsafe extern "C" fn add_storage(id: u32, address: f64, initial: u32) -> i32 {
-    status((*addr_of_mut!(BUFFERS)).add_storage(id, address, initial != 0))
+pub unsafe extern "C" fn storage(id: u32, address: f64, what: u32) -> i32 {
+    let buffers = &mut *addr_of_mut!(BUFFERS);
+    status(match what {
+        1 => buffers.rename(id, address),
+        2 => buffers.drop_storage(id, address),
+        _ => buffers.add_storage(id, address, what == 3),
+    })
 }

@@ -143,6 +143,7 @@ import { registerMsxmlClasses } from './msxml/dom.js';
 import { browserClasses } from './ieframe/classes.js';
 import { formatToString } from './msvcrt/format.js';
 import { createProgramFunctions } from './programs/functions.js';
+import { TYPE_LIBRARIES } from './oleaut32/builtins.js';
 import { SERVE_CUSTOM_ACTIONS } from './msi/serve.js';
 import { PROGRAMS_LIBRARY, systemProgramAt, systemProgramImage } from './programs/table.js';
 import { createEventLogFunctions } from './advapi32/eventlog.js';
@@ -1970,6 +1971,8 @@ export function createWin32Module(){
             // machine.
             /** The filter graphs, made when a program first asks for one. @type {any} */
             let quartz = null;
+            /** @type {import('./quartz/filter.js').Windows | null} */
+            let videoWindows = null;
             lazyLibraries.serve('quartz.dll', ({
                 createFilterStore, listDmos, registerQuartzClasses,
             })=>{
@@ -2031,10 +2034,9 @@ export function createWin32Module(){
                             ],
                         })),
                     },
-                    // CLSID_SystemClock: the machine's millisecond clock, and an
-                    // advise as a kernel timer the scheduler honours.
+                    // timeGetTime can cross a millisecond inside the same turn.
                     clock: {
-                        now: ()=>kernel.clock.virtualTime(),
+                        now: ()=>kernel.timeNow(),
                         at: (due, period, fired)=>{
                             const timer = kernel.createTimer({ manualReset: true,
                                 name: 'quartz clock' });
@@ -2064,6 +2066,18 @@ export function createWin32Module(){
                     // quartz's own filters: File Source reads the volume's files.
                     filters: {
                         guest,
+                        answering: (thread, step)=>bridge.answering(thread, step),
+                        windows: ()=>{
+                            void libraries['USER32.dll'];
+                            return videoWindows;
+                        },
+                        openOutput: config?.openOutput,
+                        output: config?.output,
+                        divergence: config?.divergence,
+                        strings: ()=>arrived('OLEAUT32.dll', ole=>ole),
+                        automation: ()=>arrived('OLEAUT32.dll', ole=>ole[TYPE_LIBRARIES]),
+                        clearVariant: (/** @type {number} */ at)=>arrived('OLEAUT32.dll',
+                            ole=>ole.VariantClear.handler([at])),
                         // A filter's streaming - samples pushed downstream, the end of
                         // a stream - is made from the graph's streaming thread.
                         notices: {
@@ -6592,6 +6606,10 @@ export function createWin32Module(){
                     // own system classes use: comctl32 owns their behaviour, not
                     // their registration.
                     registerControls: (controlHost, toolkit, register)=>{
+                        videoWindows = {
+                            controls: controlHost, register,
+                            user: (name, args)=>libraries['USER32.dll'][name].handler(args),
+                        };
                         controlKit = { controlHost, toolkit };
                         /**
                          * @param {string} name @param {any} record @param {any} message

@@ -207,8 +207,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /**
      * @param {any} thread
      * @returns {KeptList<{ name: string, restingStack: number, hostReturn: number,
-     *     callerStack?: number, at?: number, parkedAt?: number, entry?: any, soon?: boolean,
-     *     ebx?: number, esi?: number, edi?: number, ebp?: number,
+     *     callerStack?: number, at?: number, parkedAt?: number, engineMs?: number,
+     *     beganAt?: number, entry?: any,
+     *     soon?: boolean, ebx?: number, esi?: number, edi?: number, ebp?: number,
      *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }>}
      */
     const hostCalls = thread=>(thread.hostCalls ??= new KeptList());
@@ -236,8 +237,21 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /** A call's thread has nothing to run from now on, till its answer or a routine of the guest's
      * it sends the thread to. @param {any} call */
     const heldFrom = call=>{
-        call.parkedAt = import.meta.BOTTLIFY_DIAGNOSTICS !== false && longCalls !== null
-            ? performance.now() : -1;
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && longCalls !== null)
+        {
+            const now = performance.now();
+            call.parkedAt = call.beganAt >= 0 ? call.beganAt : now;
+            call.engineMs = now - call.parkedAt;
+            call.beganAt = -1;
+        }
+    };
+    /** It goes on in the guest at once: what the engine did till then is all. @param {any} call */
+    const sentBack = call=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && longCalls !== null && call.beganAt >= 0)
+        {
+            longCalls.worked(call.name, call.beganAt, performance.now() - call.beganAt);
+            call.beganAt = -1;
+        }
     };
     /** @param {any} call */
     const heldTill = call=>{
@@ -247,7 +261,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // A frame's turn is waited for by what the call is.
             call.entry?.answeredElsewhere === true
                 || longCalls.waited(call.name, call.parkedAt,
-                    performance.now() - call.parkedAt);
+                    performance.now() - call.parkedAt, call.engineMs);
             call.parkedAt = -1;
         }
     };
@@ -764,9 +778,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * The suspended call owns its return frame until the thread resumes.
          * @param {any} thread
          * @param {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
-         *     at?: number, parkedAt?: number, entry?: any, soon?: boolean, ebx?: number,
-         *     esi?: number, edi?: number, ebp?: number }} call  `callerStack`: where the return
-         *     address is; `soon`: whether its answer may come in microtasks
+         *     at?: number, parkedAt?: number, engineMs?: number, beganAt?: number, entry?: any,
+         *     soon?: boolean, ebx?: number, esi?: number, edi?: number, ebp?: number }} call
+         *     `callerStack`: where the return address is; `soon`: whether its answer may
+         *     come in microtasks
          */
         suspended(thread, call){
             abandonBelow(thread, wholeAddress(call.restingStack));
@@ -796,7 +811,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // loop for as long as the wait lasted.
             thread.awaitingHost = !callingBack;
             call.parkedAt = -1;
-            callingBack || heldFrom(call);
+            callingBack ? sentBack(call) : heldFrom(call);
             // The dispatcher gives up this frame at suspension. Diagnostics time
             // the wait on the frame itself so a nested call has its own stamp.
             call.soon = call.entry?.answeredElsewhere !== true;

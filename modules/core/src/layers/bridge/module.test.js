@@ -94,6 +94,7 @@ async function bridge(record = 0){
         },
         kernel: {
             currentThread: ()=>running,
+            callWaited(){},
             /** @param {any} run */
             answerCrossingsBy: run=>{
                 crossingAs = run;

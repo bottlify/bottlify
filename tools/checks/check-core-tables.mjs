@@ -56,6 +56,7 @@ const TABLES = Object.freeze({
     'immediate.rs MAX_ORDER': SPECIFIED,
     'instances.rs CAPACITY': 'a word of the state; what it tells of grows',
     'named.rs Named.near': 'the names past it lie in a table that grows',
+    'named_text.rs PLACES': 'the words a text is made of: one left out fails the gates of names',
     'pipelines.rs MOST': 'all are let go of and made again, said',
     'pipelines.rs More.tables': 'all are let go of and made again, said',
     'pipelines.rs More.layouts': 'those of the other tables lie behind them',

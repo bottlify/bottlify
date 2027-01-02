@@ -35,7 +35,7 @@ node tools/run/game.mjs <bundle-id> [--wait 900] [--turns 200000] [--calls 40]
     [--pointer x,y[,down]] [--click x,y[,after]] [--key Code[,after[,frames]]] [--turn dx,dy,after,frames] [--screen WxH]
     [--run-seconds N] [--command-line STRING] [--args STRING] [--windows NAME] [--gpu PROFILE] [--file HOST=GUEST] [--save-files] [--session opfs]
     [--profile-calls] [--watch-buffers] [--no-video] [--no-fog] [--no-mips] [--trace]
-    [--worker] [--coi]
+    [--worker] [--coi] [--keep-pipelines] [--no-pipelines]
     [--user-data-dir DIR] [--port N] [--store local] [--quota MB] [--prefetch] [--export-translations FILE]
 ```
 
@@ -70,6 +70,8 @@ too).
 | `--snap-frame N` | off | the frame presented N frames after the last stall of 1.5 s or more, written as `game-<stamp>-snap.png` and taken again after any later stall; with `--snap-count C --snap-every K`, C frames K apart from it, each also as `-snap-<frame>.png`; a series tells a scene that changes by itself from one drawn wrong |
 | `--digest-texels` | off | every OpenGL upload digested as the program hands it over and as the graphics worker reads it, and the uploads that differ named in the report. It looks at every byte on the thread the upload holds, a millisecond a megabyte: not for a run whose speed is measured |
 | `--keep-images N,M` | off | the texels of those uncompressed OpenGL uploads (indices as the report's `imageDigests` count them) written as `game-<stamp>-image-<N>.png`, to see how two runs' images differ once their digests say they do |
+| `--keep-pipelines` | off | write `pipelines` beside the bottle as the run ends: what it asked for and what the list there had before, for `graphics.pipelines` of a first run (with `--coi --worker --graphics-worker`). A list that lies there is always given to the run |
+| `--no-pipelines` | off | give the run no list though one lies beside the bottle, for a first run as it is without |
 | `--no-hooks` | off | leave the bundle's `hooks.json`/`hooks.mjs` unbound, so two runs differ by the hooks and nothing else |
 | `--snap-from-start` | off | count `--snap-frame` from the first presented frame instead of the last stall: a program whose clock steps once per frame is then caught at the same moment in two runs whose stalls differ |
 | `--stalls` | off | two lines each time a game's frames stop for 300 ms, on the console and in the journal: each thread, asleep on which word of what and since when, with `which moved from A to B, unheard` where a wake was lost, or awake since when, and what lies unread in the rings; then who woke first and after how long, and what the program did in the stop: its instructions, those interpreted, its host calls, the milliseconds of its busiest executor in translated code, in slices interpreted for a tenth or more and in host calls, and the region it was in most with its nanoseconds an instruction beside the rest's (several times slower is code the engine has not compiled). The thread that holds the others up is the one awake for as long as the stop. In any browser: `sleeps: true` in the options of a page's run is the same |

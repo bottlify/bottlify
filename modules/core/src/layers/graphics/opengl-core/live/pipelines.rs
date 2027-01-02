@@ -120,6 +120,9 @@ pub unsafe fn find(s: &mut State, end: usize) -> Option<usize> {
                 *record = words as u32;
                 core::ptr::copy_nonoverlapping(s.as_ptr().add(KEY), record.add(1), words);
                 if !e.is_null() { (*e).pipelines.tables[table].used += 1; }
+                // What waits goes first: the page may have to end the commands it has open for one
+                // that comes later.
+                if !e.is_null() { drain(s); }
                 let made = emit(13, s.as_ptr(), 0, id as u32);
                 *record.add(WORDS_EACH - 1) = made;
                 return (made != 0).then_some(id);

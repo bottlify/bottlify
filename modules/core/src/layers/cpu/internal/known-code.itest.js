@@ -50,6 +50,9 @@ function programOf(seed){
     return { code: Uint8Array.from(code), functions };
 }
 
+/** Whether a translator has not answered yet. @param {Record<string, number>} figures */
+const asked = ({ batchesOut, publishing })=>batchesOut + publishing > 0;
+
 /** @param {32 | 64} bits @param {number} seed @param {Uint8Array[]} list  its pieces */
 async function run(bits, seed, list){
     const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
@@ -71,23 +74,36 @@ async function run(bits, seed, list){
         h.writeReg32(/** @type {'eax'} */ (name), value);
     }
     const known = /** @type {any} */ (h.cork()).knownCode;
+    // The translator's alone: the host's count every frame.
+    const figuresOf = ()=>/** @type {any} */ (h.cork()).figures();
     for (let n = 0; n < list.length && known.begin(list[n]); n++);
     const turn = ()=>new Promise(go=>{
-        setTimeout(go, 5);
+        setTimeout(go, 1);
     });
     // A film, a menu: the program does nothing yet, and a translator is free.
+    // However slow the machine is to load one.
+    while (figuresOf().translatorsReady === 0)
+    {
+        h.formPending();
+        await turn();
+    }
     for (let quiet = 0, came = -1; quiet < 60; quiet++)
     {
         h.formPending();
         await turn();
-        quiet = known.figures().came === came ? quiet : 0;
+        quiet = known.figures().came === came && !asked(figuresOf()) ? quiet : 0;
         ({ came } = known.figures());
     }
     for (let slices = 0; slices < 5000 && !h.halted(); slices++)
     {
         h.runSlice(4000);
-        h.formPending();
-        await turn();
+        // The program goes on once the translator answered: by a slow machine's time its functions
+        // were over before, and there was no list to keep.
+        for (let waits = true; waits; waits = asked(figuresOf()))
+        {
+            h.formPending();
+            await turn();
+        }
     }
     assert.ok(h.halted() && h.fault() === null, 'ended');
     const { interpreted, rounds } = h.corkDiagnostics();
@@ -122,7 +138,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 && second.figures.otherBytes * 20 < second.figures.alike,
             JSON.stringify(second.figures));
             // What calls them is interpreted until a translator answers, a slice or a few.
-            assert.ok(second.interpreted * 2 < first.interpreted,
+            assert.ok(second.interpreted * 10 < first.interpreted,
                 `${second.interpreted} interpreted for ${first.interpreted}`);
             // The same program's again, and another's at the same addresses.
             const other = await run(bits, 2, []), misled = await run(bits, 2, first.kept);

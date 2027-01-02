@@ -335,7 +335,7 @@ export function createProfiler(options){
      * @type {FrameRecord[]}
      */
     const slowest = [];
-    const SLOWEST = 8;
+    const SLOWEST = 16;
     let unbalanced = 0;
     /**
      * What each imbalance was, for the first few. A count alone says the
@@ -652,6 +652,9 @@ export function createProfiler(options){
             }
             open.notes[name] = (open.notes[name] ?? 0) + amount;
         },
+
+        /** How long the frame under way is open, ms; 0 with none. */
+        openFor: ()=>(open === null ? 0 : now() - open.startedAt),
 
         beginFrame(){
             const slot = history.next();
