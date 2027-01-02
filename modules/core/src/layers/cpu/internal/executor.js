@@ -709,7 +709,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 link.pump();
             }
             quit.ended = false;
-            // cold: an answer asked for by a report or a stop.
+            // cold: an answer asked for by a report, a stop or an opening.
             await bell.waitAsync(seen, Infinity, quit);
         }
     };
@@ -917,6 +917,27 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         diagnostics: (whole = true)=>answerOf(callInParts(link, 'worker', 'diagnostics', [whole])),
         /** What it ran since the last asking, and where most (`paceOver`). */
         paceOver: ()=>answerOf(link.call('worker', 'paceOver', [])),
+        /**
+         * Has it take the code at `list` (`enteredLately`) before a thread runs there, by whole
+         * batches: the store answers one in some 40 ms however few are in it, and by sixteens a
+         * game's thread waited 20 s for half its code. After `mostMs` the rest comes as it is met.
+         *
+         * @param {number[]} list @param {number} mostMs
+         * @returns {Promise<{ listed: number, taken: number, refused: number, made: number }>}
+         */
+        async warm(list, mostMs){
+            // Code is made by the state of the processor it is to run on, its stack's bounds and
+            // its x87 precision: the thread's that runs now, as if it stood there already. Not over
+            // one that does run there: it has a state of its own.
+            if (!running)
+            {
+                theirBlock.set(host.block());
+            }
+            // cold: once an opening.
+            return { listed: list.length / 2,
+                // cold: the same.
+                ...await answerOf(link.call('worker', 'warm', [list, mostMs])) };
+        },
         lendTranslator: loans.lend,
         recallTranslator: loans.recall,
         /** The milliseconds its translator emitted on its own thread, ever. */

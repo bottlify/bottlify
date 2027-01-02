@@ -4981,6 +4981,20 @@ export function createCorkHost(config){
     /** The work the last slice did past the instructions it retired (`runtime.work`). */
     let sliceWork = 0;
     /**
+     * What this host learns between its slices of what its code is made by: how the space's run may
+     * be read, the code others wrote and what they learned of the program, and how far the memory
+     * reaches, which may have grown on another executor. A slice does the same step by step: one
+     * function for it cost each slice an object.
+     */
+    const followProgram = ()=>{
+        followRun();
+        if (sharedAt >= 0)
+        {
+            runtime.takeCodeWrites();
+        }
+        fitRam();
+    };
+    /**
      * Runs at most `maxInstructions` and answers how many were retired.
      *
      * While the guest stands at an address the translator has an entry for, the
@@ -5056,9 +5070,7 @@ export function createCorkHost(config){
         try
         {
             gatherRun();
-            followRun();
-            sharedAt >= 0 && runtime.takeCodeWrites();
-            fitRam();
+            followProgram();
             hotDecay > 0 && decayHot();
             waitedAt = runtime.callsWaiting?.() ?? 0;
             sliceCells[depth + 1] = eip();
@@ -7470,6 +7482,26 @@ export function createCorkHost(config){
             return totals[RETIRED];
         },
         eip,
+        /** Bytes this executor's translator made for code that had none before. */
+        newCodeBytes: ()=>runtime.newCodeBytes?.() ?? 0,
+        /** Where the program ran lately here (`warm`). @returns {number[]} */
+        enteredLately: ()=>runtime.enteredLately?.() ?? [],
+        /** Has this host know of the program what a slice begins with (`followProgram`), before
+         * any code is asked for ahead (`warm`): made by what was true before, it all went at the
+         * first slice. */
+        followProgram(){
+            section?.enter();
+            try
+            {
+                followProgram();
+            }
+            finally
+            {
+                section?.leave();
+            }
+        },
+        /** Asks for a region before it is run. @param {number} entry @param {number} top */
+        warm: (entry, top)=>(runtime.warm ? runtime.warm(entry, top) : false),
         trapCrossings: ()=>trapCrossings,
         /** The I/O ports the program touched other than the trap port. */
         ports: ports.diagnostics,

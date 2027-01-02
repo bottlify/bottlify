@@ -103,6 +103,7 @@ const SHAPE = {
         executorNeed: 'object',
         executorsAfterMs: 'number',
         fillerBeside: 'boolean',
+        takeCode: 'boolean',
         posts: 'boolean',
         stretch: 'boolean',
         outlived: ['object', {

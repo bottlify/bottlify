@@ -57,12 +57,15 @@ export function createReferenceAmong({ executors = ALONE, queue, choice, numbers
     /** @type {any} */
     let staying = null;
 
+    const tellBeside = ()=>{
+        remotes = allBeside ? executors.open() : remotes;
+    };
     /** @param {number} index */
     const playedBy = index=>played[index] ?? index;
     /** @param {any} thread @param {number} index */
     const allowedOn = (thread, index)=>{
         const mask = queue.mask(thread);
-        return allBeside && mask === undefined && index === 0 ? !isOpen(executors.open(), 1)
+        return allBeside && mask === undefined && index === 0 ? !isOpen(remotes, 1)
             : mask === undefined || (mask >>> playedBy(index) & 1) === 1;
     };
     /** @param {any[]} free @param {any} thread */
@@ -468,12 +471,19 @@ export function createReferenceAmong({ executors = ALONE, queue, choice, numbers
             asks[pinned ? 1 : 0] = 0;
             return asked;
         },
-        allowed: allowedOn,
+        allowed(thread, index){
+            tellBeside();
+            return allowedOn(thread, index);
+        },
         kept(thread){
+            tellBeside();
             wallMs = executors.wall();
             return keptHere(thread);
         },
-        waitsHere,
+        waitsHere(thread, visitor){
+            tellBeside();
+            return waitsHere(thread, visitor);
+        },
         staying: ()=>staying,
         nobodyStays(){
             staying = null;

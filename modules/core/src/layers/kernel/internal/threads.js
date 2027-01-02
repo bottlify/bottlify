@@ -1599,6 +1599,11 @@ export function createScheduler(options){
         {
             if (allowedOn(filling, remotes[which].index))
             {
+                // It runs well here meanwhile: it goes once its code is there.
+                if (!cpu.codeOn(remotes[which].index))
+                {
+                    return;
+                }
                 dweller = filling;
                 dwellsOn = remotes[which].index;
                 among.lives(dweller, dwellsOn);
@@ -1878,6 +1883,19 @@ export function createScheduler(options){
 
     /** The ready threads a shared turn counts, a list kept. @type {any[]} */
     const sharedReady = [];
+    /** Those it could give no executor to, as it began to answer. @type {any[]} */
+    const passedOver = [];
+    /** Whether `these` has a thread `before` has not. @param {any[]} these @param {any[]} before */
+    const anyNew = (these, before)=>{
+        for (let at = 0; at < these.length; at++)
+        {
+            if (!before.includes(these[at]))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** The ready threads an answer inside a turn weighs, a list kept. @type {any[]} */
     const answeredReady = [];
     /**
@@ -2521,6 +2539,7 @@ export function createScheduler(options){
             // Nothing to run here: the others' words are waited for -- a slice's
             // end, or a trap whose answer makes a thread ready that can run now.
             const seen = bell.rung();
+            runnable(passedOver);
             const taken = answerExecutors();
             instructions += taken.instructions;
             ran = taken.ran ?? ran;
@@ -2528,8 +2547,9 @@ export function createScheduler(options){
             {
                 return turned(ran, instructions, true);
             }
-            // A thread made ready runs here next round: this executor is free.
-            if (runnable(sharedReady).length === 0)
+            // A thread made ready runs here next round: this executor is free. One it was not
+            // given to before, bound to an executor that is busy, waits as this one does.
+            if (!anyNew(runnable(sharedReady), passedOver))
             {
                 // A host call still to answer through the event loop, which a
                 // wait here holds back: its caller waits for the answer and the
