@@ -102,6 +102,7 @@ import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
 import { countWork } from '../webgpu/internal/gpu-work.js';
 import { divideDraws } from './divide-draws.js';
+import { latePipelines } from '../webgpu/late-pipelines.js';
 import { readyPipelines } from '../webgpu/ready-pipelines.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
@@ -261,6 +262,9 @@ export function serveGraphics(scope, deps){
     /** The pipelines of the bottle's last run, made while this one loads
      * (`webgpu/ready-pipelines.js`). @type {ReturnType<typeof readyPipelines> | null} */
     let ready = null;
+    /** What a draw waits for while the rest goes on (`webgpu/late-pipelines.js`).
+     * @type {ReturnType<typeof latePipelines> | null} */
+    let late = null;
     /** Where they are kept, and under what: a device of other features is asked for others.
      * @type {import('../../cache/module.js').CacheSpace | null} */
     let pipelinesKept = null;
@@ -757,6 +761,15 @@ export function serveGraphics(scope, deps){
         tryCanvas: canvas,
         keptCanvas: deps.keptCanvas,
     });
+    /** The same, told of what is drawn in its order with what waits for a pipeline. */
+    const onScreen = {
+        wrote: (/** @type {any} */ texture)=>(late?.behind()
+            ? late.inOrder(()=>screenOn.wrote(texture)) : screenOn.wrote(texture)),
+        overwriting: (/** @type {any} */ texture)=>(late?.behind()
+            ? late.inOrder(()=>screenOn.overwriting(texture)) : screenOn.overwriting(texture)),
+        submitting: (/** @type {any} */ source)=>(late?.behind()
+            ? late.inOrder(()=>screenOn.submitting(source)) : screenOn.submitting(source)),
+    };
     /** @type {Slot | null} */
     let next = null;
     /** @param {Slot} slot */
@@ -877,6 +890,7 @@ export function serveGraphics(scope, deps){
 
     /** The device and all that is on it, which a browser may keep past the device. @param {any} device */
     const letGoOf = device=>{
+        late?.close();
         try
         {
             ledger?.destroyAll();
@@ -921,6 +935,8 @@ export function serveGraphics(scope, deps){
         } });
         // cold: once a device.
         featuresOf = `of ${[...device.features ?? []].sort().join()}`;
+        late = latePipelines(device, { soon: ready.soon, failed: why=>
+            tellDisplay('late', [`commands that waited for a pipeline failed: ${why}`]) });
         beginReady();
         divide = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? divideDraws(device) : null;
         const unwatched = watchDevice(device, name=>{
@@ -935,6 +951,7 @@ export function serveGraphics(scope, deps){
                 return;
             }
             lose();
+            late?.close();
             // For the screen alone: what was drawn with this one stays lost.
             screenOn.lost(async()=>(await adapterFor(software)).requestDevice());
             lostWith = { type: 'lost', reason: info?.reason ?? 'unknown',
@@ -947,14 +964,27 @@ export function serveGraphics(scope, deps){
             }
         });
         const backend = createBackend({ device, queue: device.queue, run: memory,
-            onScreen: { wrote: screenOn.wrote, overwriting: screenOn.overwriting,
-                submitting: shows=>screenOn.submitting(shows ? playing ?? null : null),
-                finishing: (encoder, surface, at)=>screenOn.finishing(encoder, surface, playing,
-                    at || playingAt, device) },
+            onScreen: { wrote: onScreen.wrote, overwriting: onScreen.overwriting,
+                submitting: shows=>onScreen.submitting(shows ? playing ?? null : null),
+                // A frame that may wait is copied onto the canvas once it has gone: the canvas's
+                // texture is of this turn alone.
+                finishing: (encoder, surface, at)=>late?.waits() || screenOn.finishing(encoder,
+                    surface, playing, at || playingAt, device) },
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
                 reserve.keep();
-                return present(device, frame);
+                if (!late?.behind())
+                {
+                    present(device, frame);
+                    return;
+                }
+                const shown = { ...frame, at: frame.at || playingAt }, source = playing;
+                late.inOrder(()=>{
+                    const before = playing;
+                    playing = source;
+                    present(device, shown);
+                    playing = before;
+                });
             },
             // To every thread that draws here: any of them may be what stands.
             late: detail=>{
@@ -1181,7 +1211,7 @@ export function serveGraphics(scope, deps){
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
                 ...roomServices,
                 gpuDevice: device,
-                onScreen: screenOn,
+                onScreen,
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
@@ -1205,7 +1235,7 @@ export function serveGraphics(scope, deps){
                 liveDump,
                 backend,
                 gpuDevice: device,
-                onScreen: screenOn,
+                onScreen,
                 occlusionCounted,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 depthClipControl: options.depthClipControl === true
@@ -1251,7 +1281,7 @@ export function serveGraphics(scope, deps){
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
                 ...api === 'd3d9' ? { sharing } : {},
                 gpuDevice: device,
-                onScreen: screenOn,
+                onScreen,
                 ...roomServices,
                 liveDump,
                 backend,
@@ -1288,6 +1318,7 @@ export function serveGraphics(scope, deps){
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
                 readyPipelines: ready?.figures() ?? null,
+                latePipelines: late?.figures() ?? null,
                 rustSpent: (inRust.has(api) ? inRust.get(api).spentLine?.() : null) ?? null,
                 work: workDone && `${screenOn.figures()?.shown ?? 0} frames shown, ${workDone()}`,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
@@ -1752,6 +1783,7 @@ export function serveGraphics(scope, deps){
         readBack = null;
         // It waits to write its pipelines down, and holds the run's cache by it.
         ready?.close();
+        late?.close();
         backendRooms.releaseAll();
         const before = shownBy;
         shownBy = null;

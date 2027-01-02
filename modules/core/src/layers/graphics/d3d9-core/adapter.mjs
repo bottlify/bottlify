@@ -882,7 +882,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const began = performance.now(), before = MODULES.calls;
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
             state[at + 112]), flat, clip, tested);
-        const built = device.createRenderPipeline({
+        const asked = {
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
             vertex: { module: nativeShader(vs ?? fixedText(entryPoint, level), flat, clip),
                 entryPoint, buffers, constants: variantInfo?.order },
@@ -905,14 +905,23 @@ export function createProbeSync(device, compiledModule, width, height,
                 stencilFront: stencilFace(ccw),
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
-        });
+        };
+        /** @type {any} */
+        let item = null;
+        const built = device.createRenderPipelineSoon?.(asked,
+            (/** @type {any} */ made, /** @type {any} */ standIn)=>{
+                made.shade = standIn.shade;
+                item.pipeline = made;
+                ahead.swap(standIn, made);
+                encoder.swap(standIn, made);
+            }) ?? device.createRenderPipeline(asked);
         spend(PIPELINES, began);
         const [by, and] = [vs, ps].map(one=>one?.name.split('"')[1]);
         LATELY.push(`${by ?? entryPoint} with ${and ?? entry} and ${MODULES.calls - before
         } modules at frame ${SUBMITS.get('a frame shown') ?? 0}`) > 10 && LATELY.shift();
         const shade = [entry, key & 0x40000000 && 'chain', pixels.late].filter(Boolean).join(' ');
         built.shade = shades[shade] ??= [0];
-        cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
+        cache.set(key, item = { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
             stencil, bias, clamp, separate, ccw, masks, tested, shape: state[at + 112],
             readMask: stencilReadMask, writeMask: stencilWriteMask, slope, operation,

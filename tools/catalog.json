@@ -1571,7 +1571,7 @@
    "category": "bench",
    "browser": true,
    "question": "Are a frame's pipelines there sooner asked for together (createRenderPipelineAsync) than one by one, and on how many threads of the browser's GPU process is each step made?",
-   "command": "node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3]; on a real card open tools/bench/pipelines-together.html, which needs nothing beside it",
+   "command": "node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it",
    "tests": [],
    "parts": [
     "tools/bench/pipelines-together.html"
