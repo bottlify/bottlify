@@ -1823,7 +1823,8 @@ mod lists {
                 fail(s, code)
             });
         }
-        if matches!(op, glTexImage1D | glTexSubImage1D) { return fail(s, 0x502); }
+        // Right, and not done.
+        if matches!(op, glTexImage1D | glTexSubImage1D) { left_out(s, op); return true; }
         let Some(words) = extend(&mut s[PENDING..PENDING+3], 3+p.len()) else { return fail(s, 0x505); };
         let start = words.len()-3-p.len();
         words[start..start+3].copy_from_slice(&[op, mode, p.len() as u32]);

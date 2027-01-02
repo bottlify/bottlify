@@ -880,7 +880,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         if (w[i+8] === 3)
         {
             place = scratch(bytes);
-            wasm.fill_texels(place, x*y, w[i+6]);
+            wasm.fill_texels(place, x*y, w[i+14], w[i+15], w[i+16], w[i+17], w[i+18]);
         }
         else if (w[i+8])
         {
@@ -986,7 +986,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         }
         const size = w[i+5]*4;
         const table = gpu.createBuffer({ size, usage: 136 });
-        queue.writeBuffer(table, 0, w.buffer, w[i+4], size);
+        seen(w[i+4] + size);
+        queue.writeBuffer(table, 0, heap, w[i+4], size);
         writtenHere = gpu.createBindGroup({ layout: pixelLayout, entries: [
             { binding: 0, resource: image.createView() },
             { binding: 1, resource: { buffer: table } },
@@ -1336,7 +1337,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 ...how > 1 ? [] : [{ binding: 1, resource: transfers.samplers[how] }],
                 { binding: 2, resource: { buffer: transfers.params, size: 16 } },
             ] });
-        queue.writeBuffer(transfers.params, transferOffset, w.buffer, (i+6)*4, 16);
+        queue.writeBuffer(transfers.params, transferOffset, heap, (i+6)*4, 16);
         /** @type {any} */ (deep ? deepPass.depthStencilAttachment : destination).view = dst;
         const into = commands().beginRenderPass(deep ? deepPass : blitPass);
         const word = w[i+10];

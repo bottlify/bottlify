@@ -684,13 +684,14 @@ export function createRustRoot(given, module, createDevice, local){
         }
         /**
          * @param {number} kind @param {any} object @param {any} level @param {any} format
-         * @param {any} type @param {number} limit @param {any} [box]
+         * @param {any} type @param {number} limit @param {number} [to]  where in the program's
+         * pixel buffer, if it has one bound @param {any} [box]
          */
-        function readTexture(kind, object, level, format, type, limit, box){
+        function readTexture(kind, object, level, format, type, limit, to = 0, box){
             returned = null;
             wasm.read_texture(state, kind, object, level, format, type, limit,
                 box?.x ?? 0, box?.y ?? 0, box?.z ?? 0, box?.width ?? 0, box?.height ?? 0,
-                box?.depth ?? 0);
+                box?.depth ?? 0, to);
             return returned;
         }
         /**
@@ -1408,11 +1409,10 @@ export function createRustRoot(given, module, createDevice, local){
             texParameterI: textureParameter(false, true),
             /**
              * @param {any} x @param {any} y @param {any} width @param {any} height
-             * @param {any} format @param {any} type @param {any} limit
+             * @param {any} format @param {any} type @param {any} limit @param {any} [to]
              */
-            glReadnPixels(x, y, width, height, format, type, limit){
-                return direct(1006, [x, y, width, height, format, type, 0, limit]);
-            },
+            glReadnPixels: (x, y, width, height, format, type, limit, to = 0)=>
+                direct(1006, [x, y, width, height, format, type, to, limit]),
             /** @param {number} count */
             glGenProgramsARB(count){
                 const address = input.byteOffset;
@@ -1611,10 +1611,13 @@ export function createRustRoot(given, module, createDevice, local){
             textureSubImage: subImage(false),
             compressedTextureSubImage: subImage(true),
             glGetCompressedTextureImage: led(readBlocks, 1),
-            /** @param {any} target @param {any} level @param {any} format @param {any} type */
-            glGetTexImage(target, level, format, type){
+            /**
+             * @param {any} target @param {any} level @param {any} format @param {any} type
+             * @param {any} to
+             */
+            glGetTexImage(target, level, format, type, to){
                 /** @type {any} */
-                const answer = readTexture(0, target, level, format, type, 0x7fffffff);
+                const answer = readTexture(0, target, level, format, type, 0x7fffffff, to);
                 return answer?.then((/** @type {any} */ packed)=>packed && { packed }) ?? null;
             },
             glGetTextureImage: led(readTexture, 2),
@@ -1854,10 +1857,10 @@ export function createRustRoot(given, module, createDevice, local){
                 readBlocks(0, target, level, 0x7fffffff, offset),
             glGetCompressedTextureSubImage: (id, level, box, limit, offset)=>
                 readBlocks(2, id, level, limit, offset, box),
-            getnTexImage: (compressed, target, level, format, type, limit)=>
-                readTexture(compressed ? 4 : 1, target, level, format, type, limit),
-            glGetTextureSubImage: (id, level, box, format, type, limit)=>
-                readTexture(3, id, level, format, type, limit, box),
+            getnTexImage: (compressed, target, level, format, type, limit, to)=>
+                readTexture(compressed ? 4 : 1, target, level, format, type, limit, to),
+            glGetTextureSubImage: (id, level, box, format, type, limit, to)=>
+                readTexture(3, id, level, format, type, limit, to, box),
             glCompressedTexImage3DARB: (target, level, format, w, h, d, border, extent, data)=>
                 wasm.compressed_volume(state, target, level, format, w, h, d, extent, reach(words,
                     data), false, border, 0, 0, nativeBC),

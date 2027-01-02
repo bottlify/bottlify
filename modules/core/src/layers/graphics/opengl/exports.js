@@ -2833,8 +2833,8 @@ export function createOpengl(services){
             const packed = 'readPixelsTo' in context && typeof context.readPixelsTo === 'function'
                 ? context.readPixelsTo(x | 0, y | 0, width | 0, height | 0, format >>> 0,
                     type >>> 0, wholeAddress(out), null)
-                : context.glReadPixels(
-                    x | 0, y | 0, width | 0, height | 0, format >>> 0, type >>> 0);
+                : context.glReadPixels(x | 0, y | 0, width | 0, height | 0, format >>> 0,
+                    type >>> 0, wholeAddress(out));
             /** @param {Uint8Array | null} bytes */
             const write = bytes=>{
                 if (bytes && wholeAddress(out) !== 0)
@@ -2858,7 +2858,7 @@ export function createOpengl(services){
                 ? context.readPixelsTo(x | 0, y | 0, width | 0, height | 0, format >>> 0,
                     type >>> 0, wholeAddress(out), size | 0)
                 : context.glReadnPixels(x | 0, y | 0, width | 0, height | 0,
-                    format >>> 0, type >>> 0, size | 0);
+                    format >>> 0, type >>> 0, size | 0, wholeAddress(out));
             /** @param {Uint8Array | null} bytes */
             const write = bytes=>{
                 if (bytes && wholeAddress(out) !== 0)
@@ -2943,7 +2943,8 @@ export function createOpengl(services){
             context=>context.glGetCompressedTexImageARB(target >>> 0, level | 0), writeAt(out)),
         // A level's image: the device answers a level whose texels it holds alone.
         glGetTexImage: (/** @type {number[]} */ [target, level, format, type, out])=>readBack(
-            context=>context.glGetTexImage(target >>> 0, level | 0, format >>> 0, type >>> 0),
+            context=>context.glGetTexImage(target >>> 0, level | 0, format >>> 0, type >>> 0,
+                wholeAddress(out)),
             texels=>{
                 const context = current();
                 // A level kept as a sized format comes back packed already.
@@ -2976,14 +2977,14 @@ export function createOpengl(services){
             }),
         glGetnTexImage: (/** @type {number[]} */ [target, level, format, type, size, out])=>
             readBack(context=>context.getnTexImage(false, target >>> 0, level | 0, format >>> 0,
-                type >>> 0, size | 0), writeAt(out)),
+                type >>> 0, size | 0, wholeAddress(out)), writeAt(out)),
         glGetTextureImage: (/** @type {number[]} */ [texture, level, format, type, size, out])=>
             readBack(context=>context.glGetTextureImage(texture >>> 0, level | 0, format >>> 0,
-                type >>> 0, size | 0), writeAt(out)),
+                type >>> 0, size | 0, wholeAddress(out)), writeAt(out)),
         glGetTextureSubImage: (/** @type {number[]} */ a)=>readBack(context=>
             context.glGetTextureSubImage(a[0] >>> 0, a[1] | 0, { x: a[2] | 0, y: a[3] | 0,
                 z: a[4] | 0, width: a[5] | 0, height: a[6] | 0, depth: a[7] | 0 }, a[8] >>> 0,
-            a[9] >>> 0, a[10] | 0), writeAt(a[11])),
+            a[9] >>> 0, a[10] | 0, wholeAddress(a[11])), writeAt(a[11])),
     });
     // A live context can write a pack buffer at the supplied offset.
     // Recorded replies and native block copies may both park the caller.
