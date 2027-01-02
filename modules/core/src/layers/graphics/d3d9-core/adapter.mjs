@@ -1367,12 +1367,6 @@ export function createProbeSync(device, compiledModule, width, height,
             }
         }
         slots.length = count;
-        // A Rust draw may bypass COM's draw methods. A later lock must
-        // ask for these pixels again, even if an earlier read was cached.
-        for (let i = 0; i < count; i++)
-        {
-            slots[i]?.lockedTarget?.pixelsLost();
-        }
         bound.z = images.surface(zId, true);
         bound.signature = targetSignature(slots, bound.z);
         bound.id = id;
@@ -1475,6 +1469,9 @@ export function createProbeSync(device, compiledModule, width, height,
         for (let i = 0; i < slots.length; i++)
         {
             writing(slots[i], !!(flags & 1) && !targets.copies);
+            // A command of the ring is no call of the device's, whose account of what the
+            // program's memory holds of a target is told here.
+            slots[i]?.lockedTarget?.pixelsLost();
         }
         if (targets.copies && !(flags & 1))
         {
