@@ -67,8 +67,9 @@ export function createDevice(services, s, f, wasm, holder){
     const backend = services.backend();
     const textures = new Map();
     /**
-     * Name-zero objects and renderbuffers are context-local. The encoded
-     * mutable 1D and volume mip keys follow their owning texture's slot.
+     * Name-zero objects are context-local, a renderbuffer (bit 16 and its place, one of
+     * 1024) is the group's. The encoded mutable 1D and volume mip keys follow their owning
+     * texture's slot.
      *
      * @param {number} key
      */
@@ -79,7 +80,8 @@ export function createDevice(services, s, f, wasm, holder){
         }
         const id = key & (1 << 18) ? key & 0x3fff
             : key & (1 << 17) ? (key - (1 << 17)) % 8194 : key;
-        return id > 0 && id < 8192 ? holder.group.images : textures;
+        return (id > 0 && id < 8192) || (id > 65536 && id <= 65536 + 1024)
+            ? holder.group.images : textures;
     }
     /** @param {any} key */
     const imageOf = key=>imagesFor(key).get(key);
@@ -278,11 +280,12 @@ export function createDevice(services, s, f, wasm, holder){
     // JS GL signals fences at replay, before hardware completion. Once a
     // frame has been submitted all earlier names are satisfied. An empty
     // fence has no pending replay and becomes visible on the next microtask.
+    // The core finds the last of them in the state, whichever context waits (`sync.rs`).
     let pendingSync = 0;
-    let replayedSync = 0;
+    const replayedSync = wasm.replayed_word();
     let queuedSync = 0;
     function finishReplay(){
-        replayedSync = queuedSync;
+        s[replayedSync] = queuedSync;
         queuedSync = 0;
     }
     function queueReplay(){
@@ -577,7 +580,7 @@ export function createDevice(services, s, f, wasm, holder){
             }
             resolves.length = 0;
         }
-        pendingSync !== replayedSync && queueReplay();
+        pendingSync !== s[replayedSync] && queueReplay();
         while (recycling.count)
         {
             const b = recycling.pop();
@@ -1754,7 +1757,6 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
     };
     return { stats, forget, flush, fence, computeRead, readDrawable, selectDrawable,
         submitQueries, waitQueries: ()=>Promise.all(mapping),
-        replayed: ()=>replayedSync,
         close(){
             closed = true;
             flush();
@@ -1965,7 +1967,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         w[i+1], heap, w[i+2], w[i+3]);
                     break;
                 case 45:
-                    early(mode ? 'as much waits as may' : 'buffer updated under draws (list)');
+                    // Another context's fence is waited for: whose frame is open goes.
+                    mode === 2 ? active.get(gpu)?.()
+                        : early(mode ? 'as much waits as may'
+                            : 'buffer updated under draws (list)');
                     length && (immediateSent = immediateEnd = 0);
                     break;
                 case 44:

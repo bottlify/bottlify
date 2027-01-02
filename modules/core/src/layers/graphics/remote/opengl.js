@@ -55,6 +55,11 @@ export const glReadsAs = name=>(
                     : /^gl(ShaderSource|ProgramString|ShaderBinary|ProgramBinary)/.test(name)
                         ? 'programs' : 'other');
 
+/** The root of contexts on bitmaps, with no device. @param {any} factory @param {any} services */
+const rootOfBitmaps = (factory, services)=>(factory.onBitmaps ?? factory)(
+    // cold: once a process
+    { ...services, backend: undefined, createRenderer: undefined });
+
 /**
  * The root the program's contexts are made by: every call on it and on the
  * contexts it makes made on contexts with no renderer behind them, and sent.
@@ -128,11 +133,13 @@ export function recordedOpengl(factory, services, transport, holdPages){
         if (options?.processor)
         {
             // Its picture is the bitmap's, on this side: there is nothing to send.
-            bitmaps ??= (/** @type {any} */ (factory).onBitmaps ?? factory)({ ...services,
-                backend: undefined, createRenderer: undefined });
+            bitmaps ??= rootOfBitmaps(factory, services);
             return bitmaps.CreateContext(options);
         }
-        const context = create.call(recorded, options);
+        return blocksRead(create.call(recorded, options));
+    };
+    /** Its reads of blocks, answered so. @param {any} context */
+    const blocksRead = context=>{
         // cold: as a context is made
         for (const [name, destination] of BLOCK_READS)
         {

@@ -174,6 +174,7 @@ mod lighting;
 mod generation;
 mod environment;
 mod named;
+mod shared;
 mod paged;
 mod pipelines;
 mod assembly;
@@ -2634,6 +2635,7 @@ pub unsafe extern "C" fn release_context(s: &mut State) {
     server::release_attributes(s);
     vao::release_vaos(s);
     glsl::release_glsl(s);
+    shared::leave(s);
     assembly::release_programs(s);
     queries::release_queries(s);
     debug::release_debug(s);
