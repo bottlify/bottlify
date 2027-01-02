@@ -348,7 +348,7 @@ pub unsafe extern "C" fn rounds() -> u32 {
 /// `interp-wasm.js`, in this order).
 #[repr(C)]
 pub struct Slices {
-    /// The next slices are the host's alone.
+    /// Why the next slice is the host's from its begin (`Hosts`), a bit each: the host's word.
     hosts: u32,
     /// Slices begun here, wrapping: the host begins one for itself at the first it does in it.
     begun: u32,

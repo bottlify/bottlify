@@ -20,7 +20,7 @@ import {
     HOT_SLOTS, TIER_OWN_AT, WASM_INTERPRETER_AREA, WasmExit,
     createWasmInterpreter,
 } from './interp-wasm.js';
-import { digestOf } from '../scripts/build-emit-rust.mjs';
+import { cellarProblems, digestOf } from '../scripts/build-emit-rust.mjs';
 import { SOURCE_SHA256 as NARROW } from './interp-run.bytes.js';
 import { SOURCE_SHA256 as LONG } from './interp-run64.bytes.js';
 import { SOURCE_SHA256 as NARROW_M64 } from './interp-run-m64.bytes.js';
@@ -38,6 +38,10 @@ const DATA = 0x8000;
 const STACK = 0x20000;
 const ARITH = 0x8d5;
 const TRAP_PORT = 0xb077;
+
+test('the section of a space is entered by the words Cellar has', ()=>{
+    assert.deepEqual(cellarProblems(), []);
+});
 
 test('the interpreter is built from the sources beside it', ()=>{
     for (const built of [NARROW, LONG, NARROW_M64, LONG_M64])

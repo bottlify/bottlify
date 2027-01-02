@@ -570,6 +570,7 @@ export function engineContractProblem(engineModule, url){
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
  * @property {SliceEnds} sliceEnds  how the last slices ended, whoever ran them
+ * @property {Int32Array} slices  what the host and wasm tell each other of slices (`Slices`)
  * @property {() => any} module  its exports, which the runtime's tables are kept by (`mapIn`)
  * @property {(range?: number, interrupt?: number, runsFrom?: number) => RegionTurns | null}
  *     [turnsOf]  turns of translated regions (`wasmRuntime`), null where the module has none;

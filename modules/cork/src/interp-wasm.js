@@ -98,6 +98,10 @@ export const Slices = Object.freeze({ HOSTS: 0, BEGUN: 1, PENDING: 2, PAGES: 3, 
     INTERPRETED: 6, STRETCHES: 7, WATCHED: 8, WATCHES: 5, CALLED: 18, TIMED: 19, ENDS: 20,
     TAKEN: 21, MADE: 22, RAN_ALL: 23, WORKED: 24, STRETCHED: 25, TINY: 26, EPOCH: 27,
     RETIRED: 28, GO: 29, WORDS: 30 });
+/** What of a slice is the host's before one begins in wasm, a bit each of `Slices.HOSTS`, which it
+ * alone writes: none are let run there; the program's start is to be read; what waits is to be
+ * translated; a thread's stack is watched; a tool looks at each. */
+export const Hosts = Object.freeze({ CLOSED: 1, START: 2, TRANSLATE: 4, WATCHED: 8, TOOL: 16 });
 /** How the last slice asked of `whole_slices` went (`run_slice.rs`): it is the host's from its
  * begin; it ran; the host goes on with it, this thread inside the section of the frames; it ran,
  * and the section is the host's to leave. */
@@ -503,7 +507,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             configureRounds?.(words, Math.max(layout.flagRecord ?? 0, 0), stale,
                 layout.staleSpan === undefined ? stale : stale + 4, interrupt,
                 layout.stackLo ?? 0, layout.stackHi ?? 0, runsFrom);
-            slices[Slices.HOSTS] = 1;
+            slices[Slices.HOSTS] |= Hosts.CLOSED;
             configureCalls?.(Math.max(layout.callProfile ?? 0, 0), area + CALLS_AT);
             configureSlices?.(area + SLICES_AT, area + ENDS_AT, layout.regs,
                 stateBlockSize(layout));
@@ -514,6 +518,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                     told: new Int32Array(buffer, area + CALLS_AT, 2).fill(0) } };
         },
         sliceEnds,
+        slices,
         instructionsRead: ()=>view.getUint32(index + 8, true),
         readAgain: ()=>(hot?.readAgain?.() ?? 0) >>> 0,
         useRecords(at){
