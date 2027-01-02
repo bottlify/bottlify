@@ -232,7 +232,8 @@ function seamed(assembly = {}){
         memory: box.services,
         allocate: box.allocate,
         root: factoryOptions=>here.createDirect3D10({ factoryOptions, backend,
-            divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
+            divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
+                divergences.push(`${api}: ${detail}`),
             ...(assembly.frames ? { frames: assembly.frames } : {}),
             guest: { allocate: box.allocate },
         }),
