@@ -237,8 +237,9 @@ const AS = Object.freeze({
 
 /**
  * @typedef {Object} EffectSeamContext
- * @property {() => void} [sync]  Makes what the program's device calls left in
- *     the guest's ring, before a pass sets the device's state.
+ * @property {<T extends Record<string, any>>(implemented: T) => T} onDevice  Methods that act on
+ *     the device, made as its own are: after what the ring holds, and with what the guest keeps
+ *     as bound out of date after one that binds.
  * @property {any} publisher
  * @property {ReturnType<typeof import('./structs.js').createFields>} fields
  * @property {any} memory                 readMemory/writeMemory.
@@ -897,17 +898,11 @@ export function createEffectSeam(context){
         /** @param {any} pass @param {number[]} args */
         GetAnnotationByName: (pass, [name])=>
             publishVariable(pass.GetAnnotationByName(nameArgument(name))),
-        /** @param {any} pass @param {number[]} args */
-        // What the program's device calls left in the ring is made first: a
-        // pass sets the device's state over what the program set before it.
-        Apply: (pass, [flags])=>{
-            if (pass.invalid)
-            {
-                return E_FAIL;
-            }
-            context.sync?.();
-            return pass.Apply(flags >>> 0);
-        },
+        // It binds on the device, over what the program left in the ring.
+        ...context.onDevice({
+            /** @param {any} pass @param {number[]} args */
+            Apply: (pass, [flags])=>(pass.invalid ? E_FAIL : pass.Apply(flags >>> 0)),
+        }),
         /** @param {any} pass @param {number[]} args */
         ComputeStateBlockMask: (pass, args)=>(pass.invalid ? E_FAIL : computeMask(pass, args)),
     })];
