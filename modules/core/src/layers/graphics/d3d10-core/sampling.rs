@@ -105,8 +105,9 @@ impl Translator<'_, '_> {
         let coordinate = self.program.operand(instruction, 1);
         let operand = self.program.operand(instruction, resource);
         let sampler = self.program.operand(instruction, resource + 1);
-        let found = self.texture_of(&operand).and_then(|(_, texture)| {
+        let found = self.texture_of(&operand).and_then(|(at, texture)| {
             let shaped = self.shape(&texture, self.f(&coordinate), false)?;
+            self.shader.borrow_mut().textures[at].sampled = true;
             Some((texture, shaped))
         });
         let Some((texture, mut shaped)) = found else {
@@ -118,9 +119,12 @@ impl Translator<'_, '_> {
             | dimension::TEXTURECUBEARRAY);
         shaped.offset = instruction.offset.filter(|_| !cube)
             .map(|offset| self.texel_offset(offset, shaped.width, shaped.row));
-        shaped.layer = shaped.layer.map(|layer| ir.make(I1, &[layer]));
+        // Direct3D takes the nearest layer, and an even one of two as near.
+        shaped.layer = shaped.layer
+            .map(|layer| ir.make(I1, &[ir.call(Func::Round, F1, &[layer])]));
         let slot = self.program.number(&sampler);
-        if texture.depth {
+        // WebGPU reads depths and integers through no filtering sampler.
+        if texture.depth || matches!(texture.returned, returned::UINT | returned::SINT) {
             let mut shader = self.shader.borrow_mut();
             if let Some(one) = shader.samplers.iter_mut()
                 .find(|one| one.slot == slot).filter(|one| !one.comparison)
@@ -255,11 +259,10 @@ impl Translator<'_, '_> {
         let operand = self.program.operand(instruction, resource);
         let found = self.texture_of(&operand);
         if found.is_some_and(|(_, texture)| {
-            matches!(texture.returned, returned::UINT | returned::SINT)
-                || matches!(texture.dimension, dimension::TEXTURE1D | dimension::TEXTURE1DARRAY
-                    | dimension::TEXTURE3D)
+            matches!(texture.dimension, dimension::TEXTURE1D | dimension::TEXTURE1DARRAY
+                | dimension::TEXTURE3D)
         }) {
-            self.unsupported(format!("{} on an integer, one- or three-dimensional texture",
+            self.unsupported(format!("{} on a one- or three-dimensional texture",
                 name_of(instruction.opcode)));
             return;
         }
@@ -550,15 +553,13 @@ impl Translator<'_, '_> {
         let value = if mode == 2 {
             ir.make(U4, &lanes)
         } else {
-            // The reciprocal form answers one over each size, and zero where there is none.
+            // The reciprocal form answers one over each size: infinity past the last level.
             let floats: Vec<Id> = lanes.iter().enumerate().map(|(lane, &value)| {
                 let float = ir.make(F1, &[value]);
                 if mode != 1 || lane >= sizes as usize {
                     return float;
                 }
-                ir.call(Func::Select, F1, &[ir.float(0.0),
-                    ir.binary(Binary::Divide, ir.float(1.0), float),
-                    ir.binary(Binary::NotEqual, value, ir.uint(0))])
+                ir.binary(Binary::Divide, ir.float(1.0), float)
             }).collect();
             ir.cast(U4, ir.make(F4, &floats))
         };

@@ -160,6 +160,8 @@ function channels(word, bits, count, signed){
 export const PACKED_TEXELS = (()=>{
     const f = 'bitcast<vec4<f32>>(v)';
     const one = '0x3f800000u';
+    // What is no number is nought, where a card's own clamp takes it for the least.
+    const number = `select(vec4<f32>(0.0), ${f}, ${f} == ${f})`;
     /** Floats' bits of four f32 expressions. @param {string[]} parts */
     const floats = parts=>`bitcast<vec4<u32>>(vec4<f32>(${parts.join(', ')}))`;
     /** @param {number} max @param {number} bits @param {number} count */
@@ -189,7 +191,7 @@ export const PACKED_TEXELS = (()=>{
             `vec4<u32>(unpackedUf(b & 0x7ffu, 6u), unpackedUf((b >> 11u) & 0x7ffu, 6u),`
                 + ` unpackedUf(b >> 22u, 5u), ${one})`]),
         rgb10a2unorm: entry(4, [
-            `dot(vec4<u32>(round(clamp(select(${f}, vec4<f32>(0.0), ${f} != ${f}),`
+            `dot(vec4<u32>(round(clamp(${number},`
                 + ' vec4<f32>(0.0), vec4<f32>(1.0)) * vec4<f32>(1023.0, 1023.0, 1023.0, 3.0))),'
                 + ' vec4<u32>(1u, 1024u, 1048576u, 1073741824u))',
             floats([channels('b', 10, 3, false), normalized('f32(b >> 30u)', 2)])]),
@@ -201,7 +203,7 @@ export const PACKED_TEXELS = (()=>{
             `vec4<u32>(bitcast<vec2<u32>>(unpack2x16float(b)), 0u, ${one})`]),
         rg16unorm: entry(4, [`pack2x16unorm(${f}.xy)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 16, 2, false)}), 0u, ${one})`]),
-        rg16snorm: entry(4, [`pack2x16snorm(${f}.xy)`,
+        rg16snorm: entry(4, [`pack2x16snorm(${number}.xy)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 16, 2, true)}), 0u, ${one})`]),
         rg16uint: entry(4, uints(0xffff, 16, 2)),
         rg16sint: entry(4, sints(16, 2)),
@@ -209,19 +211,19 @@ export const PACKED_TEXELS = (()=>{
             `vec4<u32>(bitcast<u32>(unpack2x16float(b).x), 0u, 0u, ${one})`]),
         r16unorm: entry(2, [`(pack2x16unorm(vec2<f32>(${f}.x, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 16, 1, false)}), 0u, 0u, ${one})`]),
-        r16snorm: entry(2, [`(pack2x16snorm(vec2<f32>(${f}.x, 0.0)) & 0xffffu)`,
+        r16snorm: entry(2, [`(pack2x16snorm(vec2<f32>(${number}.x, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 16, 1, true)}), 0u, 0u, ${one})`]),
         r16uint: entry(2, uints(0xffff, 16, 1)),
         r16sint: entry(2, sints(16, 1)),
         rg8unorm: entry(2, [`(pack4x8unorm(vec4<f32>(${f}.xy, 0.0, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 8, 2, false)}), 0u, ${one})`]),
-        rg8snorm: entry(2, [`(pack4x8snorm(vec4<f32>(${f}.xy, 0.0, 0.0)) & 0xffffu)`,
+        rg8snorm: entry(2, [`(pack4x8snorm(vec4<f32>(${number}.xy, 0.0, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 8, 2, true)}), 0u, ${one})`]),
         rg8uint: entry(2, uints(0xff, 8, 2)),
         rg8sint: entry(2, sints(8, 2)),
         r8unorm: entry(1, [`(pack4x8unorm(vec4<f32>(${f}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 8, 1, false)}), 0u, 0u, ${one})`]),
-        r8snorm: entry(1, [`(pack4x8snorm(vec4<f32>(${f}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
+        r8snorm: entry(1, [`(pack4x8snorm(vec4<f32>(${number}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 8, 1, true)}), 0u, 0u, ${one})`]),
         r8uint: entry(1, uints(0xff, 8, 1)),
         r8sint: entry(1, sints(8, 1)),
@@ -278,27 +280,44 @@ const UNSIGNED_FLOAT_WGSL = [
  */
 const STORE_ELEMENT = (()=>{
     const F = DXGI_FORMAT;
+    const f = 'bitcast<vec4<f32>>(v)', i = 'bitcast<vec4<i32>>(v)';
+    const number = `select(vec4<f32>(0.0), ${f}, ${f} == ${f})`;
+    /** Integers held to a channel's range. @param {number} bits */
+    const uints = bits=>`min(v, ${REG}(${2 ** bits - 1}u))`;
+    /** @param {number} bits */
+    const sints = bits=>`(bitcast<${REG}>(clamp(${i}, vec4<i32>(${-(2 ** (bits - 1))}),`
+        + ` vec4<i32>(${2 ** (bits - 1) - 1}))) & ${REG}(${2 ** bits - 1}u))`;
+    /** @param {string} held */
+    const bytes = held=>`${REG}(dot(${held}, ${REG}(1u, 256u, 65536u, 16777216u)), 0u, 0u, 0u)`;
+    /** @param {string} held */
+    const pairs = held=>`${REG}(${held}.xz | (${held}.yw << vec2<u32>(16u)), 0u, 0u)`;
     /** @type {[number[], string, number][]} */
     const cases = [
-        [[F.R32G32B32A32_FLOAT, F.R32G32B32A32_UINT, F.R32G32B32A32_SINT], 'v', 4],
         [[F.R32G32B32_FLOAT, F.R32G32B32_UINT, F.R32G32B32_SINT], 'v', 3],
         [[F.R32G32_FLOAT, F.R32G32_UINT, F.R32G32_SINT], 'v', 2],
         [[F.R32_FLOAT, F.R32_UINT, F.R32_SINT], 'v', 1],
-        [[F.R8G8B8A8_UNORM], `${REG}(pack4x8unorm(bitcast<vec4<f32>>(v)), 0u, 0u, 0u)`, 1],
-        [[F.R8G8B8A8_SNORM], `${REG}(pack4x8snorm(bitcast<vec4<f32>>(v)), 0u, 0u, 0u)`, 1],
-        [[F.R8G8B8A8_UINT, F.R8G8B8A8_SINT], `${REG}(dot(v & ${REG}(0xffu), `
-            + `${REG}(1u, 256u, 65536u, 16777216u)), 0u, 0u, 0u)`, 1],
-        [[F.R16G16B16A16_FLOAT], `${REG}(pack2x16float(bitcast<vec4<f32>>(v).xy), `
-            + 'pack2x16float(bitcast<vec4<f32>>(v).zw), 0u, 0u)', 2],
-        [[F.R16G16B16A16_UINT, F.R16G16B16A16_SINT], `${REG}((v.x & 0xffffu) | (v.y << 16u), `
-            + '(v.z & 0xffffu) | (v.w << 16u), 0u, 0u)', 2],
-        [[F.R16G16_FLOAT], `${REG}(pack2x16float(bitcast<vec4<f32>>(v).xy), 0u, 0u, 0u)`, 1],
-        [[F.R16G16_UINT, F.R16G16_SINT], `${REG}((v.x & 0xffffu) | (v.y << 16u), 0u, 0u, 0u)`,
-            1],
+        [[F.R8G8B8A8_UNORM], `${REG}(pack4x8unorm(${f}), 0u, 0u, 0u)`, 1],
+        [[F.R8G8B8A8_SNORM], `${REG}(pack4x8snorm(${number}), 0u, 0u, 0u)`, 1],
+        [[F.R8G8B8A8_UINT], bytes(uints(8)), 1],
+        [[F.R8G8B8A8_SINT], bytes(sints(8)), 1],
+        [[F.R16G16B16A16_FLOAT],
+            `${REG}(pack2x16float(${f}.xy), pack2x16float(${f}.zw), 0u, 0u)`, 2],
+        [[F.R16G16B16A16_UNORM],
+            `${REG}(pack2x16unorm(${f}.xy), pack2x16unorm(${f}.zw), 0u, 0u)`, 2],
+        [[F.R16G16B16A16_SNORM],
+            `${REG}(pack2x16snorm(${number}.xy), pack2x16snorm(${number}.zw), 0u, 0u)`, 2],
+        [[F.R16G16B16A16_UINT], pairs(uints(16)), 2],
+        [[F.R16G16B16A16_SINT], pairs(sints(16)), 2],
+        [[F.R16G16_FLOAT], `${REG}(pack2x16float(${f}.xy), 0u, 0u, 0u)`, 1],
+        [[F.R16G16_UINT], pairs(uints(16)), 1],
+        [[F.R16G16_SINT], pairs(sints(16)), 1],
     ];
+    const WHOLE = [F.R32G32B32A32_FLOAT, F.R32G32B32A32_UINT, F.R32G32B32A32_SINT]
+        .map(format=>`${format}u`).join(', ');
     return [
         `fn storeElement(format: u32, v: ${REG}) -> vec4<u32> {`,
         '    switch (format) {',
+        `        case ${WHOLE}: { return v; }`,
         ...cases.map(([formats, value, count])=>`        case ${
             formats.map(format=>`${format}u`).join(', ')}: { let w = ${value}; `
             + `return vec4<u32>(w.x, w.y, w.z, ${count}u); }`),
@@ -309,8 +328,7 @@ const STORE_ELEMENT = (()=>{
         // four; one of four words is told apart by its format.
         `fn storeElementCount(format: u32) -> u32 {`,
         '    switch (format) {',
-        `        case ${[F.R32G32B32A32_FLOAT, F.R32G32B32A32_UINT, F.R32G32B32A32_SINT]
-            .map(format=>`${format}u`).join(', ')}: { return 4u; }`,
+        `        case ${WHOLE}: { return 4u; }`,
         '        default: { return storeElement(format, vec4<u32>(0u)).w; }',
         '    }',
         '}',
@@ -387,6 +405,13 @@ function bufferElement(){
             + `${normalized('f32(w.x >> 30u)', 2)})`)],
         [[F.R10G10B10A2_UINT], `(${REG}(w.x) >> ${REG}(0u, 10u, 20u, 30u))`
             + ` & ${REG}(0x3ffu, 0x3ffu, 0x3ffu, 3u)`],
+        // The small floats have a half's exponent: a half of as many bits moved up.
+        [[F.R11G11B10_FLOAT], floats('vec4<f32>(unpack2x16float(((w.x & 0x7ffu) << 4u)'
+            + ' | ((w.x & 0x3ff800u) << 9u)), unpack2x16float((w.x >> 22u) << 5u).x, 1.0)')],
+        [[F.R9G9B9E5_SHAREDEXP], floats('vec4<f32>(vec3<f32>((w.xxx >> vec3<u32>(0u, 9u, 18u))'
+            + ' & vec3<u32>(0x1ffu)) * bitcast<f32>(((w.x >> 27u) + 103u) << 23u), 1.0)')],
+        [[F.A8_UNORM], floats(`vec4<f32>(0.0, 0.0, 0.0, ${channels(byte, 8, 1, false)})`)],
+        [[F.B8G8R8X8_UNORM], floats(`vec4<f32>(${channels('w.x', 8, 3, false)}.zyx, 1.0)`)],
     ];
     return {
         formats: new Set(cases.flatMap(([formats])=>formats)),
@@ -482,6 +507,22 @@ export const HELPERS = Object.freeze({
             '}',
         ],
     },
+    // A byte of the wanted that is nought counts for nothing; the sum stays at the most there is.
+    msad: {
+        needs: [],
+        text: [
+            'fn msad(wanted: vec4<u32>, given: vec4<u32>, before: vec4<u32>) -> vec4<u32> {',
+            '    var sum = before;',
+            '    for (var shift = 0u; shift < 32u; shift += 8u) {',
+            '        let a = (wanted >> vec4<u32>(shift)) & vec4<u32>(255u);',
+            '        let b = (given >> vec4<u32>(shift)) & vec4<u32>(255u);',
+            '        let apart = select(max(a, b) - min(a, b), vec4<u32>(0u), a == vec4<u32>(0u));',
+            '        sum = sum + min(apart, vec4<u32>(0xffffffffu) - sum);',
+            '    }',
+            '    return sum;',
+            '}',
+        ],
+    },
     bufferElement: { needs: [], text: BUFFER_ELEMENT.text },
     storeElement: { needs: [], text: STORE_ELEMENT },
 
@@ -512,6 +553,8 @@ export const HELPERS = Object.freeze({
  * @property {number} dimension    A RESOURCE_DIMENSION.
  * @property {number} returnType   A RETURN_TYPE.
  * @property {boolean} comparison  Read by a compare-sample, so declared as depth.
+ * @property {boolean} [sampled]  Read through a sampler: one only loaded may be of floats a GPU
+ *     does not filter.
  * @property {boolean} [multisampled]  A TEXTURE2DMS bound to a texture of several samples.
  * @property {boolean} [depth]  A float texture bound to a depth buffer: declared as a depth
  *     texture, each read of it one float, made (d, 0, 0, 1) as Direct3D reads such a view.
@@ -1149,6 +1192,7 @@ export function translateShader(container, options = {}){
             result.unsupported.push(`${instruction.name} on an undeclared or unsupported texture`);
             return;
         }
+        texture.sampled = true;
         const offset = instruction.offset;
         const cube = texture.dimension === RESOURCE_DIMENSION.TEXTURECUBE
             || texture.dimension === RESOURCE_DIMENSION.TEXTURECUBEARRAY;
@@ -1157,14 +1201,16 @@ export function translateShader(container, options = {}){
                 : `, vec2<i32>(${offset[0]}, ${found.row ? 0 : offset[1]})` };
         if (shaped.layer !== null)
         {
-            shaped.layer = `i32(${shaped.layer})`;
+            // Direct3D takes the nearest layer, and an even one of two as near.
+            shaped.layer = `i32(round(${shaped.layer}))`;
         }
         const samplerName = sampler ? `s${sampler.indices[0].value}` : '';
-        // WebGPU reads a depth texture through no filtering sampler but a
-        // comparing one: a plain one used with it is declared non-filtering.
+        // WebGPU reads a depth texture through no filtering sampler but a comparing one, and
+        // integers through none: a plain one used with them is declared non-filtering.
         const declared = sampler ? result.samplers.find(one=>one.slot
             === sampler.indices[0].value) : null;
-        if (declared && texture.depth && !declared.comparison)
+        if (declared && !declared.comparison && (texture.depth
+            || texture.returnType === RETURN_TYPE.UINT || texture.returnType === RETURN_TYPE.SINT))
         {
             declared.nonFiltering = true;
         }
@@ -1846,8 +1892,10 @@ export function translateShader(container, options = {}){
                 const format = isTyped ? options.uavFormats?.[slot] : undefined;
                 const texture = isTyped
                     && (instruction.control & 0x1f) !== RESOURCE_DIMENSION.BUFFER;
-                const packed = texture && format && PACKED_TEXELS[format] ? format : null;
+                const packed = format && PACKED_TEXELS[format] ? format : null;
                 const words = texture && (atomicViews.has(slot) || packed !== null);
+                // Two elements of one word are stored at once, and neither loses the other.
+                const narrow = !texture && packed !== null && PACKED_TEXELS[packed].bytes < 4;
                 if (packed === 'rg11b10ufloat')
                 {
                     need('unsignedFloat');
@@ -1862,16 +1910,16 @@ export function translateShader(container, options = {}){
                         ? instruction.extra[0] ?? 0 : 0,
                     counter: instruction.opcode === OPCODE.DCL_UAV_STRUCTURED
                         && ((instruction.control >>> 12) & 1) === 1,
-                    atomic: false,
+                    atomic: narrow,
                     loaded: false,
                     ...(format && !packed ? { format } : {}),
                     ...(words ? { words } : {}),
                     ...(packed ? { packed } : {}),
                 });
-                if (isTyped && (instruction.control & 0x1f) === RESOURCE_DIMENSION.BUFFER)
+                if (isTyped && !texture)
                 {
                     need('bufferElement');
-                    need('storeElement');
+                    packed === null && need('storeElement');
                 }
                 break;
             }
@@ -1940,9 +1988,11 @@ export function translateShader(container, options = {}){
             case OPCODE.MOV:
                 store(dest, sat || modifiedRead(a) ? fromFloat(f(a), sat) : u(a));
                 break;
-            case OPCODE.MOVC:
-                store(dest, `select(${moved(c)}, ${moved(b)}, ${u(a)} != ${REG}(0u))`);
+            case OPCODE.MOVC: {
+                const chosen = `select(${moved(c)}, ${moved(b)}, ${u(a)} != ${REG}(0u))`;
+                store(dest, sat ? fromFloat(`bitcast<vec4<f32>>(${chosen})`, true) : chosen);
                 break;
+            }
 
             // --- float arithmetic ---
             case OPCODE.ADD:
@@ -2021,7 +2071,8 @@ export function translateShader(container, options = {}){
                 store(dest, fromBool(`(${f(a)} == ${f(b)})`));
                 break;
             case OPCODE.NE:
-                store(dest, fromBool(`(${f(a)} != ${f(b)})`));
+                // What is no number is unequal to all: Vulkan's `!=` has it equal.
+                store(dest, fromBool(`!(${f(a)} == ${f(b)})`));
                 break;
 
             // --- integer arithmetic ---
@@ -2048,6 +2099,10 @@ export function translateShader(container, options = {}){
                     need('umulhi');
                 }
                 storePair(instruction, `umulhi(${u(b)}, ${u(c)})`, `(${u(b)} * ${u(c)})`);
+                break;
+            case OPCODE.MSAD:
+                need('msad');
+                store(dest, `msad(${u(a)}, ${u(b)}, ${u(c)})`);
                 break;
             case OPCODE.UDIV: {
                 // Division by zero answers all ones in both halves; WGSL's
@@ -2126,15 +2181,16 @@ export function translateShader(container, options = {}){
             case OPCODE.FTOI: {
                 const value = held();
                 emit(`let ${value} = ${f(a)};`);
-                store(dest, fromInt(`select(vec4<i32>(${value}), vec4<i32>(2147483647),`
-                    + ` ${value} >= vec4<f32>(2147483648.0))`));
+                store(dest, fromInt(`select(select(vec4<i32>(0), vec4<i32>(${value}),`
+                    + ` ${value} == ${value}),`
+                    + ` vec4<i32>(2147483647), ${value} >= vec4<f32>(2147483648.0))`));
                 break;
             }
             case OPCODE.FTOU: {
                 const value = held();
                 emit(`let ${value} = ${f(a)};`);
-                store(dest, `select(${REG}(${value}), ${REG}(0xffffffffu),`
-                    + ` ${value} >= vec4<f32>(4294967296.0))`);
+                store(dest, `select(select(${REG}(0u), ${REG}(${value}), ${value} == ${value}),`
+                    + ` ${REG}(0xffffffffu), ${value} >= vec4<f32>(4294967296.0))`);
                 break;
             }
 
@@ -2586,12 +2642,11 @@ export function translateShader(container, options = {}){
                 }
                 else
                 {
-                    // resinfo_rcpFloat answers the reciprocal of each size,
-                    // and zero where there is no size to take it of.
+                    // resinfo_rcpFloat answers the reciprocal of each size: infinity past the
+                    // last level.
                     const floated = components.map((component, index)=>(mode === 1
                         && index < sizes.length
-                        ? `select(0.0, 1.0 / f32(${component}), ${component} != 0u)`
-                        : `f32(${component})`));
+                        ? `1.0 / f32(${component})` : `f32(${component})`));
                     value = `bitcast<${REG}>(vec4<f32>(${floated.join(', ')}))`;
                 }
                 store(target, `(${value}).${swizzleText(resource.swizzle)}`);
@@ -2610,14 +2665,11 @@ export function translateShader(container, options = {}){
                 const at = { resource: programmed ? 3 : 2, sampler: programmed ? 4 : 3 };
                 const resource = instruction.operands[at.resource];
                 const gathered = textureOf(resource.indices[0].value);
-                if (gathered && (gathered.returnType === RETURN_TYPE.UINT
-                    || gathered.returnType === RETURN_TYPE.SINT
-                    || gathered.dimension === RESOURCE_DIMENSION.TEXTURE1D
+                if (gathered && (gathered.dimension === RESOURCE_DIMENSION.TEXTURE1D
                     || gathered.dimension === RESOURCE_DIMENSION.TEXTURE1DARRAY
                     || gathered.dimension === RESOURCE_DIMENSION.TEXTURE3D))
                 {
-                    unsupported(`${instruction.name} on an integer, one- or three-dimensional`
-                        + ' texture');
+                    unsupported(`${instruction.name} on a one- or three-dimensional texture`);
                     break;
                 }
                 if (compared && gathered)
@@ -2925,13 +2977,18 @@ export function translateShader(container, options = {}){
                 break;
             }
             case OPCODE.F32TOF16:
-                store(dest, perComponent(value=>
-                    `(pack2x16float(vec2<f32>(bitcast<f32>(${value}), 0.0)) & 0xffffu)`, [u(a)]));
+                store(dest, perComponent(value=>`(pack2x16float(vec2<f32>(bitcast<f32>(${value}),`
+                    + ' 0.0)) & 0xffffu)', [moved(a)]));
                 break;
-            case OPCODE.F16TOF32:
-                store(dest, perComponent(value=>
-                    `bitcast<u32>(unpack2x16float(${value} & 0xffffu).x)`, [u(a)]));
+            case OPCODE.F16TOF32: {
+                // A modifier is of the half's own sign.
+                const modifier = a.modifier ?? MODIFIER.NONE;
+                const size = modifier & MODIFIER.ABS ? '0x7fffu' : '0xffffu';
+                store(dest, perComponent(value=>`bitcast<u32>(unpack2x16float(${
+                    modifier & MODIFIER.NEG ? `((${value} & ${size}) ^ 0x8000u)`
+                        : `${value} & ${size}`}).x)`, [untyped(a)]));
                 break;
+            }
             case OPCODE.RCP:
                 store(dest, fromFloat(`(vec4<f32>(1.0) / ${f(a)})`, sat));
                 break;
@@ -3080,7 +3137,8 @@ function textureType(texture){
     }
     return {
         type: `texture_${shape[0]}<${sampled.scalar}>`,
-        sampleType: sampled.sampleType,
+        sampleType: sampled.sampleType === 'float' && !texture.sampled ? 'unfilterable-float'
+            : sampled.sampleType,
         viewDimension: shape[1],
     };
 }
@@ -3183,6 +3241,32 @@ function packedAccessors(name, packed){
         `    if (w >= arrayLength(&${name})) { return vec4<u32>(0u); }`,
         `    let b = (atomicLoad(&${name}[w]) >> shift) & ${mask};`,
         `    return ${texel.unpack};`,
+        '}',
+    ];
+}
+
+/**
+ * The store of a buffer's typed view whose format is packed in a word or a part of one.
+ *
+ * @param {string} name @param {string} format @param {boolean} atomic
+ */
+function packedElement(name, format, atomic){
+    const { bytes, pack } = PACKED_TEXELS[format];
+    const lanes = 4 / bytes;
+    const mask = lanes === 1 ? '0xffffffffu' : `${(1 << (bytes * 8)) - 1}u`;
+    return [ // cold: once a shader.
+        `fn ${name}_storeElement(index: u32, v: ${REG}) {`,
+        `    if (index >= ${name}view.z) { return; }`,
+        `    let i = ${name}view.y + index;`,
+        `    let w = i / ${lanes}u;`,
+        `    if (w >= arrayLength(&${name})) { return; }`,
+        `    let bits = (${pack}) & ${mask};`,
+        // cold: once a shader.
+        ...(lanes === 1 ? [atomic ? `    atomicStore(&${name}[w], bits);`
+            : `    ${name}[w] = bits;`]
+            : [`    let shift = (i % ${lanes}u) * ${bytes * 8}u;`,
+                `    atomicAnd(&${name}[w], ~(${mask} << shift));`,
+                `    atomicOr(&${name}[w], bits << shift);`]),
         '}',
     ];
 }
@@ -3348,16 +3432,17 @@ function declarations(shader, group, visibility){
                     + `${name}_word(w + 1u), ${name}_word(w + 2u), ${name}_word(w + 3u)),`
                     + ' (byte % 4u) * 8u);',
                 '}',
-                `fn ${name}_storeElement(index: u32, value: ${REG}) {`,
-                `    if (index >= ${name}view.z) { return; }`,
-                `    let e = storeElement(${name}view.x, value);`,
-                `    let n = storeElementCount(${name}view.x);`,
-                `    let w = (index * ${name}view.w) / 4u;`,
-                `    if (n > 0u) { ${name}_put(w, e.x); }`,
-                `    if (n > 1u) { ${name}_put(w + 1u, e.y); }`,
-                `    if (n > 2u) { ${name}_put(w + 2u, e.z); }`,
-                `    if (n > 3u) { ${name}_put(w + 3u, e.w); }`,
-                '}');
+                ...(uav.packed ? packedElement(name, uav.packed, uav.atomic) : [
+                    `fn ${name}_storeElement(index: u32, value: ${REG}) {`,
+                    `    if (index >= ${name}view.z) { return; }`,
+                    `    let e = storeElement(${name}view.x, value);`,
+                    `    let n = storeElementCount(${name}view.x);`,
+                    `    let w = (index * ${name}view.w) / 4u;`,
+                    `    if (n > 0u) { ${name}_put(w, e.x); }`,
+                    `    if (n > 1u) { ${name}_put(w + 1u, e.y); }`,
+                    `    if (n > 2u) { ${name}_put(w + 2u, e.z); }`,
+                    `    if (n > 3u) { ${name}_put(w + 3u, e.w); }`,
+                    '}']));
         }
         if (uav.counted)
         {
@@ -3568,13 +3653,13 @@ const semanticKey = element=>`${element.name.toUpperCase()}${element.index}`;
 
 /**
  * @typedef {Object} LinkedProgram
- * @property {string} vertex        WGSL, entry point `vertexMain`.
- * @property {string} fragment      WGSL, entry point `fragmentMain`.
+ * @property {string} vertex  WGSL, by `vertexMain`. @property {string} fragment  by `fragmentMain`.
  * @property {BindGroupLayoutEntry[][]} groups  One entry list per stage: vertex, then fragment.
  * @property {{ location: number, semantic: string, index: number, componentType: number }[]}
  *           attributes  The vertex inputs, for the input layout to match against.
  * @property {number[]} targets     The render targets the pixel shader writes.
  * @property {string[]} unsupported Why the pair cannot be built, if it cannot.
+ * @property {string[]} unwritten   What the pixel shader reads and no stage before it writes.
  */
 
 /**
@@ -3592,6 +3677,23 @@ const INTERPOLATION = Object.freeze(/** @type {Record<number, string>} */ ({
 }));
 
 /** The members a primitive's render target array index and viewport index travel as. */
+/** Whether a stage is given a system value. @param {TranslatedShader} shader
+ * @param {number} value @param {number} index */
+function readsSystem(shader, value, index){
+    for (const input of shader.inputs)
+    {
+        if (input.systemValue === value && input.index === index)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** What one stage may hand the next as it does any value of its own. */
+const HANDED = /** @type {ReadonlySet<number>} */ (new Set([SYSTEM_VALUE.UNDEFINED, SYSTEM_VALUE.CLIP_DISTANCE,
+    SYSTEM_VALUE.CULL_DISTANCE, SYSTEM_VALUE.VERTEX_ID, SYSTEM_VALUE.PRIMITIVE_ID,
+    SYSTEM_VALUE.INSTANCE_ID, SYSTEM_VALUE.IS_FRONT_FACE]));
 const ROUTES = Object.freeze(/** @type {Record<number, string>} */ ({
     [SYSTEM_VALUE.RENDER_TARGET_ARRAY_INDEX]: 'rtLayer',
     [SYSTEM_VALUE.VIEWPORT_ARRAY_INDEX]: 'rtViewport',
@@ -3713,6 +3815,7 @@ export const ownEntries = (shader, visibility)=>declarations(shader, 0, visibili
  * @param {TranslatedShader} vs
  * @param {TranslatedShader} ps
  * @param {{ targets?: readonly number[], vertexLoad?: VertexLoad, clipDistances?: boolean,
+ *     primitiveIndex?: boolean,
  *     depthBias?: { units: number, slope: number, clamp: number },
  *     vertexPull?: VertexPull, layerPass?: { index: number, count: number },
  *     alphaCoverage?: boolean, sampleCount?: number,
@@ -3739,7 +3842,8 @@ export const ownEntries = (shader, visibility)=>declarations(shader, 0, visibili
  *     fragment's depth (`units` the constant bias already in depth, `slope` the
  *     slope scale, `clamp` the clamp, as Direct3D adds them); not where the pixel
  *     shader writes its depth, which no bias touches. `clipDistances`: the device clips
- *     by the distances a vertex writes (WebGPU's `clip-distances`).
+ *     by the distances a vertex writes (WebGPU's `clip-distances`). `primitiveIndex`: it numbers
+ *     a draw's primitives for the fragment stage (`primitive-index`).
  * @returns {LinkedProgram}
  */
 export function linkProgram(vs, ps, options = {}){
@@ -3861,7 +3965,11 @@ export function linkProgram(vs, ps, options = {}){
                     into.push(`bitcast<f32>(${value}.${COMPONENT[c]})`);
                 }
             }
-            continue;
+            // Read by the pixel shader, it is handed on as well.
+            if (!readsSystem(ps, element.systemValue, element.index))
+            {
+                continue;
+            }
         }
         if (element.systemValue === SYSTEM_VALUE.POSITION)
         {
@@ -3878,7 +3986,7 @@ export function linkProgram(vs, ps, options = {}){
             routes.set(route, `${value}.${COMPONENT[firstComponent(element.mask)]}`);
             continue;
         }
-        if (element.systemValue !== SYSTEM_VALUE.UNDEFINED)
+        if (!HANDED.has(element.systemValue))
         {
             unsupported.push(`vertex output system value ${element.systemValue}`);
             continue;
@@ -3946,6 +4054,11 @@ export function linkProgram(vs, ps, options = {}){
     }
     travelling(culls.map(value=>`select(0.0, 1.0, ${value} >= 0.0)`), 'cullKept',
         '$ == vec4<f32>(0.0)');
+    const patch = options.vertexLoad?.primitive;
+    if (patch && readsSystem(ps, SYSTEM_VALUE.PRIMITIVE_ID, 0))
+    {
+        routes.set('primitive', patch);
+    }
     // The layer and viewport a primitive goes to, from its first vertex as
     // Direct3D takes them from its leading one. WebGPU draws a pass into one
     // layer through one viewport, so a draw that routes primitives is drawn
@@ -3984,6 +4097,9 @@ export function linkProgram(vs, ps, options = {}){
     }
     /** The pixel stage's member each location arrives as. @type {Map<number, string>} */
     const arrived = new Map();
+    /** What the pixel shader reads and no stage before it writes. @type {string[]} */
+    const unwritten = [];
+    let numbered = false;
     for (const element of ps.inputs)
     {
         if (element.register >= ps.inputRegisters)
@@ -3997,10 +4113,30 @@ export function linkProgram(vs, ps, options = {}){
             psLoad.push(`    ${name} = bitcast<${REG}>(in.${name});`);
             continue;
         }
-        if (element.systemValue === SYSTEM_VALUE.IS_FRONT_FACE)
+        const passed = varyings.has(semanticKey(element));
+        const lane = COMPONENT[firstComponent(element.mask)];
+        if (element.systemValue === SYSTEM_VALUE.IS_FRONT_FACE && !passed)
         {
             psIn.push(`    @builtin(front_facing) ${name}: bool,`);
-            psLoad.push(`    ${name}.x = select(0u, 0xffffffffu, in.${name});`);
+            psLoad.push(`    ${name}.${lane} = select(0u, 0xffffffffu, in.${name});`);
+            continue;
+        }
+        if (element.systemValue === SYSTEM_VALUE.PRIMITIVE_ID && !passed)
+        {
+            if (routes.has('primitive'))
+            {
+                psLoad.push(`    ${name}.${lane} = in.primitive;`);
+            }
+            else if (options.primitiveIndex)
+            {
+                numbered = true;
+                psIn.push(`    @builtin(primitive_index) ${name}: u32,`);
+                psLoad.push(`    ${name}.${lane} = in.${name};`);
+            }
+            else
+            {
+                unsupported.push('SV_PrimitiveID in a pixel shader without primitive-index');
+            }
             continue;
         }
         // Reading it runs the shader once a sample, in WebGPU as in Direct3D.
@@ -4018,7 +4154,7 @@ export function linkProgram(vs, ps, options = {}){
                 routes.has(route) ? `in.${route}` : '0u'};`);
             continue;
         }
-        if (element.systemValue !== SYSTEM_VALUE.UNDEFINED)
+        if (!HANDED.has(element.systemValue))
         {
             unsupported.push(`pixel input system value ${element.systemValue}`);
             continue;
@@ -4030,10 +4166,10 @@ export function linkProgram(vs, ps, options = {}){
         {
             // An input the shader never reads (its signature's read mask
             // empty) needs no output; one it reads where the vertex shader
-            // wrote nothing reads as zero, and the pair says why.
+            // wrote nothing reads as zero, and that is said.
             if (element.readWriteMask !== 0)
             {
-                unsupported.push(`pixel input ${semanticKey(element)} has no vertex output`);
+                unwritten.push(semanticKey(element));
             }
             continue;
         }
@@ -4215,8 +4351,10 @@ export function linkProgram(vs, ps, options = {}){
         early.push(`    if (!(in.${member}.z ${compare} textureLoad(earlyDepth,`
             + ` vec2<i32>(in.${member}.xy), 0))) { discard; }`);
     }
+    const enabled = options.dualSource ? ['enable dual_source_blending;'] : [];
+    numbered && enabled.push('enable primitive_index;');
     const fragment = [
-        ...(options.dualSource ? ['enable dual_source_blending;'] : []),
+        ...enabled,
         'diagnostic(off, derivative_uniformity);',
         ...(ps.rasterizerSamples ? [`const rasterSamples: u32 = ${options.sampleCount ?? 1}u;`]
             : []),
@@ -4243,6 +4381,7 @@ export function linkProgram(vs, ps, options = {}){
         attributes,
         targets,
         unsupported,
+        unwritten,
     };
 }
 
@@ -4834,6 +4973,8 @@ export function linkGeometryDraw(gs, stage, stream, ps, options = {}){
  * @property {string[]} text    Module-scope declarations the load reads.
  * @property {string} params    The vertex entry point's parameters.
  * @property {string[]} load    Statements filling the stage's registers.
+ * @property {string} [primitive]  The primitive the vertex is of, where what is drawn is not
+ *                              what the program has: a patch.
  */
 
 /** @param {number} mask @returns {number} */
@@ -5135,6 +5276,7 @@ export function linkDomain(ds, dsContainer, ps, hull, stage, options = {}){
         text: load.text,
         params: '@builtin(vertex_index) dsVertex: u32',
         load: load.load,
+        primitive: 'primitiveId',
     } });
 }
 
