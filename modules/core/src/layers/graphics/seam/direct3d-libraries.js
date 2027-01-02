@@ -22,6 +22,7 @@ import { IID_IDirectDraw7, IID_IDirectDrawClipper } from './iids.js';
 import { createFields, D3DCAPS8 } from './structs.js';
 import { createShaderValidator } from './shader-validator.js';
 import { createFocusWindows } from './focus.js';
+import { createRingNames } from './ring-names.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
 import { once } from '../../../system/once.js';
@@ -75,7 +76,7 @@ export function createDirect3DLibraries(services){
         deactivations, now, waitUntil, presented, refresh, onModeSet, phases, ringBytes, guestTraps,
         lockTouches,
         pointerSize, floatResult, user32, procedure, answering, cover, schedule, guestCode,
-        guestCode9, privateHeap, shownIn, created } = services;
+        guestCode9, privateHeap, shownIn, created, namesRoom } = services;
     const fields = createFields(memory);
 
     /**
@@ -196,8 +197,11 @@ export function createDirect3DLibraries(services){
         ? createFocusWindows({ user32, procedure, cover, states: DEVICE_STATE, currentThread,
             answering })
         : null;
+    /** One table for them all: a pointer is one object's whichever version's device names it. */
+    const ringNames = createRingNames({ publisher, room: namesRoom });
     const d3d8 = once(()=>createDirect3D8Seam({
-        publisher, memory, screen, allocate: guestAllocate, free, allocateCode: guestAllocateCode,
+        publisher, ringNames, memory, screen, allocate: guestAllocate, free,
+        allocateCode: guestAllocateCode,
         privateHeap,
         lockTouches,
         traps: new Set(guestTraps), divergence, cursor, placeCursor, cursorAt, resolution,
@@ -208,7 +212,7 @@ export function createDirect3DLibraries(services){
         currentThread, card: graphics.card(),
     }));
     const d3d9 = once(()=>createDirect3D9Seam({
-        publisher, memory, screen, divergence, cursor, placeCursor, cursorAt, resolution,
+        publisher, ringNames, memory, screen, divergence, cursor, placeCursor, cursorAt, resolution,
         privateHeap,
         windowClientSize, windowShown, shownIn, gdi, now,
         devicePublished: pointer=>vtableDecoy(pointer),
@@ -221,7 +225,7 @@ export function createDirect3DLibraries(services){
         card: graphics.card(),
     }));
     const d3d7 = once(()=>createDirect3D7Seam({
-        publisher, memory, render, callGuest, currentThread, scratch, divergence,
+        publisher, ringNames, memory, render, callGuest, currentThread, scratch, divergence,
         allocate: guestAllocate, free, allocateCode: guestAllocateCode, traps: new Set(guestTraps),
         ringBytes,
     }));
@@ -601,5 +605,7 @@ export function createDirect3DLibraries(services){
             .find(pacing=>pacing && pacing.presents > 0) ?? null,
         shadow: ()=>d3d9.made()?.shadow() ?? d3d8.made()?.shadow() ?? null,
         screenHeld: ()=>focus?.screen() ?? 0,
+        /** How the objects the command rings named were found. */
+        ringNames: ringNames.told,
     };
 }

@@ -17,11 +17,13 @@ const compare = ['never', 'less', 'equal', 'less-equal',
     'greater', 'not-equal', 'greater-equal', 'always'];
 const blendFactors = ['zero', 'one', 'src', 'one-minus-src', 'src-alpha', 'one-minus-src-alpha',
     'dst-alpha', 'one-minus-dst-alpha', 'dst', 'one-minus-dst', 'src-alpha-saturated', 'constant',
-    'one-minus-constant'];
+    'one-minus-constant', 'src1', 'one-minus-src1', 'src1-alpha', 'one-minus-src1-alpha'];
 const blendOps = [null, 'add', 'min', 'max', 'subtract', 'reverse-subtract'];
-/** @param {number} factors @param {number} op */
+/** Bits 8 and 9 of a lone target's: a factor's fifth (`renderer.rs` factors).
+ * @param {number} factors @param {number} op */
 const component = (factors, op)=>({
-    srcFactor: blendFactors[factors & 15], dstFactor: blendFactors[factors>>>4 & 15],
+    srcFactor: blendFactors[factors & 15 | factors >>> 4 & 16],
+    dstFactor: blendFactors[factors >>> 4 & 15 | factors >>> 5 & 16],
     operation: blendOps[op & 7],
 });
 /** @type {any} */
@@ -224,7 +226,8 @@ export function createDevice(services, s, f, wasm, holder){
     wasm.encoder_init(plan, batchIndices);
     /** @param {string} name */
     const can = name=>gpu.features?.has(name) ?? false;
-    wasm.device_can(['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable']
+    wasm.device_can(['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable',
+        'dual-source-blending']
         .reduce((bits, name, k)=>bits | Number(can(name)) << k, 0));
     wasm.attach_buffers(s.byteOffset, plan);
     if (services.inThread)
@@ -993,6 +996,23 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         ] });
         pixelCopy = { image, table, group };
     }
+    /** The layout of what a pipeline reads: its uniforms and its textures.
+     * @param {any} linked @param {number} visibility */
+    function readLayout(linked, visibility){
+        /** @type {any[]} */
+        const entries = [{ binding: 0, visibility, buffer: { type: 'uniform',
+            hasDynamicOffset: true, minBindingSize: linked.bytes } }];
+        for (const { unit, encoded, target: targetHere } of linked.textures)
+        {
+            const [sampleType, type] = encoded & COMPARE_KEY ? ['depth', 'comparison']
+                : encoded & DEPTH_KEY ? ['unfilterable-float', 'non-filtering']
+                    : [NUMBERS[encoded >>> 26 & 3], 'filtering'];
+            entries.push({ binding: 1+2*unit, visibility,
+                texture: { viewDimension: targetHere, sampleType } },
+            { binding: 2+2*unit, visibility, sampler: { type } });
+        }
+        return gpu.createBindGroupLayout({ entries });
+    }
     /** @param {any} id */
     function createPipeline(id){
         const points = !!(s[P+7]&8);
@@ -1024,19 +1044,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const slot = run.place(SLOT_WORDS*4, ROOM);
         const linked = translate(slot);
         const module = gpu.createShaderModule({ code: linked.code });
-        /** @type {any[]} */
-        const entries = [{ binding: 0, visibility: 3, buffer: { type: 'uniform',
-            hasDynamicOffset: true, minBindingSize: linked.bytes } }];
-        for (const { unit, encoded, target: targetHere } of linked.textures)
-        {
-            const [sampleType, type] = encoded & COMPARE_KEY ? ['depth', 'comparison']
-                : encoded & DEPTH_KEY ? ['unfilterable-float', 'non-filtering']
-                    : [NUMBERS[encoded >>> 26 & 3], 'filtering'];
-            entries.push({ binding: 1+2*unit, visibility: 3,
-                texture: { viewDimension: targetHere, sampleType } },
-            { binding: 2+2*unit, visibility: 3, sampler: { type } });
-        }
-        const group = gpu.createBindGroupLayout({ entries });
+        const group = readLayout(linked, 3);
         /** @param {any} at */
         const face = at=>s[at] ? { compare: compare[s[at]-512],
             failOp: operation[s[at+4]], depthFailOp: operation[s[at+5]],
@@ -1046,12 +1054,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             /** @type {any} */
             const into = { format: NAMES.format[targetForms >> 6*k & 63],
                 writeMask: colorPlan >> (4*k) & 15 };
-            if (colorPlan & (1 << (16+k)))
-            {
-                const ops = s[P+2] >>> (1+6*k);
-                into.blend = { color: component(s[P+4] >>> (8*k), ops),
-                    alpha: component(s[P+15] >>> (8*k), ops >>> 3) };
-            }
+            const ops = s[P+2] >>> (1+6*k);
+            const lone = colourPass.length === 1 ? 0x3ff : 255;
+            into.blend = colorPlan & 1 << 16+k ? { color: component(s[P+4] >>> 8*k & lone, ops),
+                alpha: component(s[P+15] >>> 8*k & lone, ops >>> 3) } : undefined;
             return into;
         });
         const bindGroupLayouts = [group];
@@ -1442,20 +1448,17 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         }
     }
 
-    // Compute uses GL's own store objects. Upgrade vertex/index-only buffers
-    // on first use, copying on the queue to preserve earlier GPU writes.
-    const kernels = new Map();
     /** What a word says of an image (`glsl_kept.rs`). @param {number} word */
     const shownAs = word=>({ format: NAMES.format[word >> 8 & 127],
         dimension: NAMES.viewDimension[word >> 16 & 15] });
     /** The layout of a group of what a stage writes. @param {number[]} words
-     * @param {number} visibility @param {any[]} [more] */
-    const storeLayout = (words, visibility, more = [])=>gpu.createBindGroupLayout({
+     * @param {number} visibility */
+    const storeLayout = (words, visibility)=>gpu.createBindGroupLayout({
         entries: [...words.map(word=>({ binding: word & 255, visibility, ...word >> 8
             ? { storageTexture: { format: shownAs(word).format,
                 viewDimension: shownAs(word).dimension,
                 access: ['read-only', 'write-only', 'read-write'][word >> 20] } }
-            : { buffer: { type: 'storage' } } })), ...more] });
+            : { buffer: { type: 'storage' } } }))] });
     /** An image a shader may write, for no key a texel nothing keeps. @param {number} word
      * @param {number} key @param {number} mip @param {number} layers */
     function writableImage(word, key, mip, layers){
@@ -1498,39 +1501,28 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     });
     /** Those of the one draw that waits. @type {any} */
     let writtenHere = null;
-    /** @param {any} w @param {number} i @param {any} indirect */
-    function compute(w, i, indirect){
-        early('before compute');
-        const key = w[i+5];
-        let pipeline = kernels.get(key);
-        if (!pipeline)
-        {
-            const code = utf8.decode(new Uint8Array(run.memory.buffer, w[i+3], w[i+4]).slice());
-            const module = gpu.createShaderModule({ code, label: 'gl-rust:compute' });
-            const group = storeLayout([...Array(w[i+8]).keys()], 4, w[i+7]
-                ? [{ binding: 8, visibility: 4, buffer: { type: 'uniform' } }] : []);
-            const layout = gpu.createPipelineLayout({ bindGroupLayouts: [group] });
-            pipeline = { group, native: gpu.createComputePipeline({ label: 'gl:compute', layout,
-                compute: { module, entryPoint: 'computeMain' } }) };
-            if (kernels.size >= 32)
-            {
-                kernels.delete(kernels.keys().next().value);
-            }
-            kernels.set(key, pipeline);
-        }
-        const entries = storeEntries(w, i+9, w[i+8]);
-        if (w[i+7])
-        {
-            const size=w[i+7];
-            const data=gpu.createBuffer({ size, usage: 72 });
-            queue.writeBuffer(data, 0, new Uint8Array(run.memory.buffer, w[i+6], size));
-            retired.push(data);
-            entries.push({ binding: 8, resource: { buffer: data } });
-        }
-        const grid=indirect ? writable(w[i]) : null;
-        const computePass=commands().beginComputePass();
-        computePass.setPipeline(pipeline.native);
-        computePass.setBindGroup(0, gpu.createBindGroup({ layout: pipeline.group, entries }));
+    /** A compute program's pipeline, among those of draws. @param {number} id */
+    function createKernel(id){
+        const slot = run.place(SLOT_WORDS*4, ROOM);
+        const linked = translate(slot);
+        const group = readLayout(linked, 4);
+        const written = linked.written.length ? storeLayout(linked.written, 4) : null;
+        pipelines.set(id, { ...linked, slot, group, written, handle: gpu.createComputePipeline({
+            layout: gpu.createPipelineLayout({
+                bindGroupLayouts: written ? [group, written] : [group] }),
+            compute: { module: gpu.createShaderModule({ code: linked.code,
+                label: 'gl-rust:compute' }), entryPoint: 'computeMain' } }) });
+        return slot;
+    }
+    /** @param {any} w @param {number} i @param {number} id @param {number} bound */
+    function compute(w, i, id, bound){
+        const kernel = pipelines.get(id);
+        const grid = w[i+4] ? writable(w[i]) : null;
+        const computePass = commands().beginComputePass();
+        computePass.setPipeline(kernel.handle);
+        offsets[0] = w[i+3];
+        computePass.setBindGroup(0, groupFor(bound), offsets, 0, 1);
+        kernel.written && computePass.setBindGroup(1, writtenHere);
         grid ? computePass.dispatchWorkgroupsIndirect(grid, w[i+1])
             : computePass.dispatchWorkgroups(w[i], w[i+1], w[i+2]);
         computePass.end();
@@ -1827,7 +1819,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     }
                     break;
                 case 95: transferBytes(w[i], w[i+1], w[i+2], w[i+3], w[i+4]); break;
-                case 94: compute(w, i, mode); break;
+                case 94: compute(w, i, length, mode); break;
                 case 97:
                     writtenHere = gpu.createBindGroup({ layout: pipelines.get(mode).written,
                         entries: storeEntries(w, i, length) });
@@ -2003,7 +1995,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     leaveStore(length);
                     storesFor(length).delete(length);
                     break;
-                case 13: return createPipeline(mode);
+                case 13: return s[P+7] & 2048 ? createKernel(mode) : createPipeline(mode);
                 case 14: bind(pipelines.get(length), mode); break;
                 case 15: groups.clear(); break;
                 case 55: createTransfer(i*4+mode, length); break;

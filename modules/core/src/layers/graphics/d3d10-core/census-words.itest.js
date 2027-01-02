@@ -36,7 +36,7 @@ const { VERTEX_BUFFER, CONSTANT_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
     DEPTH_STENCIL } = D3D10_BIND;
 const { STAGING } = D3D10_USAGE;
 const UNORDERED = 0x80, INDIRECT = 0x10, READ = 0x20000, SHARED = 2;
-const { R8G8B8A8_UNORM, R32_UINT, R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
+const { R8G8B8A8_UNORM, R32_UINT, R32_FLOAT, R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
     BC1_UNORM, R32G32B32A32_FLOAT } = DXGI_FORMAT;
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
@@ -153,8 +153,11 @@ const PROGRAMS = {
         world.device.Draw(3, 0);
     },
     'a view as DXGI format': world=>{
-        world.made('CreateShaderResourceView', world.texture(R32_TYPELESS, SHADER_RESOURCE),
-            { Format: R32_UINT, ViewDimension: 4, MostDetailedMip: 0, MipLevels: 1 });
+        // Of many samples, which a GPU carries into no texture of a second format.
+        const texture = world.texture(R32_TYPELESS, SHADER_RESOURCE | RENDER_TARGET,
+            { SampleDesc: { Count: 4, Quality: 0 } });
+        [R32_FLOAT, R32_UINT].forEach(Format=>world.made('CreateShaderResourceView', texture,
+            { Format, ViewDimension: 6 }));
     },
     'a texture of format': world=>{
         world.texture(BC1_UNORM, SHADER_RESOURCE);
@@ -218,8 +221,6 @@ const PROGRAMS = {
 };
 /** What the census does not tell yet, and why. One it learns to tell leaves this list. */
 const UNTOLD = {
-    'a draw whose counts a buffer has': 'the JavaScript reads the counts and draws by them, so the'
-        + ' core beside it is given a plain draw',
     'a buffer bound as constants and made for something else': 'the JavaScript stops at the draw'
         + ' before the core is given it',
 };

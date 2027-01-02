@@ -374,7 +374,9 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
          * @param {boolean} [request.inherited]  The open is one a process was
          *     handed by another, the same file it already holds: no new terms
          *     are agreed, so none are checked.
-         * @returns {FileHandle}
+         * @param {boolean} [request.asksWhetherThere]  A file that is not there is answered
+         *     `undefined`, not thrown: half of a game's opens are of names it only tries.
+         * @returns {FileHandle | undefined}
          */
         open(request){
             const { tree, key, components, access } = request;
@@ -422,6 +424,11 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
                 if (!existing && (disposition === Disposition.OPEN_EXISTING
                     || disposition === Disposition.TRUNCATE_EXISTING))
                 {
+                    if (request.asksWhetherThere)
+                    {
+                        sharing.release(token);
+                        return undefined;
+                    }
                     throw fsError(ErrorCode.NOT_FOUND, `No file at "${components.join('\\')}"`);
                 }
                 entry = existing ?? tree.createFile(components);

@@ -17,11 +17,13 @@ pub const DRAW: u32 = 1102;
 pub enum Listed {
     DrawBuffers, ClearBuffer, Uniform, Subroutines, Feedback, Attribute, Packed, RestartIndex,
     PixelZoom, PixelTransfer, PixelMap, Stipple, Bitmap, CopyPixels, DrawPixels,
+    Blocks, TextureParameter,
 }
 use Listed::*;
-const ALL: [Listed; 15] = [
+const ALL: [Listed; 17] = [
     DrawBuffers, ClearBuffer, Uniform, Subroutines, Feedback, Attribute, Packed, RestartIndex,
     PixelZoom, PixelTransfer, PixelMap, Stipple, Bitmap, CopyPixels, DrawPixels,
+    Blocks, TextureParameter,
 ];
 
 /// A double as two words of a call.
@@ -77,6 +79,15 @@ pub unsafe fn again(s: &mut State, call: u32, p: &[u32]) -> bool {
             0 => return false,
             2 => glsl::lose("glCopyPixels of depth or stencil in a display list copied nothing"),
             _ => (),
+        },
+        TextureParameter => return texture::set_texture_parameter(s, p[0], p[1], false, p[2] != 0,
+            p[3] as usize, n(4), n(6), n(8), n(10)),
+        Blocks => {
+            s[framebuffer::IMAGE_HERE] = 1;
+            let data = if p.len() > 12 { p[12..].as_ptr() as u32 } else { 0 };
+            texture::compressed_volume(s, p[0], p[1], p[2], p[3], p[4], p[5], p[6], data, p[7] != 0,
+                p[8], p[9], p[10], p[11] != 0);
+            s[framebuffer::IMAGE_HERE] = 0;
         },
         DrawPixels => match buffer::pixels::draw_pixels(s, p[0] as i32, p[1] as i32, p[2],
             p[4..].as_ptr().cast(), p[3] as usize) {

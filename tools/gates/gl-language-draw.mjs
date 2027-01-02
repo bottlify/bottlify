@@ -248,7 +248,8 @@ function setUp({ gl, texels: given, store }){
 /** A program linked, or null. @param {any} gl @param {any} c */
 function link(gl, c){
     const program = gl.glCreateProgram();
-    for (const [type, source] of [[GL.VERTEX_SHADER, c.vertex], [GL.FRAGMENT_SHADER, c.fragment]])
+    for (const [type, source] of [[GL.VERTEX_SHADER, c.vertex],
+        [GL.FRAGMENT_SHADER, c.fragment], [GL.COMPUTE_SHADER, c.compute]])
     {
         if (!source)
         {
@@ -274,7 +275,8 @@ function fill(gl, c, program){
     {
         const { name, type, size } = gl.glGetActiveUniform(program, k);
         const at = gl.glGetUniformLocation(program, name);
-        if (at < 0)
+        // One of the case's own has its unit by its layout.
+        if (at < 0 || (c.compute && name === 'own'))
         {
             continue;
         }
@@ -320,7 +322,8 @@ function fill(gl, c, program){
             gl.uniform(at, size, whole(n).map(Math.abs), 'u', n);
         }
     }
-    const blocks = gl.glGetProgramiv(program, GL.ACTIVE_UNIFORM_BLOCKS)[0];
+    // One of a case that writes has its point by its layout.
+    const blocks = c.written ? 0 : gl.glGetProgramiv(program, GL.ACTIVE_UNIFORM_BLOCKS)[0];
     for (let k = 0; k < blocks; k++)
     {
         gl.glUniformBlockBinding(program, k, k & 1);
@@ -352,9 +355,11 @@ function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
 
 /**
  * The same of a map of depths, drawn as a program draws one: each layer or face cleared a row at a
- * time. @param {Side} side @param {{ sampler: number, target: number, layers: number }} of
+ * time. Of a side that is to (`listed`), `given` by the program instead: whole, by a part after the
+ * whole or by a list. @param {Side} side
+ * @param {{ sampler: number, target: number, layers: number, given?: string }} of
  */
-function bindDepths({ gl }, { sampler, target, layers }){
+function bindDepths({ gl, texels, listed }, { sampler, target, layers, given }){
     const [depth, cube] = [GL.DEPTH_COMPONENT, target === GL.TEXTURE_CUBE_MAP];
     const [own] = gl.glGenTextures(1);
     const [buffer] = gl.glGenFramebuffers(1);
@@ -368,7 +373,38 @@ function bindDepths({ gl }, { sampler, target, layers }){
         gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, DEPTH_24, 4, 4, 0, depth,
             GL.UNSIGNED_INT, null);
     }
-    cube || gl.glTexImage3D(target, 0, DEPTH_24, 4, 4, layers, 0, depth, GL.UNSIGNED_INT, null);
+    const stencilled = given === 'whole, with stencils';
+    const [internal, format, type] = stencilled ? [GL.DEPTH24_STENCIL8, GL.DEPTH_STENCIL,
+        GL.UNSIGNED_INT_24_8] : [DEPTH_24, depth, GL.UNSIGNED_INT];
+    const own3D = (/** @type {any} */ bytes)=>gl.glTexImage3D(target, 0, internal, 4, 4, layers,
+        0, format, type, bytes);
+    if (given && listed)
+    {
+        const value = (/** @type {number} */ k)=>
+            ((k >> 2 & 3) + (k >> 4)) % 5 / 5 + 0.1;
+        const words = Uint32Array.from({ length: layers * 16 }, (_, k)=>
+            (stencilled ? Math.round(value(k) * 0xffffff) * 256 + 9 : value(k) * 0xffffffff));
+        const first = given === 'by a part' ? 16 : 0;
+        const bytes = ()=>texels(new Uint8Array(words.buffer, first * 4));
+        const inList = given === 'by a list';
+        first && own3D(texels(new Uint8Array(words.length * 4)));
+        inList && gl.glNewList(79, GL.COMPILE);
+        first ? gl.glTexSubImage3D(target, 0, 0, 0, 1, 4, 4, layers - 1, format, type, bytes())
+            : own3D(bytes());
+        if (inList)
+        {
+            gl.glEndList();
+            texels(new Uint8Array(words.length * 4));
+            gl.glCallList(79);
+            gl.glDeleteLists(79, 1);
+        }
+        first && gl.glTexSubImage3D(target, 0, 0, 0, 0, 4, 4, 1, format, type,
+            texels(new Uint8Array(words.buffer, 0, 64)));
+        gl.glActiveTextureARB(GL.TEXTURE0);
+        gl.glDeleteFramebuffers([buffer]);
+        return ()=>gl.glDeleteTextures([own]);
+    }
+    cube || own3D(null);
     gl.glActiveTextureARB(GL.TEXTURE0);
     gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
     gl.glDrawBuffer(GL.NONE);
@@ -540,6 +576,7 @@ function bindWritten({ gl, store }){
     // Apart, as WebGPU writes no byte through two bindings.
     gl.glBindBufferRange(SHADER_STORAGE_BUFFER, 0, buffer, 0, 512);
     gl.glBindBufferRange(ATOMIC_COUNTER_BUFFER, 0, buffer, 512, 512);
+    gl.glBindBufferRange(GL.UNIFORM_BUFFER, 5, buffer, 512, 512);
     return ()=>{
         const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
             fragment: `#version 430 compatibility
@@ -554,6 +591,7 @@ function bindWritten({ gl, store }){
         gl.glDeleteProgram(shows);
         gl.glBindBufferBase(SHADER_STORAGE_BUFFER, 0, 0);
         gl.glBindBufferBase(ATOMIC_COUNTER_BUFFER, 0, 0);
+        gl.glBindBufferBase(GL.UNIFORM_BUFFER, 5, 0);
         gl.glDeleteBuffersARB([buffer]);
     };
 }
@@ -755,13 +793,14 @@ async function drawn(side, c){
     gl.glEnable(GL.DEPTH_TEST);
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
-    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side)
-        : c.image ? bindImage(side, c.image) : null;
+    const image = c.image ? bindImage(side, c.image) : null;
+    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
     const corner = gl.glGetAttribLocation(program, 'corner');
     const listed = c.listed && side.listed;
     listed && gl.glNewList(78, GL.COMPILE);
-    c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(side, program, c.arrays)
-        : triangles(gl, c.points, corner);
+    c.compute ? gl.glDispatchCompute(4, 4, 1)
+        : c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(side, program, c.arrays)
+            : triangles(gl, c.points, corner);
     if (listed)
     {
         gl.glEndList();

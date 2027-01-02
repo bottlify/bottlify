@@ -21,6 +21,9 @@ export const C_STATICS = 12288;
 export const C_STACK = 8192;
 export const OWN_BYTES = C_STATICS + 64;
 
+/** It keeps none. */
+export const MANY_RECORDS = 0, MANY_RECORDS_BYTES = 0;
+
 /** @param {number} own */
 export const placesOf = own=>{
     const data = Math.ceil(own / 64) * 64;

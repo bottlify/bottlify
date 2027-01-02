@@ -32,7 +32,9 @@ import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runt
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 import { CallStack } from './runtime/state-places.js';
-import { BUILDS, OWN_BYTES, placesOf } from './interp-builds.js';
+import { BUILDS, MANY_RECORDS, MANY_RECORDS_BYTES, OWN_BYTES, placesOf } from './interp-builds.js';
+
+export { MANY_RECORDS_BYTES };
 import { INSTRUCTION_BYTES, instructionBy } from './instruction-reader.js';
 
 /** How a run of the tier ended. `run_machine.rs` has the same numbers. */
@@ -439,6 +441,12 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 words: new Int32Array(buffer, words, Rounds.WORDS), slices };
         },
         instructionsRead: ()=>view.getUint32(index + 8, true),
+        readAgain: ()=>(hot?.readAgain?.() ?? 0) >>> 0,
+        useRecords(at){
+            hot ?? instantiate();
+            const { records = 0, count } = placesOf(area + TIER_OWN_AT);
+            hot.configureRecords(place(at === 0 ? records : at), at === 0 ? count : MANY_RECORDS);
+        },
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
         hotStarts: {
             still(address){

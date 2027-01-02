@@ -283,7 +283,9 @@ Joliet specification.
   `microsoft/DirectX-Specs`, `d3d/archive/images/d3d11/`); the specification (11.7.1) names it the
   exact description of the stage
 - Location in this repository: `modules/core/src/layers/graphics/d3d10/tessellator.js`, its
-  hardware class (`CHWTessellator`) translated into JavaScript; and
+  hardware class (`CHWTessellator`) translated into JavaScript;
+  `modules/core/src/layers/graphics/d3d10/tessellator-rust/`, that translation carried over to
+  Rust; and
   `modules/core/src/layers/graphics/d3d10/tess-corpus.json.gz`, the reference's own output for a
   seeded set of patches (`tools/generators/tess-corpus.mjs`), which the translation is tested against. The
   reference's sources are not in this repository.

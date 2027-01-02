@@ -238,10 +238,20 @@ place, a look left out, a range one byte short.
 - The ring full: the program waits for `READ`, not for a playing. That wait is counted beside the lock's.
 - The step is given up if the buffers that go back to being lent carry most of the draws in either game.
 
-**In what order.** The table by pointer, with the walk its first reader, and the records' lengths checked
-by the walk: no JavaScript goes over each record then. `READ` and the records of Unlock, while the engine
-still sends all, so that both are compared in a game. The worker reading, and the engine sending only what
-crosses. Each can be the last.
+**The table by pointer** (built 2027-01-01, `seam/ring-names.js`, `names` in `remote/walk-rust/lib.rs`). A
+table of 8,192 pointers in the run's memory: the place a pointer is at is its object's number. One pass in
+Rust finds the numbers of a run's objects, and stops at a pointer it has not, which the host looks up once.
+The entry goes as the publisher forgets the pointer. In the bench of the walk (2,400 draws a frame, node
+24.24.0, five pairs a stream, medians) the engine's frame went from 2.28 ms to 1.78 (mixed), 2.27 to 1.76
+(shader), 2.02 to 1.50 (still) and 5.21 to 4.78 (appended). The same table in JavaScript was within a tenth
+of it: the form is what paid. No game is measured yet; the report says how many were found so (`ringNames`).
+
+Not done: the worker is still sent its own numbers, one list a run (`list` in `remote/wire.js`), and the
+records' lengths are still read in JavaScript as the ring is taken (`lengthAt` in `seam/shadow.js`).
+
+**In what order.** The records' lengths checked by the same pass: no JavaScript goes over each record
+then. `READ` and the records of Unlock, while the engine still sends all, so that both are compared in a
+game. The worker reading, and the engine sending only what crosses. Each can be the last.
 
 ## How the graphics thread waits
 

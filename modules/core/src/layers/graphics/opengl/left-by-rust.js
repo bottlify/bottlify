@@ -35,8 +35,7 @@ export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
 export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
-const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
-    ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
+const WHOLE = /** @type {const} */ ([['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
     ['feedback', 'transform feedback']]);
 
 /**
@@ -57,13 +56,6 @@ export function leftByRust(linked, spirv = false){
         if (Array.isArray(one) ? one.length > 0 : one)
         {
             return words;
-        }
-    }
-    for (const { index } of linked.outputs)
-    {
-        if (index === 1)
-        {
-            return 'a second source of blending';
         }
     }
     for (const { stages } of linked.storageBlocks ?? [])
