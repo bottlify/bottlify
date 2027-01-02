@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     checkAddresses, checkReturns, checkText, cutAddresses, cutsIn, checkTableCuts,
-    routineCuts, wideCalls, wideMethods,
+    reachCuts, routineCuts, wideCalls, wideMethods,
 } from './check-wide-arguments.mjs';
 import {
     layoutOf, namesOf, outsOf, pointersOf, resultOf, returnsPointer,
@@ -321,4 +321,17 @@ test('a method given eight bytes by value is given them as the width passes them
     assert.deepEqual(names('callMethod(stream, SLOT.STREAM_SEEK,\n    [...quad(0), 1, out]);'), []);
     assert.deepEqual(names('callMethod(stream, SLOT.STREAM_READ, [at, 4, out]);'), []);
     assert.equal(wideCalls('method(t, stream, 5, [0, 0, 0, 0]);', methods).unnamed, 1);
+});
+
+test('memory reached or answered by an address\'s low dword is found', ()=>{
+    const cuts = (/** @type {string} */ text)=>reachCuts(text).map(({ cut })=>cut);
+    assert.deepEqual(cuts('guest.set32(out >>> 0, 1);'), ['guest.set32(out >>> 0,']);
+    assert.deepEqual(cuts('text.write((buffer >>> 0) + 2, size, path)'),
+        ['text.write((buffer >>> 0)']);
+    assert.deepEqual(cuts('return at < 0 ? 0 : (start >>> 0) + at * width.unit;'),
+        ['(start >>> 0) + at * width.unit']);
+    assert.deepEqual(cuts('kernel32.GetProcAddress\n    .handler([module, at]) >>> 0'),
+        ['GetProcAddress .handler([module, at]) >>> 0']);
+    assert.deepEqual(cuts('guest.set32(out, size >>> 0); kernel32.GetTickCount.handler([]) >>> 0;'
+        + ' if ((start >>> 0) === 0) width.read(start);'), []);
 });

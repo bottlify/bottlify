@@ -44,6 +44,10 @@
  * Nor is a routine of the program's called at its low dword (`routineCuts`), wherever the
  * call is made: a helper's, or a handler's own.
  *
+ * Nor is memory reached, or a place in it answered, by an address's low dword (`reachCuts`):
+ * StrChr answered the low half of where a 64-bit image's own string has the character. The C++
+ * library's files (`REACH_LATER`) are left out until they are written for both widths.
+ *
  * And a method of the program's called with an integer of eight bytes or a POINT by value (by
  * the headers, com-interfaces.fixture.json) has it as the width passes it: spread out of
  * `quadword` or `pair`, never two dwords in the list (`wideCalls`). A 64-bit stream was sought
@@ -69,6 +73,8 @@ const INTERFACES = new URL('../../modules/core/src/layers/win32/common/com-inter
     import.meta.url);
 /** Methods of interfaces with no header here, named as a wide one is, by file and slot. */
 const NARROW = new Set(['modules/core/src/layers/win32/d3dx10/pump.js Process']);
+/** Visual C++ 6's library, whose objects are still laid out at 32 bits alone. */
+const REACH_LATER = /msvcrt[\\/]msvcp60/;
 /** A name in no case and with no underscores: `DRAG_ENTER` and `DragEnter` are one. */
 const plain = (/** @type {string} */ name)=>name.replace(/_/g, '').toLowerCase();
 
@@ -771,6 +777,25 @@ export function routineCuts(text){
 }
 
 /**
+ * Each place of a source that reaches memory at an address's low dword, answers a place past one
+ * from it, or keeps only the low dword of an address another handler answered.
+ *
+ * @param {string} text
+ * @returns {{ line: number, cut: string }[]}
+ */
+export function reachCuts(text){
+    const shapes = [
+        // guest.u32(at >>> 0), text.write(out >>> 0, ...), writeDwordIf(size >>> 0, ...)
+        /\b(?:guest\.\w+|(?:text|width)\.(?:read|write)\w*|write\w*If|statusBlock)\(\(?[\w.]+ >>> 0[,)]/g,
+        // (pointer >>> 0) + at * width.unit
+        /\([\w.]+ >>> 0\) \+ [^;\n]*\bunit\b/g,
+        /\b(?:GetModuleHandle[AW]|GetProcAddress|LoadLibrary[AW]|GetEnvironmentStringsW|(?:Heap|Local|Global)Alloc|MapViewOfFile|malloc|SafeArrayCreateVector|SysAllocString\w*)\??\.?\s*\.?handler\(\[[^\][;{}]*\]\)+ >>> 0/g,
+    ];
+    return shapes.flatMap(shape=>[...text.matchAll(shape)].map(found=>({
+        line: line0(text, found.index) + 1, cut: found[0].replace(/\s+/g, ' ') })));
+}
+
+/**
  * Where a handler, by its own source (`spec.handler.toString()`, or the text
  * after `handler:`), cuts one of the dwords `named` back to a dword: each read
  * by its parameter's name where it destructures its arguments
@@ -999,6 +1024,11 @@ if (isMain(import.meta.url))
     let unnamed = 0;
     for (const file of sources(src))
     {
+        if (!REACH_LATER.test(file))
+        {
+            failures.push(...reachCuts(readFileSync(file, 'utf8')).map(({ line, cut })=>
+                `${relative(ROOT, file)}:${line} ${cut}: an address is used whole`));
+        }
         const calls = wideCalls(readFileSync(file, 'utf8'), wide);
         unnamed += calls.unnamed;
         const where = relative(ROOT, file).replace(/\\/g, '/');
