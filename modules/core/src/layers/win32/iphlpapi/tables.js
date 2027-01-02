@@ -1399,7 +1399,8 @@ export function createIphlpapiTables(host, model){
             sig: 'DWORD ConvertStringToGuidW(PCWSTR String, GUID *Guid)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
-                const value = wholeAddress(text) === 0 ? '' : guest.wstr(wholeAddress(text), 64 * 2);
+                const at = wholeAddress(text);
+                const value = at === 0 ? '' : guest.wstr(at, 64 * 2);
                 if (!/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i
                     .test(value))
                 {

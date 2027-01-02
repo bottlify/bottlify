@@ -1928,7 +1928,7 @@
    "guest -> host (readMemory)": 4,
    "guest -> host, string": 1,
    "guest read use": 4,
-   "host -> guest (writeMemory)": 22
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/setupapi/properties.js": {
    "block copied (.slice)": 1
