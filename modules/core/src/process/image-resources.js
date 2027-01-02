@@ -18,6 +18,7 @@ import {
 import { bufferReaching } from '@bottlify/cellar';
 import { fileBytes, parsePe, rvaToFileOffset, viewAt } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
+import { decoderFor } from '../system/text.js';
 import { programInPlaceOf } from '../layers/win32/programs/table.js';
 import { RT_MANIFEST, WHOLE_READ_BYTES, fillFileRange, walkFile } from './libraries.js';
 import { supportedOsOf } from '../layers/win32/kernel32/versions.js';
@@ -575,7 +576,7 @@ export function compatibilityOf(executable){
     const at = rvaToFileOffset(image, found.rva);
     const bytes = fileBytes(executable).at(at, found.size);
     const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8';
-    return { supportedOS: supportedOsOf(new TextDecoder(encoding).decode(bytes)), imageVersion };
+    return { supportedOS: supportedOsOf(decoderFor(encoding).decode(bytes)), imageVersion };
 }
 
 /**
