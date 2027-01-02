@@ -70,7 +70,7 @@ const SLOT_NAME = Object.fromEntries(Object.entries(SLOT).map(([name, slot])=>[s
  * into the guest made before the handler has returned fails the test, as the bridge
  * cannot take it.
  *
- * @param {{ files?: Record<string, string>, version?: number,
+ * @param {{ files?: Record<string, string>, held?: Record<string, string>, version?: number,
  *     compiles?: import('../../cache/module.js').CacheSpace,
  *     resource?: import('../common/image-work.js').ResourceReader,
  *     shaderCompiled?: (record: any) => void }} [options]
@@ -134,11 +134,16 @@ function guest(options = {}){
         return out;
     };
 
-    const callGuest = async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{
+    // As the bridge has it: whose call it is can be asked only until the handler returns.
+    const caller = { name: 'caller' };
+    let holding = false;
+    const callGuest = async(/** @type {{ entry: number, args: number[], thread?: any }} */
+        { entry, args, thread })=>{
         if (inHandler)
         {
             throw new Error('a call into the guest before the handler returned');
         }
+        assert.equal(thread, caller, 'a call into the guest names the thread it answers');
         if (entry === INCLUDE_OPEN)
         {
             const [, , name, , dataOut, bytesOut] = args;
@@ -258,6 +263,12 @@ function guest(options = {}){
     /** @type {Map<number, { object: any, iid: string }>} */
     const published = new Map();
     let nextPointer = 0x3000000;
+    /** @param {string} path @param {(bytes: Uint8Array) => number | Promise<number>} use */
+    const withHeldFile = async(path, use)=>{
+        await null;
+        const file = options.held?.[path];
+        return file === undefined ? null : use(Uint8Array.from(file, c=>c.charCodeAt(0)));
+    };
     const host = { compiles: options.compiles ?? freshSpace('d3dx-compiles'),
         images: freshSpace('d3dx-images'),
         guest: guestOver(memory), resource: options.resource,
@@ -269,7 +280,8 @@ function guest(options = {}){
         } },
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             diverged.push(`${api}: ${detail}`),
-        currentThread: ()=>undefined,
+        currentThread: ()=>(inHandler || holding ? caller : undefined),
+        withHeldFile: options.held && withHeldFile,
         shaderCompiled: options.shaderCompiled,
     };
     const fns = /** @type {any} */ (createD3dxFunctions(host, { version: options.version }));
@@ -323,6 +335,21 @@ function guest(options = {}){
         return (await answer) >>> 0;
     };
     /**
+     * The same where the handler may call the guest before it returns, as the bridge lets one
+     * that still holds the processor. @param {string} name @param {number[]} args
+     */
+    const held = (name, args)=>{
+        holding = true;
+        try
+        {
+            return fns[name].handler(args);
+        }
+        finally
+        {
+            holding = false;
+        }
+    };
+    /**
      * A method of an object the layer published, by name.
      *
      * @param {number} pointer @param {string} name @param {...number} args
@@ -341,7 +368,17 @@ function guest(options = {}){
             `${name} takes ${args.length}`);
         if (method.builtin === 'release')
         {
-            await entry.object.lastRelease?.();
+            inHandler = true;
+            let last;
+            try
+            {
+                last = entry.object.lastRelease?.();
+            }
+            finally
+            {
+                inHandler = false;
+            }
+            await last;
             return entry.object.release();
         }
         if (method.builtin === 'addRef')
@@ -398,11 +435,11 @@ function guest(options = {}){
         return { name: name ? text(name) : null, semantic: semantic ? text(semantic) : null, cls,
             type, rows, columns, elements, annotations, members, flags, bytes };
     };
-    return { memory, view, heap, freed, objects, object, device, manager, include, calls, opened,
-        port: host.guest,
+    return { held, memory, view, heap, freed, objects, object, device, manager, include, calls,
+        opened, port: host.guest,
         diverged, fns, fn, call, put, putFloats, putInts, out, u32, floats, ints, text, effect,
         /** A call into the guest made at once, outside any handler. @param {number} entry @param {number[]} args */
-        callGuestNow: (entry, args)=>callGuest({ entry, args }),
+        callGuestNow: (entry, args)=>callGuest({ entry, args, thread: caller }),
         bufferText, bufferBytes, handle, desc, published };
 }
 
@@ -1720,6 +1757,30 @@ test('the FromFile functions read through the host, and say so when there is non
     assert.match(g.diverged.join('\n'), /no file reader/);
 });
 
+test('an effect from a file or a resource read late calls the program on its caller\'s thread',
+    async()=>{
+        const source = '#include "common.fx"\n' + MINIMAL;
+        const bytes = Uint8Array.from(source, c=>c.charCodeAt(0));
+        const g = guest({ files: { 'common.fx': '' }, held: { 'a.fx': source },
+            resource: async()=>bytes });
+        const made = g.out();
+        const file = g.put('a.fx');
+        for (const [name, args] of /** @type {[string, number[]][]} */ ([
+            ['D3DXCreateEffectFromFileA', [g.device, file, 0, g.include, 0, 0, made, 0]],
+            ['D3DXCreateEffectFromFileExA', [g.device, file, 0, g.include, 0, 0, 0, made, 0]],
+            ['D3DXCreateEffectFromResourceA', [g.device, 0, 5, 0, g.include, 0, 0, made, 0]],
+            ['D3DXCreateEffectFromResourceExA',
+                [g.device, 0, 5, 0, g.include, 0, 0, 0, made, 0]],
+            ['D3DXCreateEffectCompilerFromFileA', [file, 0, g.include, 0, made, 0]],
+            ['D3DXCreateEffectCompilerFromResourceA', [0, 5, 0, g.include, 0, made, 0]]]))
+        {
+            g.opened.length = 0;
+            assert.equal(await g.fn(name, ...args), D3D_OK, name);
+            assert.ok(g.u32(made), name);
+            assert.deepEqual(g.opened, ['common.fx'], name);
+        }
+    });
+
 // ---- the model on its own -------------------------------------------------------------
 
 test('the model of an effect: its states resolved, its shaders compiled once each', async()=>{
@@ -2291,9 +2352,8 @@ test('a shader\'s preshader sets the constants it computes, again when a paramet
     const g = guest();
     const bytes = preshaderEffect();
     const effectOut = g.out();
-    // A compiled effect makes its shaders before it awaits anything, as the
-    // bridge lets a handler that still holds the processor; `g.fn` refuses that.
-    assert.equal(await g.fns.D3DXCreateEffect.handler([g.device, g.putInts([...new Uint32Array(
+    // A compiled effect makes its shaders before it awaits anything.
+    assert.equal(await g.held('D3DXCreateEffect', [g.device, g.putInts([...new Uint32Array(
         bytes.buffer)]), bytes.length, 0, 0, 0, 0, effectOut, 0]), D3D_OK);
     const fx = g.u32(effectOut);
     assert.doesNotMatch(g.diverged.join('\n'), /preshader/);
@@ -2368,7 +2428,7 @@ test('a shader an expression picks out of an array is set when another is picked
     const g = guest();
     const bytes = pickingEffect();
     const effectOut = g.out();
-    assert.equal(await g.fns.D3DXCreateEffect.handler([g.device, g.putInts([...new Uint32Array(
+    assert.equal(await g.held('D3DXCreateEffect', [g.device, g.putInts([...new Uint32Array(
         bytes.buffer)]), bytes.length, 0, 0, 0, 0, effectOut, 0]), D3D_OK);
     const fx = g.u32(effectOut);
     const made = g.calls.filter(c=>c.name === 'CreateVertexShader').length;

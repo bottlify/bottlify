@@ -712,7 +712,8 @@ export function createFonts(host, sprites){
      * @param {any} state @param {number} code @param {number[]} outs @param {any} thread
      * @returns {import('./device.js').Steps}
      */
-    const glyphData = function*(state, code, [textureOut, box, cell], thread){
+    const glyphData = function*(state, code, outs, thread){
+        const [textureOut, box, cell] = outs;
         const glyph = glyphOf(state, code);
         const answer = yield* upload(state, thread);
         if (answer !== D3D_OK)

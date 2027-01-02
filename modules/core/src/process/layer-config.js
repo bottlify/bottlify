@@ -17,6 +17,7 @@ import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
 import { guestFields } from '../system/port.js';
 import { captureTrace, formatTrace } from '../trace.js';
+import { httpOf } from './http-module.js';
 import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process-layout.js';
 import { allocateCleared, TRACED_KEPT } from './process-layout.js';
 import {
@@ -767,6 +768,7 @@ export async function layerConfig(deps){
             com: options.com,
             // The network beyond this runtime, when the embedder supplied one.
             network: options.win32?.network,
+            http: httpOf(options.win32?.http),
             unattended: Boolean(options.unattended),
             answer: typeof options.unattended === 'object' ? options.unattended.answer : undefined,
             // The roots WinVerifyTrust judges a signature's chain against;

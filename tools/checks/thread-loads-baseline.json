@@ -1370,6 +1370,7 @@
   "core/src/layers/graphics/remote/lend-tally.js",
   "core/src/layers/graphics/remote/lending.js",
   "core/src/layers/graphics/remote/order.js",
+  "core/src/layers/graphics/remote/pick-draws.js",
   "core/src/layers/graphics/remote/pictures.js",
   "core/src/layers/graphics/remote/read-back.js",
   "core/src/layers/graphics/remote/ring-reads.js",

@@ -64,7 +64,7 @@ const STG_E_MEDIUMFULL = 0x80030070 | 0;
 const STG_E_ACCESSDENIED = 0x80030005 | 0;
 const ERROR_FILE_NOT_FOUND = 0x80070002 | 0;
 const ERROR_ARITHMETIC_OVERFLOW = 0x80070216 | 0;
-const WICBitmapDecoderCapabilityCanDecodeAllImages = 2;
+const [CanDecodeAllImages, CanDecodeSomeImages] = [2, 4];
 const READ_CHUNK = 0x10000;
 const GENERIC_WRITE = 0x40000000;
 
@@ -1358,7 +1358,40 @@ export function createCodecs(host){
                 diverge(`IWICBitmapDecoder (${container.name})`, 'this container is not decoded');
                 throw new CodecError(WINCODEC.COMPONENTNOTFOUND, 'no decoder');
             }
-            return decodeContainer(container, bytes, guest.run, probe);
+            const image = decodeContainer(container, bytes, guest.run, probe);
+            image.unread && !probe && diverge('IWICBitmapDecoder (Tiff)',
+                `${image.frames.length} images are read, and not the next: ${image.unread}`);
+            return image;
+        };
+        /** A file read whole, and its stream held. @param {ComObject} object
+         * @param {number} stream @param {unknown} caller */
+        const load = async(object, stream, caller)=>{
+            initializing = true;
+            let image;
+            try
+            {
+                image = await withStreamBytes(stream, caller, decode);
+                if (object.destroyed)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                await hold(held, stream, caller);
+                if (object.destroyed)
+                {
+                    await letGo(held, caller);
+                    return WINCODEC.WRONGSTATE;
+                }
+                state.image = image;
+                return S_OK;
+            }
+            finally
+            {
+                if (image && image !== state.image)
+                {
+                    image.storage?.release();
+                }
+                initializing = false;
+            }
         };
         const hooks = holding(held);
         const decoder = make(container.decoder, ['IWICBitmapDecoder'], {
@@ -1374,60 +1407,38 @@ export function createCodecs(host){
                 // A decoder asked once is spent: Initialize after answers
                 // WRONGSTATE (Wine's bmpformat test).
                 state.queried = true;
-                const capability = await withStreamBytes(stream, thread(), bytes=>{
-                    try
+                const caller = thread();
+                let capability = 0;
+                try
+                {
+                    if (container.keeps)
                     {
-                        decode(bytes, true).storage?.release();
-                        return WICBitmapDecoderCapabilityCanDecodeAllImages;
-                    }
-                    catch (e){
-                        if (!(e instanceof CodecError))
+                        const hr = await load(object, stream, caller);
+                        if (hr !== S_OK)
                         {
-                            throw e;
+                            return hr;
                         }
-                        return 0;
+                        capability = CanDecodeAllImages | CanDecodeSomeImages;
                     }
-                });
+                    else
+                    {
+                        await withStreamBytes(stream, caller, bytes=>
+                            decode(bytes, true).storage?.release());
+                        capability = CanDecodeAllImages;
+                    }
+                }
+                catch (e){
+                    if (!(e instanceof CodecError))
+                    {
+                        throw e;
+                    }
+                }
                 guest.set32(out, capability);
                 return S_OK;
             },
-            Initialize: async(object, [stream])=>{
-                if (stream === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                if (initializing || state.image || state.queried)
-                {
-                    return WINCODEC.WRONGSTATE;
-                }
-                const caller = thread();
-                initializing = true;
-                let image;
-                try
-                {
-                    image = await withStreamBytes(stream, caller, decode);
-                    if (object.destroyed)
-                    {
-                        return WINCODEC.WRONGSTATE;
-                    }
-                    await hold(held, stream, caller);
-                    if (object.destroyed)
-                    {
-                        await letGo(held, caller);
-                        return WINCODEC.WRONGSTATE;
-                    }
-                    state.image = image;
-                    return S_OK;
-                }
-                finally
-                {
-                    if (image && image !== state.image)
-                    {
-                        image.storage?.release();
-                    }
-                    initializing = false;
-                }
-            },
+            Initialize: (object, [stream])=>(stream === 0 ? E_INVALIDARG
+                : initializing || state.image || state.queried ? WINCODEC.WRONGSTATE
+                    : load(object, stream, thread())),
             GetContainerFormat: (object, [out])=>{
                 if (out === 0)
                 {
@@ -1461,6 +1472,10 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
+                if (!state.image && container.name !== 'Gif')
+                {
+                    return WINCODEC.PALETTEUNAVAILABLE;
+                }
                 const image = live();
                 return image.palette ? fillPalette(palette, image.palette, thread())
                     : WINCODEC.PALETTEUNAVAILABLE;
@@ -1493,7 +1508,8 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, live().frames.length);
+                guest.set32(out, container.keeps ? state.image?.frames.length ?? 0
+                    : live().frames.length);
                 return S_OK;
             },
             GetFrame: (object, [index, out])=>{
@@ -1501,15 +1517,15 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const image = live();
-                if (index >>> 0 >= image.frames.length)
+                const frames = container.keeps ? state.image?.frames ?? [] : live().frames;
+                if (index >>> 0 >= frames.length)
                 {
                     guest.setPtr(out, 0);
                     // A container of several frames says the one asked for is
                     // missing; one of a single frame calls the index wrong.
                     return container.multiframe ? WINCODEC.FRAMEMISSING : E_INVALIDARG;
                 }
-                return handFrame(image.frames[index >>> 0], object, container,
+                return handFrame(frames[index >>> 0], object, container,
                     'IWICBitmapFrameDecode', out);
             },
         }, { ...state, held,

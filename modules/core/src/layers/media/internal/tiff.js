@@ -30,12 +30,15 @@ export const isTiff = bytes=>bytes.length >= 8 && ((bytes[0] === 0x49 && bytes[1
     && bytes[2] === 0x2a && bytes[3] === 0) || (bytes[0] === 0x4d && bytes[1] === 0x4d
     && bytes[2] === 0 && bytes[3] === 0x2a));
 
-const TAG = Object.freeze({ WIDTH: 256, HEIGHT: 257, BITS: 258, COMPRESSION: 259,
+const TAG = Object.freeze({ KIND: 254, WIDTH: 256, HEIGHT: 257, BITS: 258, COMPRESSION: 259,
     PHOTOMETRIC: 262, STRIP_OFFSETS: 273, SAMPLES: 277, ROWS_PER_STRIP: 278, STRIP_BYTES: 279,
-    PLANAR: 284, PREDICTOR: 317, COLOUR_MAP: 320, TILE_WIDTH: 322, EXTRA_SAMPLES: 338 });
+    X_RESOLUTION: 282, Y_RESOLUTION: 283, PLANAR: 284, RESOLUTION_UNIT: 296,
+    PREDICTOR: 317, COLOUR_MAP: 320, TILE_WIDTH: 322, EXTRA_SAMPLES: 338 });
 
 /** Bytes a value of each TIFF field type takes. */
 const TYPE_BYTES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
+/** The type of two numbers, one over the other. */
+const FRACTION = 5;
 
 /**
  * A strip packed with PackBits.
@@ -138,55 +141,121 @@ function unpackLzw(data, out, ranges){
 }
 
 /**
- * The first image of a TIFF file.
+ * An image of a file as its tags say it: `depth` is a sample's bits, those of 32 floating;
+ * `photometric` 0 and 1 grey, 2 red, green and blue, 3 a palette, its `map` in sixteen bits, and
+ * 5 inks; `associated`, whether alpha is in the colours already.
  *
- * @param {Uint8Array} bytes
- * @param {import('./encoded-image.js').PixelTarget} [target]
- * @returns {DecodedTiff}
+ * @typedef {{ width: number, height: number, samples: number, depth: number, photometric: number,
+ *     alpha: boolean, associated: boolean, map: number[] | null, dpi: [number, number],
+ *     little: boolean, stored: Stored }} TiffImage
  */
-export function decodeTiff(bytes, target){
+/** And how its rows lie in the file: each strip has `perStrip` of them.
+ * @typedef {{ compression: number, separate: boolean, differenced: boolean, perStrip: number,
+ *     offsets: number[], sizes: number[] }} Stored */
+
+/**
+ * The images of a file, in their order and without the smaller copies of them. Where one after the
+ * first cannot be read, those before it, and why: a page of another kind is no reason to refuse
+ * the picture.
+ *
+ * @param {Uint8Array} bytes @param {boolean} [firstOnly]
+ * @returns {{ images: TiffImage[], unread: string | null }}
+ */
+export function tiffImages(bytes, firstOnly = false){
     if (!isTiff(bytes))
     {
         throw new TiffError('not a TIFF file');
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const little = bytes[0] === 0x49;
-    /** @param {number} at @param {number} n */
-    const need = (at, n)=>{
-        if (at < 0 || at + n > bytes.length)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    /** @type {TiffImage[]} */
+    const images = [];
+    const seen = new Set();
+    let at = at32(view, 4, little);
+    for (let more = true; more;)
+    {
+        seen.add(at);
+        try
         {
-            throw new TiffError('a TIFF file cut short');
+            const { tags, next } = directoryAt(bytes, view, at, little);
+            const copy = (tags.get(TAG.KIND)?.[0] ?? 0) & 1;
+            copy || images.push(imageOf(tags, little));
+            at = next;
         }
-    };
-    /** @param {number} at */
-    const field16 = at=>{
-        need(at, 2);
-        return view.getUint16(at, little);
-    };
-    /** @param {number} at */
-    const field32 = at=>{
-        need(at, 4);
-        return view.getUint32(at, little);
-    };
-    const ifd = field32(4);
+        catch (e){
+            if (images.length === 0 || !(e instanceof TiffError))
+            {
+                throw e;
+            }
+            return { images, unread: e.message };
+        }
+        more = !(firstOnly && images.length > 0) && at !== 0 && at < bytes.length && !seen.has(at);
+    }
+    if (images.length === 0)
+    {
+        throw new TiffError('a TIFF file of smaller copies alone');
+    }
+    return { images, unread: null };
+}
+
+/** @param {DataView} view @param {number} at @param {number} n */
+function need(view, at, n){
+    if (at < 0 || at + n > view.byteLength)
+    {
+        throw new TiffError('a TIFF file cut short');
+    }
+}
+
+/** @param {DataView} view @param {number} at @param {boolean} little */
+function at16(view, at, little){
+    need(view, at, 2);
+    return view.getUint16(at, little);
+}
+
+/** @param {DataView} view @param {number} at @param {boolean} little */
+function at32(view, at, little){
+    need(view, at, 4);
+    return view.getUint32(at, little);
+}
+
+/**
+ * An image's tags by their number, and where the next image's are, or 0.
+ *
+ * @param {Uint8Array} bytes @param {DataView} view @param {number} at @param {boolean} little
+ */
+function directoryAt(bytes, view, at, little){
     /** @type {Map<number, number[]>} */
     const tags = new Map();
-    const count = field16(ifd);
+    const count = at16(view, at, little);
     for (let i = 0; i < count; i++)
     {
-        const entry = ifd + 2 + i * 12;
-        const [tag, type, n] = [field16(entry), field16(entry + 2), field32(entry + 4)];
+        const entry = at + 2 + i * 12;
+        const [tag, type, n] = [at16(view, entry, little), at16(view, entry + 2, little),
+            at32(view, entry + 4, little)];
         const size = TYPE_BYTES[type] ?? 0;
         if (size === 0 || n === 0)
         {
             continue;
         }
-        const at = size * n <= 4 ? entry + 8 : field32(entry + 8);
-        need(at, size * n);
-        tags.set(tag, Array.from({ length: n }, (_, k)=>(size === 1 ? bytes[at + k]
-            : size === 2 ? view.getUint16(at + k * 2, little) : view.getUint32(at + k * size,
-                little))));
+        const from = size * n <= 4 ? entry + 8 : at32(view, entry + 8, little);
+        need(view, from, size * n);
+        tags.set(tag, Array.from({ length: n }, (_, k)=>(size === 1 ? bytes[from + k]
+            : size === 2 ? view.getUint16(from + k * 2, little)
+                : type === FRACTION ? view.getUint32(from + k * 8, little)
+                    / view.getUint32(from + k * 8 + 4, little)
+                    : view.getUint32(from + k * size, little))));
     }
+    const link = at + 2 + count * 12;
+    return { tags, next: link + 4 <= bytes.length ? view.getUint32(link, little) : 0 };
+}
+
+/** The samples of a pixel's colours by photometric interpretation, where not one.
+ * @type {Record<number, number>} */
+const COLOURS = { 2: 3, 5: 4 };
+
+/** What the tags say, refused where no reader here knows it.
+ * @param {Map<number, number[]>} tags @param {boolean} little @returns {TiffImage} */
+function imageOf(tags, little){
     /** @param {number} tag @param {number} [fallback] */
     const one = (tag, fallback)=>{
         const value = tags.get(tag)?.[0] ?? fallback;
@@ -202,116 +271,159 @@ export function decodeTiff(bytes, target){
     const depth = one(TAG.BITS, 1);
     const compression = one(TAG.COMPRESSION, 1);
     const photometric = one(TAG.PHOTOMETRIC, samples >= 3 ? 2 : 1);
-    if (tags.has(TAG.TILE_WIDTH))
+    const separate = one(TAG.PLANAR, 1) !== 1 && samples > 1;
+    const differenced = one(TAG.PREDICTOR, 1) === 2;
+    const map = tags.get(TAG.COLOUR_MAP) ?? null;
+    const colours = COLOURS[photometric] ?? 1;
+    const refused = [
+        [tags.has(TAG.TILE_WIDTH), 'in tiles'],
+        [![1, 2, 4, 8, 16, 32].includes(depth) || separate && depth < 8,
+            `of ${depth} bits a sample`],
+        [![0, 1, 2, 3, 5].includes(photometric), `of photometric interpretation ${photometric}`],
+        [samples < colours, `of ${samples} samples for its colours`],
+        [![1, 5, 32773].includes(compression), `of compression ${compression}`],
+        [differenced && depth !== 8, `differenced at ${depth} bits a sample`],
+        [photometric === 3 && (map?.length ?? 0) < 3 * 2 ** depth,
+            'of a palette without its colour map'],
+    ].find(([so])=>so)?.[1];
+    if (refused)
     {
-        throw new TiffError('a tiled TIFF image');
+        throw new TiffError(`a TIFF image ${refused}`);
     }
-    if (one(TAG.PLANAR, 1) !== 1 && samples > 1)
-    {
-        throw new TiffError('a TIFF image stored plane by plane');
-    }
-    if (![1, 2, 4, 8, 16].includes(depth))
-    {
-        throw new TiffError(`a TIFF image of ${depth} bits a sample`);
-    }
-    if (![0, 1, 2, 3].includes(photometric))
-    {
-        throw new TiffError(`a TIFF image of photometric interpretation ${photometric}`);
-    }
-    if (photometric === 2 ? samples < 3 : samples < 1)
-    {
-        throw new TiffError(`a TIFF image of ${samples} samples for its colours`);
-    }
-    if (![1, 5, 32773].includes(compression))
-    {
-        throw new TiffError(`a TIFF image of compression ${compression}`);
-    }
-    const rowBytes = Math.ceil(width * samples * depth / 8);
-    const perStrip = Math.min(height, one(TAG.ROWS_PER_STRIP, height) || height);
-    const offsets = tags.get(TAG.STRIP_OFFSETS) ?? [];
-    const sizes = tags.get(TAG.STRIP_BYTES) ?? [];
-    const plane = new PixelPlane(target);
-    // Missing or short strips leave zero samples, even in reused storage.
-    const pixels = plane.input(rowBytes * height, width * height * 4).fill(0);
-    // At most one new entry per output byte and 12 bits per code. A new
-    // strip resets the next code before consulting any previously used slot.
+    const [x, y] = [one(TAG.X_RESOLUTION, 0), one(TAG.Y_RESOLUTION, 0)];
+    const unit = one(TAG.RESOLUTION_UNIT, 2) === 3 ? 2.54 : 1;
+    const extra = tags.get(TAG.EXTRA_SAMPLES)?.[0];
+    return { width, height, samples, depth, photometric, map, little,
+        alpha: samples > colours && extra !== 0,
+        associated: extra === 1,
+        dpi: [x, y].every(value=>value > 0 && Number.isFinite(value)) ? [x * unit, y * unit]
+            : [96, 96],
+        stored: { compression, separate, differenced,
+            perStrip: Math.min(height, one(TAG.ROWS_PER_STRIP, height) || height),
+            offsets: tags.get(TAG.STRIP_OFFSETS) ?? [], sizes: tags.get(TAG.STRIP_BYTES) ?? [] } };
+}
+
+/** Bytes of a row of an image's samples. @param {TiffImage} image */
+export const tiffRow = ({ width, samples, depth })=>Math.ceil(width * samples * depth / 8);
+
+/**
+ * An image's samples as they are, pixel by pixel, each row from a whole byte and those of more
+ * than eight bits low byte first. What a missing or a short strip has not is zero.
+ *
+ * @param {Uint8Array} bytes @param {TiffImage} image @param {Uint8Array} out  a row's for each
+ */
+export function tiffSamples(bytes, image, out){
+    const { height, samples, depth, little } = image;
+    const { compression, separate, differenced, perStrip, offsets, sizes } = image.stored;
+    const row = tiffRow(image);
+    const size = depth / 8;
+    const planes = separate ? samples : 1;
+    const planeRow = row / planes;
+    // At most one new entry per output byte and 12 bits per code. A new strip resets the next
+    // code before consulting any slot used before.
     const ranges = compression === 5
-        ? new Uint32Array(2 * Math.min(rowBytes * perStrip, 4096 - 258)) : null;
-    offsets.forEach((offset, strip)=>{
-        const first = strip * perStrip;
-        if (first >= height)
+        ? new Uint32Array(2 * Math.min(planeRow * perStrip, 4096 - 258)) : null;
+    const perPlane = Math.ceil(height / perStrip);
+    out.fill(0);
+    offsets.slice(0, perPlane * planes).forEach((offset, strip)=>{
+        const first = strip % perPlane * perStrip;
+        const length = planeRow * Math.min(perStrip, height - first);
+        // Rows not packed are as long as they are, whatever the file says.
+        const stored = compression === 1 ? length : sizes[strip] ?? bytes.length - offset;
+        if (offset > bytes.length)
         {
-            return;
+            throw new TiffError('a TIFF file cut short');
         }
-        const size = rowBytes * Math.min(perStrip, height - first);
-        const stored = sizes[strip] ?? (compression === 1 ? size : bytes.length - offset);
-        need(offset, Math.min(stored, bytes.length - offset));
         const data = bytes.subarray(offset, offset + stored);
-        const start = first * rowBytes;
-        const out = pixels.subarray(start, start + size);
+        const to = separate ? new Uint8Array(length)
+            : out.subarray(first * row, first * row + length);
         if (ranges)
         {
-            unpackLzw(data, out, ranges);
+            unpackLzw(data, to, ranges);
         }
         else if (compression === 32773)
         {
-            unpackBits(data, out);
+            unpackBits(data, to);
         }
         else
         {
-            out.set(data.subarray(0, size));
+            to.set(data.subarray(0, length));
         }
-    });
-    if (one(TAG.PREDICTOR, 1) === 2)
-    {
-        if (depth !== 8)
+        if (differenced)
         {
-            throw new TiffError(`a TIFF image differenced at ${depth} bits a sample`);
+            addUp(to, planeRow, separate ? 1 : samples);
         }
-        for (let y = 0; y < height; y++)
+        if (separate)
         {
-            for (let x = samples; x < width * samples; x++)
+            const plane = Math.floor(strip / perPlane);
+            for (let at = 0; at < length; at++)
             {
-                const at = y * rowBytes + x;
-                pixels[at] = pixels[at] + pixels[at - samples] & 0xff;
+                out[first * row + (Math.floor(at / size) * samples + plane) * size + at % size] =
+                    to[at];
             }
         }
-    }
-    /** Sample `s` of texel (x, y), scaled to 8 bits. @param {number} x @param {number} y @param {number} s */
-    const sample = (x, y, s)=>{
-        const index = x * samples + s;
-        if (depth === 16)
-        {
-            return pixels[y * rowBytes + index * 2 + (little ? 1 : 0)];
-        }
-        if (depth === 8)
-        {
-            return pixels[y * rowBytes + index];
-        }
-        const bit = index * depth;
-        const value = pixels[y * rowBytes + (bit >> 3)] >> (8 - depth - (bit & 7))
-            & ((1 << depth) - 1);
-        return Math.round(value * 255 / ((1 << depth) - 1));
-    };
-    /** A palette index (raw, not scaled). @param {number} x @param {number} y */
-    const index = (x, y)=>{
-        if (depth === 8 || depth === 16)
-        {
-            const at = y * rowBytes + x * samples * (depth >> 3);
-            return depth === 8 ? pixels[at]
-                : little ? pixels[at] | pixels[at + 1] << 8 : pixels[at] << 8 | pixels[at + 1];
-        }
-        const bit = x * samples * depth;
-        return pixels[y * rowBytes + (bit >> 3)] >> (8 - depth - (bit & 7)) & ((1 << depth) - 1);
-    };
-    const map = tags.get(TAG.COLOUR_MAP);
-    if (photometric === 3 && (!map || map.length < 3 << depth))
+    });
+    if (!little && size > 1)
     {
-        throw new TiffError('a palette TIFF image without its colour map');
+        for (let at = 0; at < out.length; at += size)
+        {
+            out.subarray(at, at + size).reverse();
+        }
     }
-    const colours = 1 << depth;
-    const alpha = (photometric === 2 ? samples > 3 : samples > 1)
-        && (tags.get(TAG.EXTRA_SAMPLES)?.[0] ?? 2) !== 0;
+}
+
+/** Bytes said as how each differs from the pixel's before it.
+ * @param {Uint8Array} rows @param {number} row @param {number} step */
+function addUp(rows, row, step){
+    for (let start = 0; start < rows.length; start += row)
+    {
+        for (let at = start + step; at < start + row; at++)
+        {
+            rows[at] += rows[at - step];
+        }
+    }
+}
+
+/**
+ * The first image of a TIFF file as red, green, blue and alpha, eight bits each.
+ *
+ * @param {Uint8Array} bytes
+ * @param {import('./encoded-image.js').PixelTarget} [target]
+ * @returns {DecodedTiff}
+ */
+export const decodeTiff = (bytes, target)=>tiffTexels(bytes, tiffImages(bytes, true).images[0],
+    target);
+
+/**
+ * Any image of one so.
+ *
+ * @param {Uint8Array} bytes @param {TiffImage} image
+ * @param {import('./encoded-image.js').PixelTarget} [target]
+ * @returns {DecodedTiff}
+ */
+export function tiffTexels(bytes, image, target){
+    const { width, height, samples, depth, photometric, alpha, map } = image;
+    if (photometric === 5 || depth === 32)
+    {
+        throw new TiffError(photometric === 5 ? 'a TIFF image of inks'
+            : 'a TIFF image of floating samples');
+    }
+    const row = tiffRow(image);
+    const plane = new PixelPlane(target);
+    const pixels = plane.input(row * height, width * height * 4);
+    tiffSamples(bytes, image, pixels);
+    const most = 2 ** depth - 1;
+    /** Sample `s` of texel (x, y) as it is. @param {number} x @param {number} y
+     * @param {number} s */
+    const raw = (x, y, s)=>{
+        const bit = (x * samples + s) * depth;
+        const at = y * row + (bit >> 3);
+        return depth === 16 ? pixels[at] | pixels[at + 1] << 8
+            : pixels[at] >> (8 - depth - (bit & 7)) & most;
+    };
+    /** And of eight bits. @param {number} x @param {number} y @param {number} s */
+    const sample = (x, y, s)=>(depth === 16 ? raw(x, y, s) >> 8
+        : depth === 8 ? raw(x, y, s) : Math.round(raw(x, y, s) * 255 / most));
     const rgba = plane.pixels;
     for (let y = 0; y < height; y++)
     {
@@ -320,9 +432,7 @@ export function decodeTiff(bytes, target){
             const to = (y * width + x) * 4;
             if (photometric === 2)
             {
-                const r = sample(x, y, 0);
-                const g = sample(x, y, 1);
-                const b = sample(x, y, 2);
+                const [r, g, b] = [sample(x, y, 0), sample(x, y, 1), sample(x, y, 2)];
                 const a = alpha ? sample(x, y, 3) : 255;
                 rgba[to] = r;
                 rgba[to + 1] = g;
@@ -331,11 +441,11 @@ export function decodeTiff(bytes, target){
             }
             else if (photometric === 3)
             {
-                const i = Math.min(index(x, y), colours - 1);
+                const i = raw(x, y, 0);
                 const entries = /** @type {number[]} */ (map);
                 rgba[to] = entries[i] >> 8;
-                rgba[to + 1] = entries[colours + i] >> 8;
-                rgba[to + 2] = entries[colours * 2 + i] >> 8;
+                rgba[to + 1] = entries[most + 1 + i] >> 8;
+                rgba[to + 2] = entries[(most + 1) * 2 + i] >> 8;
                 rgba[to + 3] = 255;
             }
             else

@@ -88,6 +88,14 @@ const KEPT = /** @type {[container: string, asked: string, kept: string, read?: 
     ['Bmp', '8bppIndexed', '8bppIndexed'], ['Bmp', '16bppBGR555', '16bppBGR555'],
     ['Bmp', '16bppBGR565', '16bppBGR565'], ['Bmp', '24bppBGR', '24bppBGR'],
     ['Bmp', '32bppBGR', '32bppBGR'], ['Bmp', '32bppBGRA', '32bppBGR'],
+    ['Tiff', 'BlackWhite', 'BlackWhite'], ['Tiff', '4bppGray', '4bppGray'],
+    ['Tiff', '8bppGray', '8bppGray'], ['Tiff', '16bppGray', '16bppGray'],
+    ['Tiff', '1bppIndexed', '1bppIndexed'], ['Tiff', '2bppIndexed', '4bppIndexed'],
+    ['Tiff', '4bppIndexed', '4bppIndexed'], ['Tiff', '8bppIndexed', '8bppIndexed'],
+    ['Tiff', '24bppBGR', '24bppBGR'], ['Tiff', '32bppBGR', '24bppBGR'],
+    ['Tiff', '32bppBGRA', '32bppBGRA'], ['Tiff', '32bppPBGRA', '32bppPBGRA'],
+    ['Tiff', '48bppRGB', '48bppRGB'], ['Tiff', '64bppRGBA', '64bppRGBA'],
+    ['Gif', '8bppIndexed', '8bppIndexed'],
 ]);
 
 for (const pointerSize of /** @type {const} */ ([4, 8]))
@@ -364,4 +372,131 @@ test('a picture of a palette goes into a JPEG as its colours', async()=>{
         assert.equal(await t.call(frame, 'SetPixelFormat', [guid]), S_OK);
         assert.equal(t.guest.guid(guid), pixelFormat(kept));
     }
+});
+
+test('a TIFF and a GIF have as many frames as are committed, each its own size', async()=>{
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        for (const container of ['Tiff', 'Gif'])
+        {
+            const t = setupCodecs(pointerSize);
+            const f = await t.factory();
+            const start = await started(t, f, container);
+            const { palette, colours } = await paletteOf(t, f, 8);
+            const { encoder, name } = start;
+            // Only a GIF has colours of its own beside its frames'.
+            assert.equal(await t.call(encoder, 'SetPalette', [palette]),
+                container === 'Gif' ? S_OK : WINCODEC.UNSUPPORTEDOPERATION);
+            let { frame } = start;
+            const sizes = [[3, 2], [1, 4], [2, 1]];
+            for (const [i, [width, height]] of sizes.entries())
+            {
+                if (i > 0)
+                {
+                    const next = t.block(8);
+                    assert.equal(await t.call(encoder, 'CreateNewFrame', [next, 0]), S_OK);
+                    frame = t.ptr(next);
+                }
+                assert.equal(await t.call(frame, 'Initialize', [0]), S_OK);
+                assert.equal(await t.call(frame, 'SetSize', [width, height]), S_OK);
+                assert.equal(await t.call(frame, 'SetPixelFormat',
+                    [t.guidAt(pixelFormat('8bppIndexed'))]), S_OK);
+                assert.equal(await t.call(frame, 'SetPalette', [palette]), S_OK);
+                const pixels = t.block(8);
+                t.guest.setBytes(pixels, Uint8Array.from({ length: 8 }, (_, x)=>x + 10 * i));
+                assert.equal(await t.call(frame, 'WritePixels',
+                    [height, width, width * height, pixels]), S_OK);
+                assert.equal(await t.call(frame, 'Commit', []), S_OK);
+            }
+            assert.equal(await t.call(encoder, 'Commit', []), S_OK);
+            assert.equal(await t.call(encoder, 'Commit', []), WINCODEC.WRONGSTATE);
+
+            const decoder = await t.made(f, 'CreateDecoderFromFilename', [name, 0, 0x80000000, 0]);
+            const at = t.block(16);
+            assert.equal(await t.call(decoder, 'GetFrameCount', [at]), S_OK);
+            assert.equal(t.u32(at), 3, container);
+            const own = await t.made(f, 'CreatePalette');
+            assert.equal(await t.call(decoder, 'CopyPalette', [own]),
+                container === 'Gif' ? S_OK : WINCODEC.PALETTEUNAVAILABLE);
+            for (const [i, [width, height]] of sizes.entries())
+            {
+                const read = await t.made(decoder, 'GetFrame', [i]);
+                assert.equal(await t.call(read, 'GetSize', [at, at + 4]), S_OK);
+                assert.deepEqual([t.u32(at), t.u32(at + 4)], [width, height], container);
+                const out = t.block(8);
+                assert.equal(await t.call(read, 'CopyPixels', [0, width, width * height, out]),
+                    S_OK);
+                assert.deepEqual([...t.guest.snapshot(out, width * height)],
+                    Array.from({ length: width * height }, (_, x)=>x + 10 * i), container);
+                assert.equal(await t.call(read, 'CopyPalette', [own]), S_OK);
+                const list = t.block(1024);
+                assert.equal(await t.call(own, 'GetColors', [256, list, at]), S_OK);
+                assert.deepEqual([t.u32(at), t.u32(list + 4 * 200)], [256, colours[200]]);
+            }
+        }
+    }
+});
+
+test('a BMP of a palette has 256 colours, whatever its depth', async()=>{
+    for (const [bpp, format] of /** @type {[number, string][]} */ ([[1, '1bppIndexed'],
+        [4, '4bppIndexed'], [8, '8bppIndexed']]))
+    {
+        const t = setupCodecs();
+        const f = await t.factory();
+        const { stream, name, frame } = await started(t, f, 'Bmp');
+        const { palette } = await paletteOf(t, f, bpp);
+        assert.equal(await t.call(frame, 'Initialize', [0]), S_OK);
+        assert.equal(await t.call(frame, 'SetSize', [1, 1]), S_OK);
+        assert.equal(await t.call(frame, 'SetPixelFormat', [t.guidAt(pixelFormat(format))]), S_OK);
+        assert.equal(await t.call(frame, 'SetPalette', [palette]), S_OK);
+        assert.equal(await t.call(frame, 'WritePixels', [1, 1, 1, t.block(1)]), S_OK);
+        assert.equal(await t.call(frame, 'Commit', []), S_OK);
+        const head = t.block(56);
+        assert.equal(await t.call(stream, 'Seek', [0, 0, 0, 0]), S_OK);
+        assert.equal(await t.call(stream, 'Read', [head, 54, 0]), S_OK);
+        // bfOffBits, biClrUsed and biClrImportant.
+        assert.deepEqual([10, 46, 50].map(at=>t.u32(head + at)), [54 + 1024, 256, 256], format);
+        // And its reader takes as many of them as the depth can say.
+        const read = await decoded(t, f, name);
+        const own = await t.made(f, 'CreatePalette');
+        assert.equal(await t.call(read.frame, 'CopyPalette', [own]), S_OK);
+        assert.equal(await t.call(own, 'GetColorCount', [head]), S_OK);
+        assert.equal(t.u32(head), 1 << bpp);
+    }
+});
+
+test('an encoder gives one info, and a decoder with no file yet has no palette', async()=>{
+    const t = setupCodecs();
+    const f = await t.factory();
+    const { encoder } = await started(t, f, 'Png');
+    const infos = [await t.made(encoder, 'GetEncoderInfo'),
+        await t.made(encoder, 'GetEncoderInfo')];
+    assert.equal(infos[0], infos[1]);
+    const palette = await t.made(f, 'CreatePalette');
+    for (const [container, hr] of /** @type {[string, number][]} */ ([
+        ['Png', WINCODEC.PALETTEUNAVAILABLE], ['Gif', WINCODEC.WRONGSTATE]]))
+    {
+        const decoder = await t.made(f, 'CreateDecoder',
+            [t.guidAt(/** @type {any} */ (GUID)[`ContainerFormat${container}`]), 0]);
+        assert.equal(await t.call(decoder, 'CopyPalette', [palette]), hr, container);
+    }
+});
+
+test('a pixel is given the nearest of the colours its depth can say', async()=>{
+    const t = setupCodecs();
+    const f = await t.factory();
+    const { name, frame } = await started(t, f, 'Bmp');
+    // The nearest to white of all 256 is past the two a bit can choose of.
+    const { palette } = await paletteOf(t, f, 8);
+    const bits = t.block(4);
+    t.guest.set8(bits, 0x50);
+    const bitmap = await t.made(f, 'CreateBitmapFromMemory',
+        [4, 1, t.guidAt(pixelFormat('BlackWhite')), 1, 1, bits]);
+    assert.equal(await t.call(frame, 'Initialize', [0]), S_OK);
+    assert.equal(await t.call(frame, 'SetPixelFormat', [t.guidAt(pixelFormat('1bppIndexed'))]),
+        S_OK);
+    assert.equal(await t.call(frame, 'SetPalette', [palette]), S_OK);
+    assert.equal(await t.call(frame, 'WriteSource', [bitmap, 0]), S_OK);
+    assert.equal(await t.call(frame, 'Commit', []), S_OK);
+    assert.equal((await decoded(t, f, name)).bytes[0] & 0xf0, 0x50);
 });

@@ -72,6 +72,7 @@ export const GATES = [
     { name: 'table', limitS: 300 }, // 2
     { name: 'd3d10', limitS: 300 }, // 2
     { name: 'past', limitS: 300 }, // 2
+    { name: 'http', limitS: 300 }, // 17
     { name: 'fixed', limitS: 900 }, // 60 to 80
     { name: 'modules', limitS: 300 }, // 2
     { name: 'bottle', limitS: 600 },
@@ -85,6 +86,7 @@ export const NOT_GATES = {
     game: 'plays a game, which no repository has',
     frames: 'reads frames of a game',
     text: 'draws text to be looked at, and judges nothing',
+    reference: 'by hand, on a machine that has Mesa: ten minutes against another OpenGL',
     garbage: 'by hand and before main: its list is taken on a quiet machine, over ten minutes',
 };
 

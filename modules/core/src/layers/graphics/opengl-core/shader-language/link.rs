@@ -774,8 +774,10 @@ pub fn fixed_location(name: &str) -> u32 {
     }
 }
 
-fn slots(ty: &Type) -> u32 {
+/// The locations an attribute takes, an array's for each of its elements.
+pub fn slots(ty: &Type) -> u32 {
     let columns = match ty {
+        Type::Array(made) => return made.1 * slots(&made.0),
         Type::Matrix { cols, .. } => *cols as u32,
         _ => 1,
     };

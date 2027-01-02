@@ -1928,6 +1928,17 @@
    ]
   },
   {
+   "path": "tools/gates/http-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do a program's WinHTTP and WinINet requests reach a server and come back in a real browser, the engine or the process in a worker, by a proxy and straight?",
+   "command": "npm run cdp:http",
+   "tests": [
+    "tools/gates/http-gate.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/high-address-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -2035,6 +2046,24 @@
    "parts": [
     "tools/gates/gl-values-draw.mjs",
     "tools/gates/gl-program-draw.mjs",
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gl-reference-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do programs of GLSL, desktop and ES, and of ARB's assembly come out in the renderer in Rust as in an OpenGL nobody here wrote: what the language has, each of its functions and lookups, and random assembly? Says \"not measured\" and does not pass where the machine has no Mesa.",
+   "command": "npm run cdp:reference [-- language|embedded|functions|lookups|assembled ...]",
+   "tests": [
+    "tools/gates/gl-reference-gate.test.js"
+   ],
+   "parts": [
+    "tools/gates/gl-language-programs.mjs",
+    "tools/gates/gl-language.programs.txt",
+    "tools/gates/gl-program-draw.mjs",
+    "tools/gates/gl-values-draw.mjs",
     "tools/gates/gl-depth-draw.mjs"
    ]
   },
@@ -2501,6 +2530,17 @@
    "command": "",
    "tests": [
     "tools/lib/cellar-numbers.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/http-proxy.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The server's side of a program's requests from a page: made here, where no CORS is, and the answer said whole",
+   "command": "",
+   "tests": [
+    "tools/lib/http-proxy.test.js"
    ]
   },
   {
@@ -3994,6 +4034,18 @@
    ]
   },
   {
+   "path": "tools/lib/system-gl.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Call the system's own OpenGL, Mesa's software driver, from Node: a reference nobody here wrote",
+   "command": "",
+   "tests": [],
+   "parts": [
+    "tools/lib/system-gl.py"
+   ]
+  },
+  {
    "path": "tools/lib/browser.mjs",
    "category": "lib",
    "kind": "library",
@@ -4346,6 +4398,15 @@
    "tests": [
     "tools/fixtures/make-pe.test.js"
    ]
+  },
+  {
+   "path": "tools/fixtures/http-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Build a program of either width that makes one request by WinHTTP or WinINet and exits with the first dword of the answer",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/fixtures/width-code.mjs",
