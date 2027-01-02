@@ -88,6 +88,10 @@ export function createKnownCode(state){
     let looks = new Uint8Array(0);
     const DONE = 0xff;
     let low = 0, reached = -1, at = 0, passBegan = -Infinity;
+    /** The code of each in bytes, and the first row that is held for the program: of what it has
+     * not come to the last `knownHeld` bytes are. */
+    let sizes = new Uint32Array(0);
+    let heldFrom = 0;
     let changed = false;
     /** Told that there is more to keep. */
     let came = ()=>{};
@@ -175,10 +179,23 @@ export function createKnownCode(state){
         figures.asked++;
         return DONE;
     };
+    /** Looks from where on the list its code is held: before `awaits` is asked. */
+    const holdLast = ()=>{
+        let bytes = 0;
+        heldFrom = looks.length;
+        for (let k = looks.length - 1; k >= 0 && bytes <= settings.knownHeld; k--)
+        {
+            // cold: as a relink begins and as what ran cold is let go of
+            const waits = looks[k] === DONE && !rt.entered.ever(last.get(last.starts[k] + ENTRY));
+            bytes += waits ? sizes[k] : 0;
+            heldFrom = bytes <= settings.knownHeld ? k : heldFrom;
+        }
+    };
     const over = ()=>{
         last.release();
         places.clear();
         looks = new Uint8Array(0);
+        sizes = new Uint32Array(0);
     };
     /** @param {(body: Uint8Array, n: number) => boolean} send */
     const sendAll = send=>{
@@ -253,9 +270,20 @@ export function createKnownCode(state){
                 }
                 from += size;
             }
-            const seen = looks;
+            const seen = looks, had = sizes;
             looks = new Uint8Array(last.starts.length);
             looks.set(seen);
+            sizes = new Uint32Array(looks.length);
+            sizes.set(had);
+            for (let k = had.length; k < sizes.length; k++)
+            {
+                const from = last.starts[k], next = from + last.sizeAt(from);
+                const spans = last.get(from + SHAPE) >>> SPANS_SHIFT;
+                for (let span = next - 2 * spans; span < next; span += 2)
+                {
+                    sizes[k] += last.get(span + 1) - last.get(span);
+                }
+            }
             figures.listed = looks.length;
             return words[FOLLOWED] === 1;
         },
@@ -350,6 +378,17 @@ export function createKnownCode(state){
                 return;
             }
             sendAll(send);
+        },
+        holdLast,
+        /**
+         * Whether a region no entry reached yet is held for the program: code never entered is let
+         * go of as a relink begins, and was not there for the battle after a film.
+         * @param {import('./state.js').RegionRecord} record
+         */
+        awaits(record){
+            const k = looks.length === 0 ? undefined
+                : places.get(keyOf(record.entry, record.anyTop ? ANY_TOP : record.entryTop));
+            return k !== undefined && k >= heldFrom && !rt.entered.ever(record.entry);
         },
         figures: ()=>({ ...figures, met: met.starts.length }),
         /** The runtime ends. */

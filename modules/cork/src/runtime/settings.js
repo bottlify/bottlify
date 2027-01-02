@@ -594,6 +594,9 @@ export const SETTINGS = {
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
     // Regions made ahead of a call that never came were moved from module to module by each
     // relink: a third of the wasm CoD4 held in a fight, a tenth of Doom 3's.
+    knownHeld: { kind: 'test', value: 1 << 20,
+        doc: 'Bytes of the program\'s code, some 20 of wasm each, translated from the last run\'s'
+            + ' list and held until the program comes to it.' },
     relinkUnrun: { kind: 'test', value: false,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
