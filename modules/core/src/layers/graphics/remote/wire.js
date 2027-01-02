@@ -32,7 +32,7 @@ import { wholeAddress } from '../../../system/address.js';
  * What a record is. A FENCE, its number after it, is answered once the played side
  * has played every record before it (`fence`): what a call it could not lend waits on.
  */
-export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6 };
+export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6, RING: 7 };
 /** What an error calls each of them. @type {Record<number, string>} */
 const OP_NAMES = Object.fromEntries(Object.entries(OP).map(([name, op])=>[op, name]));
 
@@ -720,6 +720,18 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             placedFrom = least;
             placed = told;
         },
+        /** A word about a ring read where it lies (`ring-reads.js`). @param {number} kind
+         * @param {number} place @param {number} marks @param {number} first @param {number} last */
+        ring(kind, place, marks, first, last){
+            room(18);
+            bytes[at] = OP.RING;
+            bytes[at + 1] = kind;
+            view.setUint32(at + 2, place / 4, true);
+            view.setUint32(at + 6, marks / 4, true);
+            view.setUint32(at + 10, first, true);
+            view.setUint32(at + 14, last, true);
+            at += 18;
+        },
         /** Whether anything has been written since the last `finish`. */
         empty: ()=>!begun || length() === 0,
         /** How many bytes are written. */
@@ -1267,6 +1279,14 @@ export function createReader({ ref, service, owned = false, run, guest }){
         if (op === OP.FENCE)
         {
             call.serial = emit32();
+            return call;
+        }
+        if (op === OP.RING)
+        {
+            need(17);
+            call.serial = bytes[at];
+            call.lentAt = at + 1;
+            at += 17;
             return call;
         }
         need(8);

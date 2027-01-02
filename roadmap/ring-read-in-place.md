@@ -97,17 +97,24 @@ one's own. Two spares are what Direct3D 9 has; how often a third would save a wa
 
 ## Calls that cross
 
-Two rings have one order only if each names the other's place.
+The worker gets the calls in their order already, in the engine's ring. So nothing has to be said in the
+guest's ring: where a run was sent as a copy, the engine says *play the ring up to here*. It waits for no
+call and guesses at none. (A record `HOST` in the guest's ring was agreed on first, and is not needed.)
 
-- A call of the host's goes into the engine's ring with the place it comes after. The worker plays the
-  guest's ring up to there, then the call.
-- Before the engine lets the program go on, it puts a record `HOST` into the guest's ring, at its head as
-  any other: slot 255, which no table of commands has, 12 bytes, and that call's number. Under the device's
-  lock, after all the engine wrote into its own ring, and only where it wrote something. A worker that
-  meets it has made that call already, or waits for it.
+- **A run read through is said so after it**, in the same order, and the worker moves `READ`
+  (`readThrough`). A run nobody recorded, made inside another call, is read through by the engine in its
+  turn.
+- **The worker a whole round behind**: the program never waits for it. It writes the next round as far as
+  the worker is in the one before; its limit, `COMMAND_BYTES`, says so. Where a record has no room under it,
+  the routine leaves for the host, as with any full ring, and the host makes that call itself. Each such
+  call looks again, and the ring goes on as soon as the worker did. (`ring-reads.test.js`: a worker that
+  stands.)
+- **The ring's memory** is given back once the worker is past all it was told of, 10 s at most, or has
+  ended; else it is not given back, and that is said.
 
-So neither side guesses, and a record written after `CreateTexture` returned is never read before it.
-
+**Built 2027-01-02, to compare alone** (`graphics: { ringReads: 'compare' }`, Direct3D 7 to 9): the copies
+go as ever, and the worker compares each run with the ring where it lies. In the tests' program with 200
+draws a frame, 3,552 runs of 23 MB over 22 rounds, none was another. A game is not measured yet.
 ## Reading, sleeping, and what is out on the disk
 
 - The worker reads the ring where it is pinned, and a buffer's bytes by `Space::hold` of the crate, a frame at
@@ -129,7 +136,7 @@ So neither side guesses, and a record written after `CreateTexture` returned is 
 | --- | --- |
 | the reader in the crate: the next whole record, `READ`, zeros, the start over, the sleep | the record lengths checked, what each record does, the objects by pointer |
 | places: `now`, `passed`, the wait for one, the list of what waits | the words in `seam/block.js`, and who puts what on the list |
-| the worker's opening of the space, and holds there | the record of an Unlock; storages by place in `seam/routines/locks.js` |
+| the worker's opening of the space, and holds there; runs told by where they lie | the record of an Unlock; storages by place in `seam/routines/locks.js` |
 | the bell between the two | the `HOST` record, as it goes with the calls |
 | a gate of the reader alone: two threads, seeded, the reader stopped at any word, the ring started over under it, a process or a worker ended in the middle | the seeded programs of `replay-contract.itest.js` by this way, and its sabotages |
 
