@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { Scheme, createUrl, schemeName, schemeNumber } from './url.js';
 
 /** @param {Partial<import('./url.js').UrlParts>} parts */
-const build = parts=>createUrl({ scheme: null, nScheme: 0, host: null, port: 0, user: null,
+const build = parts=>createUrl({ scheme: null, nScheme: 0, host: null, port: null, user: null,
     password: null, path: null, extra: null, ...parts });
 
 const FULL = { scheme: 'http', nScheme: Scheme.HTTP, host: 'www.winehq.org', port: 80,
