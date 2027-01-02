@@ -19,7 +19,7 @@ import { D3DRS } from '../src/layers/graphics/d3d9/constants.js';
 import { DEFAULT_RENDER_STATES } from '../src/layers/graphics/d3d9/renderstates.js';
 import { D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults }
     from '../src/layers/graphics/d3d9/samplerstates.js';
-import { UNREAD_STATES, unreadState } from '../src/layers/graphics/d3d9-core/unread-states.js';
+import { UNREAD_STATES, unreadState } from './d3d9-unread-states.mjs';
 import { createDefaultStageStates } from '../src/layers/graphics/d3d8/stagestates.js';
 
 const root = fileURLToPath(new URL('../src/layers/graphics/d3d9-core/', import.meta.url));

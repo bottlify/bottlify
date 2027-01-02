@@ -12,7 +12,7 @@ import { D3DRS as D3DRS8 } from '../d3d8/constants.js';
 import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
 import { device } from '../d3d8/drawn-by-core.fixture.js';
 import { D3DFMT, D3D_OK } from '../d3d8/constants.js';
-import { UNREAD_STATES } from './unread-states.js';
+import { UNREAD_STATES } from '../../../../scripts/d3d9-unread-states.mjs';
 
 const CORE = new URL('./', import.meta.url);
 const rust = readdirSync(CORE).filter(name=>name.endsWith('.rs'))

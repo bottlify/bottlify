@@ -85,7 +85,7 @@
   sets one to what would be seen: `D3DRS_WRAP0` to `WRAP15` (coordinates go the straight way between
   two vertices), `LASTPIXEL`, `MULTISAMPLEMASK`, `ANTIALIASEDLINEENABLE`, and of the older versions
   the line and stipple patterns, `ROP2` and `PLANEMASK`. The list, with the states that are no
-  matter, is `d3d9-core/unread-states.js`. `D3DTOP_PREMODULATE` and patches (`DrawRectPatch`) are
+  matter, is `scripts/d3d9-unread-states.mjs`. `D3DTOP_PREMODULATE` and patches (`DrawRectPatch`) are
   not promised by a device's capabilities. An element of a vertex declaration of `UDEC3` or `DEC3N`
   is not drawn by the fixed stages.
 - Two Direct3D devices of one DirectDraw surface each draw into a picture of their own: the program
