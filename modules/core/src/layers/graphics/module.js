@@ -905,6 +905,11 @@ export function createGraphicsModule(){
                  * @param {number} address @param {number} length
                  */
                 placedRun: (address, length)=>memory.pinnedRun(address, length, 'rings'),
+                /**
+                 * The memory that RAM is a part of, for what Rust reads of a ring; null where it is
+                 * none of the run's.
+                 */
+                ringMemory: ()=>(config?.run && memory.ramInRun() ? config.run.memory : null),
                 /** The ring's end, before its memory goes back.
                  * @param {number} address @param {number} length */
                 unpinRun: (address, length)=>memory.unpinRun(address, length, 'rings'),
@@ -1135,7 +1140,7 @@ export function createGraphicsModule(){
                     guest: services.guest,
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
-                    unpinRun: services.unpinRun,
+                    unpinRun: services.unpinRun, ringMemory: services.ringMemory,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.

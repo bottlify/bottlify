@@ -222,7 +222,9 @@ export const SHADOW = {
      * unbound since is not, and its levels are locked with the draws left where they are.
      */
     PLAYS: 5924 + 16,
-    SIZE: 5940 + 4,
+    /** The words of the ring's reader: how far it is, for any thread (Cellar's `openTape`). */
+    READER: 5940 + 4,
+    SIZE: 5944 + 16,
 };
 
 /**
@@ -383,6 +385,9 @@ export const GL_REPEATS = Object.freeze({
  * a doubt (`GL_DOUBT.CALL`), raises none. Written by the host after each entry of its own.
  */
 export const GL_NO_ERROR_KEPT = 92;
+
+/** The words of the ring's reader, as `SHADOW.READER`. */
+export const GL_READER = 96;
 
 /** Whether the context has a debug callback: a message is shown to it before its call returns. */
 export const GL_DEBUG_CALLBACK = 88;
