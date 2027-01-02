@@ -243,6 +243,7 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
         let options = Options {
             uniforms: &format!("{}u", wgsl::prefix(stage)),
             blocks: "glb",
+            far: &|_| false,
             storage: Memory::Bound(STORAGE_BINDING),
             apart: false,
             tessellates: false,

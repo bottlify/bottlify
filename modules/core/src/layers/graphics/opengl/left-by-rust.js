@@ -18,11 +18,6 @@
  * @typedef {{ shaders: boolean, left: string | null }} GlslSeen
  */
 
-/** What a draw's uniforms and blocks may take, each scalar a vec4 (`glsl_uniforms.rs`). */
-const UNIFORM_BYTES = 65536 - 4 * 4 * 128;
-/** The textures a pipeline binds (`shader.rs` TEXTURES). */
-const TEXTURES = 16;
-
 /** What came too late: linked once Rust drew already, by what it is (`remote/opengl.js`).
  * @type {Map<string, number>} */
 const late = new Map();
@@ -35,22 +30,9 @@ export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
 export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
 /**
- * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
+ * What of a linked program Rust leaves undrawn, in words, or null for one it draws whole.
  *
- * @param {import('./glsl-link.js').LinkedProgram} linked
- * @param {boolean} [spirv]  its shaders came as SPIR-V
+ * @param {boolean} spirv  its shaders came as SPIR-V
  * @returns {string | null}
  */
-export function leftByRust(linked, spirv = false){
-    if (spirv)
-    {
-        return 'a SPIR-V shader';
-    }
-    let bytes = 16 * linked.storeWords;
-    for (const { size } of linked.blocks)
-    {
-        bytes += size;
-    }
-    return linked.samplers.length > TEXTURES ? 'more than 16 textures'
-        : bytes > UNIFORM_BYTES ? 'uniforms past 64 KB' : null;
-}
+export const leftByRust = spirv=>(spirv ? 'a SPIR-V shader' : null);

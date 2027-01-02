@@ -91,8 +91,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // whole of it; these would add what only lacking a renderer makes
         // them say.
         divergence: undefined,
-        linked: leftUndrawn && ((program, spirv)=>{
-            const left = leftByRust(program, spirv);
+        linked: leftUndrawn && ((_program, spirv)=>{
+            const left = leftByRust(spirv);
             if (left !== null && !leftUndrawn(left))
             {
                 leftTooLate(left);

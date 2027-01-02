@@ -497,6 +497,20 @@ function bindStore({ gl, texels }, { sampler, internal, bytes, offset }){
     };
 }
 
+/** Uniform blocks of 16 KB, each with its number in the first of every four.
+ * @param {Side} side @param {number} program @param {number} count @returns {() => void} */
+function bindBlocks({ gl, store }, program, count){
+    const buffers = [...gl.glGenBuffersARB(count)];
+    buffers.forEach((buffer, k)=>{
+        gl.glBindBufferARB(GL.UNIFORM_BUFFER, buffer);
+        store(GL.UNIFORM_BUFFER, new Uint8Array(Uint32Array.from({ length: 4096 }, (_, n)=>
+            n * 7 + (n & 3 ? 0 : k) & 255).buffer));
+        gl.glUniformBlockBinding(program, gl.glGetUniformBlockIndex(program, `Own${k}`), 6 + k);
+        gl.glBindBufferBase(GL.UNIFORM_BUFFER, 6 + k, buffer);
+    });
+    return ()=>gl.glDeleteBuffersARB(buffers);
+}
+
 /**
  * The same of a 1D array: given whole, by a part, and by what the window shows.
  *
@@ -961,7 +975,7 @@ async function drawn(side, asked){
     fill(gl, c, program);
     const unbind = c.texture ? bindOwn(side, c.texture)
         : c.samples ? bindSamples(side, c.samples)
-            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
+            : c.blocks ? bindBlocks(side, program, c.blocks) : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
                 : c.depths ? bindDepths(side, c.depths) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ yes)=>
         (yes ? gl.glEnable(what) : gl.glDisable(what));

@@ -200,6 +200,27 @@ function storeCases(){
     }));
 }
 
+/** Uniform blocks past what one binding holds: the first where the window is, the last of it
+ * read. Held to what they say: the JavaScript binds them all as one. @returns {Case[]} */
+function blockCases(){
+    const row = 'int(gl_FragCoord.x) + int(gl_FragCoord.y) * 16';
+    const shown = (/** @type {number} */ at)=>[0, 1, 2, 3].map(k=>((at * 4 + k) * 7 & 255));
+    return [3, 4, 7].map(count=>({ name: `${count} uniform blocks of 16 KB`, seed: 5, blocks: count,
+        vertex: `#version 140\n#extension GL_ARB_compatibility : enable
+            layout(std140) uniform Own0 { uvec4 v[1024]; } own0; flat out uvec4 first;
+            void main() { gl_Position = gl_Vertex; first = own0.v[1023]; }`,
+        expected: Array.from({ length: 256 }, (_, k)=>shown(k + 768)
+            .map((v, n)=>(n ? v : (v + count - 1) & 255))).flat(),
+        fragment: `#version 140\n#extension GL_ARB_compatibility : enable
+            flat in uvec4 first; ${Array.from({ length: count }, (_, k)=>
+        `layout(std140) uniform Own${k} { uvec4 v[1024]; } own${k};`).join('\n')}
+            void main() { int at = 768 + ${row}; uvec4 v = own${count - 1}.v[at];
+            if (first != own0.v[1023]) v = uvec4(0u);
+            ${Array.from({ length: count }, (_, k)=>`if (own${k}.v[at].x
+            != (own0.v[at].x + ${k}u) % 256u) v = uvec4(0u);`).join(' ')}
+            gl_FragColor = vec4(v) / 255.0; }` }));
+}
+
 /** A 1D array's layers and levels. @returns {Case[]} */
 function rowCases(){
     return /** @type {[string, number, string, boolean?, boolean?][]} */ ([
@@ -438,7 +459,7 @@ function computeCases(){
  *     patches?: { takes: number, culled?: boolean,
  *         outer?: number[], inner?: number[] },
  *     viewports?: { boxes?: boolean, ranges?: boolean }, layers?: 'array' | 'cube',
- *     direct?: string, primitives?: string | null,
+ *     blocks?: number, direct?: string, primitives?: string | null,
  *     compute?: string, geometry?: string, byList?: boolean,
  *     written?: boolean, expected?: number[], listed?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
@@ -960,7 +981,7 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
+            ...storeCases(), ...depthCases(), ...rowCases(), ...blockCases(), ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases(), ...computeCases()],
         lists: listCases(), captured: capturedCases(), geometry: geometryCases(),

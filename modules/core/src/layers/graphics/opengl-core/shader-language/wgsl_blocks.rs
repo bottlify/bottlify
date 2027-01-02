@@ -238,13 +238,13 @@ impl<'a> Writer<'a> {
                 if atomic { format!("atomicLoad(&{word})") } else { word }
             }
             None => {
-                let (_, kept) = self.options.copied(storage);
+                let (_, kept) = self.options.copied(storage, index);
                 format!("{kept}{index}[{}].{}", at >> 4, LANES[(at >> 2) as usize & 3])
             }
             Some(plus) => {
                 note(&mut self.used.dynamic, (storage, index));
                 let on = if at == 0 { String::new() } else { format!(" + {at}u") };
-                format!("{}{}{index}({plus}{on})", self.p, self.options.copied(storage).0)
+                format!("{}{}{index}({plus}{on})", self.p, self.options.copied(storage, index).0)
             }
         }
     }
@@ -278,7 +278,7 @@ impl<'a> Writer<'a> {
                         if from.plus.is_none() && from.step == 4 && first + n <= 4 =>
                     {
                         let part = &lanes(4)[first..first + n];
-                        format!("{}{index}[{}].{part}", self.options.blocks, from.at >> 4)
+                        format!("{}{index}[{}].{part}", self.options.copied(false, index).1, from.at >> 4)
                     }
                     _ => {
                         let all: Vec<String> =
@@ -463,6 +463,8 @@ impl<'a> Writer<'a> {
 }
 
 pub const STORAGE_BINDING: usize = 64;
+/// Of the uniform blocks that are in buffers of their own.
+pub const FAR_BINDING: usize = 128;
 pub const COUNTER_BINDING: usize = 80;
 pub const IMAGE_BINDING: usize = 96;
 

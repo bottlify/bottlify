@@ -8,7 +8,7 @@
 // functions; what is here stands between them and the renderer's entry points: fetched
 // attributes, what passes from stage to stage, built-in variables, and the textures' slots. A
 // stage the program has not is the renderer's own.
-use crate::glsl::{Executable, WRITTEN};
+use crate::glsl::{Executable, Kept, WRITTEN};
 use crate::shader_language::link::fixed_location;
 use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
@@ -128,6 +128,13 @@ impl<'a> Shader<'a> {
             self.code.push('\n');
             if text.plan.is_some() {
                 head += &format!("{}:{block},", &member[2..]);
+            }
+        }
+        for one in &layout.kept {
+            if let Kept::Far { index, .. } = *one {
+                self.code.push_str(&format!("@group(1) @binding({}) var<storage,read> \
+                    far{index}:array<vec4u,{}>;\n", one.word() & 255,
+                    exe.linked.blocks[index].size.div_ceil(16)));
             }
         }
         for (kind, block, vectors) in layout.blocks() {

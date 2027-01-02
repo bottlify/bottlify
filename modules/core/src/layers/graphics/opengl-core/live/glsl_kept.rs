@@ -11,7 +11,7 @@ use super::*;
 use super::compute::{stored, COUNTER_TARGET, STORAGE_TARGET};
 use shader_language::types::Dim;
 use shader_language::wgsl::StageText;
-use shader_language::wgsl_blocks::{COUNTER_BINDING, IMAGE_BINDING, STORAGE_BINDING};
+use shader_language::wgsl_blocks::{COUNTER_BINDING, FAR_BINDING, IMAGE_BINDING, STORAGE_BINDING};
 
 /// How many a pipeline has at the most (`shader.rs` SLOT_WORDS).
 pub const MOST: usize = 16;
@@ -20,6 +20,8 @@ pub const MOST: usize = 16;
 pub enum Kept {
     /// A storage block by its place in the program, and what the stage does with it.
     Block { index: usize, access: u32 },
+    /// A uniform block too large to copy for a draw, by its place, and the stages that read it.
+    Far { index: usize, stages: u32 },
     /// The counters at a binding.
     Counters(u32),
     Image(Image),
@@ -96,6 +98,7 @@ impl Kept {
     pub fn word(self) -> u32 {
         match self {
             Kept::Block { index, access } => (STORAGE_BINDING + index) as u32 | access << 20,
+            Kept::Far { index, stages } => (FAR_BINDING + index) as u32 | stages << 24,
             Kept::Counters(point) => (COUNTER_BINDING as u32 + point) | WRITTEN << 20,
             Kept::Image(one) => (IMAGE_BINDING + one.index) as u32
                 | named(texels::stored(one.format)) << 8 | one.view << 16 | one.access << 20,
@@ -111,6 +114,10 @@ impl Kept {
             Kept::Block { index, .. } => {
                 let least = exe.linked.storage_blocks[index].size;
                 stored(s, word, STORAGE_TARGET, exe.storage[index], least)
+            }
+            Kept::Far { index, .. } => {
+                let least = exe.linked.blocks[index].size.next_multiple_of(16);
+                stored(s, word, 0x8a11, exe.blocks[index], least)
             }
             Kept::Counters(point) => {
                 let least = exe.linked.counters.iter().filter(|one| one.binding == point)
