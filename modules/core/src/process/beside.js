@@ -32,6 +32,7 @@ import { surfacesThere } from '../layers/graphics/remote/screen-there.js';
 import { openProcessWorker } from '../host/process-worker.js';
 import { outlivedBy } from './outlived.js';
 import { receiveResult } from './result.js';
+import { LEFT_BEHIND } from './http-module.js';
 import { teardown } from '../teardown.js';
 import { diagnosticsSummary } from '../events.js';
 
@@ -1516,12 +1517,15 @@ function portable(value, depth = 0){
  * engine, the mode, the Windows, the display, the knobs, the decoders'
  * binaries, and win32's data - the Steam account a game's Steamworks is
  * answered for, the trusted roots - but not its network, a transport the
- * run holds and the process reaches across its link.
+ * run holds and the process reaches across its link. WinINet's and WinHTTP's (`http`) goes as the
+ * module that makes it; a function in its place is said to have stayed.
  *
  * @param {import('../app-options.js').AppOptions} options
  */
 export function portableOptions(options){
-    const win32 = options.win32 && { ...options.win32, network: undefined };
+    const http = options.win32?.http;
+    const win32 = options.win32 && { ...options.win32, network: undefined,
+        http: typeof http === 'function' ? LEFT_BEHIND : http };
     return portable(Object.fromEntries(Object.entries({ ...options, win32 })
         .filter(([key, value])=>value !== undefined && !SYSTEM_OPTIONS.has(key))));
 }

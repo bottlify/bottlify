@@ -114,12 +114,22 @@ refuses the clearing of `blocks` with an error rather than clearing nothing.
 | --- | --- | --- | --- |
 | `network` | `{ module, url, room, token? }` | none | The relay Winsock goes through: the URL of a module exporting `connectRelay` (`@bottlify/networking`'s client), the relay's `ws(s)://` address, and the room to join. Without it Winsock has only the loopback adapter. |
 
-WinINet and WinHTTP reach servers through `win32.http`, a function the embedder gives `createApp`:
-it takes a request with `method`, `url`, `headers` and `body`, and returns a promise for the
-response, `{ status, statusText?, headers?, body? }`. Redirects, cookies, WinHTTP's times and its
-basic login are the libraries' own: a transport that follows a redirect by itself hides it from
-the program. Without it every request fails to connect. A function goes to no worker: a run whose
-engine, or whose child process, is in one has no `http` there.
+WinINet and WinHTTP reach servers through `win32.http`, `{ module, ... }`: the absolute URL of a
+module exporting `createHttp`. It is loaded at a process's first request, on the thread the process
+runs on, and `createHttp` is given the other fields, which are cloned to get there. It returns, or
+promises, the transport: a function that takes a request with `method`, `url`, `headers` and `body`,
+and returns a promise for the response, `{ status, statusText?, headers?, body? }`. Redirects,
+cookies, WinHTTP's times and its basic login are the libraries' own: a transport that follows a
+redirect by itself hides it from the program. Without `http` every request fails to connect.
+
+[`examples/fetch-http.js`](examples/fetch-http.js) is such a module over the browser's `fetch`. A
+page may ask another origin only where that server allows it (CORS), so it can hand each request to a
+proxy of the page's own origin instead; `tools/lib/http-proxy.mjs` is the proxy's side.
+
+`win32.http` may be the transport itself where no worker is between: `host: 'thread'`, or Node. A
+function goes to no worker, so `createApp` refuses one for an engine in a worker, and a child process
+in a worker of its own fails each request with a `loss` that says so.
+
 A non-empty upload is a read-only loan of a `Uint8Array` in the run's shared
 memory. Use it only until the promise settles. A transport targeting an API
 that requires an ordinary `ArrayBuffer` (such as browser `fetch`) must convert
