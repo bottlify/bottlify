@@ -20,7 +20,7 @@ import {
     transparentBlt,
 } from './blit.js';
 import { BLACKNESS, DSTINVERT, PATCOPY, SRCCOPY, SRCINVERT, WHITENESS } from './rop.js';
-import { MONOCHROME, clearSurface, createSurface, viewOf } from './surface.js';
+import { MONOCHROME, clearSurface, createSurface, viewOf } from '../surface.js';
 
 const BACKGROUND = 0x00202020;
 const RED = 0x00ff0000;

@@ -9,10 +9,13 @@ import { test } from 'node:test';
 import { createMemory } from '@bottlify/cellar';
 import { rustModule } from '../../../../system/rust-module.js';
 import { painted } from '../../../win32/gdi32/fixtures.test.js';
-import { createGdiDrawing } from '../context.js';
+import { createGdiDrawing } from '../reference/context.js';
 import { createSurface, dibPitch, MONOCHROME } from '../surface.js';
 import { RASTER_32, RASTER_64 } from './raster.bytes.js';
 import { createRaster } from './raster.js';
+
+/** gdi32 over the JavaScript the crate is compared with. */
+const JAVASCRIPT = { draws: createGdiDrawing };
 
 const HIGH = 2 ** 32;
 const ROOM = 16384;
@@ -234,7 +237,7 @@ function select({ fns, view }, dc, a, runs){
 function program(side, format, seed){
     const { raster, data, f } = side;
     const pick = numbers(seed);
-    const machine = painted(1, 1);
+    const machine = painted(1, 1, JAVASCRIPT);
     const { fns, view, bytes } = machine;
     const bitCount = format === f.RGB_565 ? 16 : format;
     const masks = format === f.RGB_565 ? [0xf800, 0x7e0, 0x1f] : undefined;

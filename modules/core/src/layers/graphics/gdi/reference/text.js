@@ -23,9 +23,9 @@
  */
 
 import { OPAQUE, solidPattern } from './brush.js';
-import { colorToPixel } from './surface.js';
+import { colorToPixel } from '../surface.js';
 import { fillRect } from './shapes.js';
-import { GLYPH_COLUMNS, GLYPH_ROWS, glyphOf } from './glyphs.js';
+import { GLYPH_COLUMNS, GLYPH_ROWS, glyphOf, textExtent } from '../glyphs.js';
 
 /** SetTextAlign flags. The horizontal and vertical choices are separate fields. */
 export const TA_NOUPDATECP = 0;
@@ -43,42 +43,6 @@ const VERTICAL_MASK = 24;
 /** ExtTextOut option flags. */
 export const ETO_OPAQUE = 0x0002;
 export const ETO_CLIPPED = 0x0004;
-
-/**
- * @param {string} text
- * @param {import("./contract.js").TextMetrics} metrics
- * @param {number[]} [dx]   Per-character advances, as ExtTextOut takes them.
- * @returns {number} how wide the string is, in pixels
- */
-export function textExtent(text, metrics, dx){
-    if (!metrics.glyphs || (dx && dx.length >= text.length))
-    {
-        let total = 0;
-        for (let index = 0; index < text.length; index++)
-        {
-            total += dx?.[index] ?? metrics.cellWidth;
-        }
-        return total;
-    }
-    extent.dx = dx;
-    extent.index = 0;
-    extent.total = 0;
-    metrics.glyphs(text, addAdvance, extent);
-    extent.dx = undefined;
-    return extent.total;
-}
-
-/**
- * The string being measured, one object for all of them: a string is measured in one go.
- *
- * @type {{ dx: number[] | undefined, index: number, total: number }}
- */
-const extent = { dx: undefined, index: 0, total: 0 };
-
-/** @param {import("./fonts.js").Glyph} glyph @param {typeof extent} sum */
-const addAdvance = (glyph, sum)=>{
-    sum.total += sum.dx?.[sum.index++] ?? glyph.advance;
-};
 
 /**
  * A pixel of the text colour over what is there, by the glyph's coverage.
@@ -118,7 +82,7 @@ const writing = { painter: /** @type {Pen["painter"] | null} */ (null), x: 0, y:
  * A glyph read in place (`fonts.js` `StringReader`): `pen` is where, one
  * object a run of text, moved on past each character.
  *
- * @param {import("./fonts.js").Glyph} glyph
+ * @param {import("../fonts.js").Glyph} glyph
  * @param {Pen} pen
  */
 function compositeGlyph(glyph, pen){
@@ -152,13 +116,13 @@ function compositeGlyph(glyph, pen){
  * @property {number} x
  * @property {number} y
  * @property {string} text
- * @property {import("./contract.js").TextMetrics} metrics
+ * @property {import("../contract.js").TextMetrics} metrics
  * @property {number} textColor
  * @property {number} bkColor
  * @property {number} bkMode
  * @property {number} [align]
  * @property {number} [flags]
- * @property {import("./contract.js").Rect} [rect]
+ * @property {import("../contract.js").Rect} [rect]
  * @property {number[]} [dx]
  */
 

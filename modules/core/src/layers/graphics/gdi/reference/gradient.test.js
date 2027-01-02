@@ -11,7 +11,7 @@ import {
     gradientRect, gradientTriangle,
 } from './gradient.js';
 import { createPainter } from './shapes.js';
-import { clearSurface, createSurface } from './surface.js';
+import { clearSurface, createSurface } from '../surface.js';
 
 const BACKGROUND = 0x00202020;
 

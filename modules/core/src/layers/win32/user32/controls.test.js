@@ -11,7 +11,7 @@ import { createMessageQueue } from './messages.js';
 import { createWindowFunctions } from './windows.js';
 import { MSG } from './structs.js';
 import { createGdiFunctions } from '../gdi32/functions.js';
-import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import { createGdiDrawing } from '../../graphics/gdi/drawing.fixture.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { createScreen } from '../../graphics/gdi/screen.js';
 import { createCommonControls } from '../comctl32/controls.js';

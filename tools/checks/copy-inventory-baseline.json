@@ -306,11 +306,15 @@
   "src/layers/graphics/ddraw/objects.js": {
    "block copied (.slice)": 1
   },
-  "src/layers/graphics/gdi/blit.js": {
-   "block into block (.set)": 1
+  "src/layers/graphics/gdi/drawing.js": {
+   "block into a JS array ([...])": 2,
+   "block into block (.set)": 3
   },
   "src/layers/graphics/gdi/fonts.js": {
    "block copied (.slice)": 1,
+   "block into block (.set)": 1
+  },
+  "src/layers/graphics/gdi/reference/blit.js": {
    "block into block (.set)": 1
   },
   "src/layers/graphics/gdi/surface.js": {

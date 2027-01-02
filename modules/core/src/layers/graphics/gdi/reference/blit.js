@@ -32,7 +32,7 @@ import { blitRows, cutsColours, drawPixel, fiveBits, wordsOf, monoWhere } from '
 import { TRANSPARENT_PIXEL } from './brush.js';
 import {
     colorToPixel, colourOf, createSurface, intersectRect, isEmptyRect, surfaceBounds,
-} from './surface.js';
+} from '../surface.js';
 
 /** SRCCOPY's table: the source, whatever the destination and the pattern. */
 const SRCCOPY_TABLE = 0xcc;
@@ -83,17 +83,17 @@ export const STRETCH_MODES = Object.freeze([BLACKONWHITE, WHITEONBLACK, COLORONC
 
 /**
  * @typedef {Object} BlitOptions
- * @property {import("./contract.js").Surface} dest
- * @property {import("./contract.js").Rect} [clip]
+ * @property {import("../contract.js").Surface} dest
+ * @property {import("../contract.js").Rect} [clip]
  * @property {number} x
  * @property {number} y
  * @property {number} width
  * @property {number} height
- * @property {import("./contract.js").Surface} [src]
+ * @property {import("../contract.js").Surface} [src]
  * @property {number} [srcX]
  * @property {number} [srcY]
  * @property {number} rop
- * @property {import("./contract.js").PatternSource} [pattern]
+ * @property {import("../contract.js").PatternSource} [pattern]
  * @property {((pixel: number) => number) | null} [convert]
  *           What a source pixel means on the destination, when that is not
  *           the pixel itself: see `sourceConversion`.
@@ -115,7 +115,7 @@ export const STRETCH_MODES = Object.freeze([BLACKONWHITE, WHITEONBLACK, COLORONC
  * that colour, so an indexed source matches the entry nearest it and a 32-bit
  * one only a pixel whose unused byte is zero as well.
  *
- * @param {{ src: import("./contract.js").Surface, dest: import("./contract.js").Surface,
+ * @param {{ src: import("../contract.js").Surface, dest: import("../contract.js").Surface,
  *     textColor: number, bkColor: number, srcBkColor: number }} options
  *        The two COLORREFs of the destination's context, and the background
  *        colour of the source's.
@@ -286,20 +286,20 @@ export function patBlt(options){
 
 /**
  * @typedef {Object} StretchOptions
- * @property {import("./contract.js").Surface} dest
- * @property {import("./contract.js").Rect} [clip]
+ * @property {import("../contract.js").Surface} dest
+ * @property {import("../contract.js").Rect} [clip]
  * @property {number} x
  * @property {number} y
  * @property {number} width
  * @property {number} height
- * @property {import("./contract.js").Surface} src
+ * @property {import("../contract.js").Surface} src
  * @property {number} srcX
  * @property {number} srcY
  * @property {number} srcWidth
  * @property {number} srcHeight
  * @property {number} rop
  * @property {number} [mode]
- * @property {import("./contract.js").PatternSource} [pattern]
+ * @property {import("../contract.js").PatternSource} [pattern]
  * @property {((pixel: number) => number) | null} [convert]   As BitBlt's.
  */
 
@@ -308,7 +308,7 @@ export function patBlt(options){
  * modes differ only here, and only when shrinking: magnifying gives every
  * destination pixel a box of one, and all four agree on what to do with that.
  *
- * @param {import("./contract.js").Surface} src
+ * @param {import("../contract.js").Surface} src
  * @param {number} left
  * @param {number} top
  * @param {number} right
@@ -362,12 +362,12 @@ function combine(src, left, top, right, bottom, mode){
  * A copy of part of a surface, so that a stretch whose source and destination
  * are the same memory reads what was there before it started.
  *
- * @param {import("./contract.js").Surface} src
+ * @param {import("../contract.js").Surface} src
  * @param {number} left
  * @param {number} top
  * @param {number} width
  * @param {number} height
- * @returns {import("./contract.js").Surface}
+ * @returns {import("../contract.js").Surface}
  */
 function snapshot(src, left, top, width, height){
     const copy = createSurface({ width, height });
@@ -385,13 +385,13 @@ function snapshot(src, left, top, width, height){
  * The part of a destination a stretch can reach: its rectangle, whichever way
  * the extents point, inside the clip and the surface.
  *
- * @param {import("./contract.js").Surface} dest
- * @param {import("./contract.js").Rect | undefined} clip
+ * @param {import("../contract.js").Surface} dest
+ * @param {import("../contract.js").Rect | undefined} clip
  * @param {number} x
  * @param {number} y
  * @param {number} width
  * @param {number} height
- * @returns {import("./contract.js").Rect}
+ * @returns {import("../contract.js").Rect}
  */
 export function stretchTarget(dest, clip, x, y, width, height){
     const left = Math.min(x | 0, (x | 0) + (width | 0));
@@ -418,7 +418,7 @@ export function stretchTarget(dest, clip, x, y, width, height){
  * memory -- a copy of the part read, taken before anything is written.
  *
  * @param {StretchGeometry} options
- * @param {(x: number, y: number, src: import("./contract.js").Surface, left: number,
+ * @param {(x: number, y: number, src: import("../contract.js").Surface, left: number,
  *     top: number, right: number, bottom: number) => void} visit
  * @returns {boolean} false when the source rectangle misses the source entirely
  */
