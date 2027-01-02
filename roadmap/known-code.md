@@ -21,7 +21,14 @@ What was asked for so is held until the program comes to it, the last 1 MB of it
 bytes of wasm each, which the engine compiles at a first call): code nothing entered is let go of as a relink begins, and
 a module not run in for `coldMs`. In the second run of Call of Duty 4 (the stand, 317938f46f) a film of 40 s had the
 process's executor let go of 631 regions of the battle after it; 426 were made again, and in the 5 s of the battle's
-beginning it interpreted 14.5 M instructions, half of all it did in the run. With this: not measured there.
+beginning it interpreted 14.5 M instructions, half of all it did in the run. With this, one run: 0.9 M, and the battle's
+longest frame 696 ms for 919.
+
+It waits only while the program is not past it: once half of the 64 rows around one were come to, the rest of them goes
+as any other code, and a module stays for it only where most of its regions wait. Without that a tenth of each of a
+load's modules, never come to, kept the whole of it: Doom 3's demo, second runs, two executors, 512 MB, fake GPU, after
+100 s, by turns. Wasm held 43 43 MB, and 23 27 with none held for the program; now 31 31, and 27. The renderer 906 MB,
+and 804 816; now 866 829, and 825. At the most the same in all, 959 to 1004.
 
 - **Before it**: two runs of a program had 89.6 % of their regions alike in Doom 3 and 79.4 % in Call of Duty 4, and a
   list read 500 ahead covered 92 % and 83 to 96 % of what they interpreted while loading (`recipe.mjs`).

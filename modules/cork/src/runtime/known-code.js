@@ -38,6 +38,8 @@ const IDLE_RUNS = 2;
 /** How far past the last row the program came to the list is read, how many rows a call looks
  * at, and how often one whose bytes are not there yet is looked at again, and when. */
 const AHEAD = 500, LOOKED_AT = 64, LOOKS = 20, AGAIN_MS = 1000;
+/** So many rows one after another are passed once half of them were come to. */
+const PASSED_OF = 64;
 
 /** @param {object} state  the runtime's state (`state.js`) */
 export function createKnownCode(state){
@@ -92,6 +94,8 @@ export function createKnownCode(state){
      * not come to the last `knownHeld` bytes are. */
     let sizes = new Uint32Array(0);
     let heldFrom = 0;
+    /** By `PASSED_OF` rows, whether the program came to half of them and more. */
+    let passed = new Uint8Array(0);
     let changed = false;
     /** Told that there is more to keep. */
     let came = ()=>{};
@@ -179,14 +183,33 @@ export function createKnownCode(state){
         figures.asked++;
         return DONE;
     };
+    /** Whether the program came to a row. @param {number} k */
+    const cameTo = k=>rt.entered.ever(last.get(last.starts[k] + ENTRY));
+    /** Whether it is past the rows around one. @param {number} k */
+    const isPassed = k=>passed[k / PASSED_OF | 0] === 1;
+    /** Notes where the program has been: a module goes whole, and a tenth of a list is not come to
+     * in a run, so each of a load's had some row to wait for and stayed, all that ran in it too. */
+    const notePassed = ()=>{
+        for (let from = 0; from < looks.length; from += PASSED_OF)
+        {
+            const end = Math.min(looks.length, from + PASSED_OF);
+            let there = 0;
+            for (let k = from; k < end && passed[from / PASSED_OF] === 0; k++)
+            {
+                there += cameTo(k) ? 1 : 0;
+            }
+            passed[from / PASSED_OF] ||= Number(there * 2 >= end - from);
+        }
+    };
     /** Looks from where on the list its code is held: before `awaits` is asked. */
     const holdLast = ()=>{
+        notePassed();
         let bytes = 0;
         heldFrom = looks.length;
         for (let k = looks.length - 1; k >= 0 && bytes <= settings.knownHeld; k--)
         {
             // cold: as a relink begins and as what ran cold is let go of
-            const waits = looks[k] === DONE && !rt.entered.ever(last.get(last.starts[k] + ENTRY));
+            const waits = looks[k] === DONE && !isPassed(k) && !cameTo(k);
             bytes += waits ? sizes[k] : 0;
             heldFrom = bytes <= settings.knownHeld ? k : heldFrom;
         }
@@ -196,6 +219,7 @@ export function createKnownCode(state){
         places.clear();
         looks = new Uint8Array(0);
         sizes = new Uint32Array(0);
+        passed = new Uint8Array(0);
     };
     /** @param {(body: Uint8Array, n: number) => boolean} send */
     const sendAll = send=>{
@@ -275,6 +299,8 @@ export function createKnownCode(state){
             looks.set(seen);
             sizes = new Uint32Array(looks.length);
             sizes.set(had);
+            // Looked at anew: a part of these rows is another with the next piece.
+            passed = new Uint8Array(Math.ceil(looks.length / PASSED_OF));
             for (let k = had.length; k < sizes.length; k++)
             {
                 const from = last.starts[k], next = from + last.sizeAt(from);
@@ -388,7 +414,8 @@ export function createKnownCode(state){
         awaits(record){
             const k = looks.length === 0 ? undefined
                 : places.get(keyOf(record.entry, record.anyTop ? ANY_TOP : record.entryTop));
-            return k !== undefined && k >= heldFrom && !rt.entered.ever(record.entry);
+            return k !== undefined && k >= heldFrom && !isPassed(k)
+                && !rt.entered.ever(record.entry);
         },
         figures: ()=>({ ...figures, met: met.starts.length }),
         /** The runtime ends. */

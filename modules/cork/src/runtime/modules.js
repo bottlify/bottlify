@@ -669,17 +669,17 @@ export function createModules(state){
     };
 
     const heatWanted = ()=>settings.codeCount?.wanted() ?? 1;
-    /** Whether code of it was made for the program to find (`known-code.js`). @param {Held} held */
+    /** Whether the most of it was made for the program to find (`known-code.js`): it goes whole,
+     * and for one such region among those that ran all their machine code stayed.
+     * @param {Held} held */
     const isAwaited = held=>{
+        let awaited = 0;
         // cold: once in a quarter of `coldMs` for each module nothing entered
         for (const record of held.records)
         {
-            if (rt.knownCode.awaits(record))
-            {
-                return true;
-            }
+            awaited += rt.knownCode.awaits(record) ? 1 : 0;
         }
-        return false;
+        return awaited * 2 > held.records.size;
     };
     /** When the held modules were last swept (`evictCold`), on the runtime's work clock. */
     let sweptAt = -Infinity;

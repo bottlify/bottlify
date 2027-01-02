@@ -104,3 +104,31 @@ for (const [knownHeld, held] of /** @type {const} */ ([[1 << 20, 'all'], [0, 'no
         }
     });
 }
+
+test('what the program passed by goes, and the code it ran beside it', { timeout: 120_000 },
+    async()=>{
+        const { m, figures, there, step, comeTo } = await program(await lastRun());
+        try
+        {
+            while (figures().knownCode.came < COUNT)
+            {
+                await step(1);
+            }
+            // A load comes to nine in ten of what the last one did.
+            const load = Array.from({ length: COUNT }, (_, i)=>i);
+            for (const i of load.filter(one=>one % 10 !== 9))
+            {
+                await comeTo(i);
+            }
+            const left = ()=>load.filter(there).length;
+            for (let turns = 0; left() > COUNT / 4; turns++)
+            {
+                await comeTo(turns % 5);
+                await step(1);
+            }
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
