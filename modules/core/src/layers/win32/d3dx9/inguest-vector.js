@@ -5,10 +5,11 @@
  */
 
 /**
- * d3dx9's vectors, planes and colours as code in the guest's own d3dx9,
- * written once: each `@guestCode` function here is compiled by the build
- * (`scripts/guest-code/compile.mjs`) into `inguest-vector.x86.js`, and is
- * itself the export's handler and the reference its x86 is held to.
+ * d3dx9's vectors, planes, colours, rays and sums of spherical harmonics as
+ * code in the guest's own d3dx9, written once: each `@guestCode` function here
+ * is compiled by the build (`scripts/guest-code/compile.mjs`) into
+ * `inguest-vector.x86.js`, and is itself the export's handler and the reference
+ * its x86 is held to.
  *
  * As in `inguest.js`: floats are read, computed on the x87 under the
  * precision control the program set, and stored rounded to nearest; every
@@ -22,6 +23,7 @@
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
 /** @typedef {import('../msvcrt/guest-code.js').u32} u32 */
+/** @typedef {import('../msvcrt/guest-code.js').i32} i32 */
 /** @typedef {import('../msvcrt/guest-code.js').ptr} ptr */
 /** @typedef {import('../msvcrt/guest-code.js').f32} f32 */
 /** @typedef {import('../msvcrt/guest-code.js').f64} f64 */
@@ -2190,4 +2192,171 @@ export function D3DXFloat16To32Array({ u16, setU32 }, out, values, n){
         setU32(out + i * 4, bits);
     }
     return out;
+}
+
+/**
+ * FLOAT *D3DXSHAdd(FLOAT *out, UINT order, const FLOAT *a, const FLOAT *b) -- two
+ * functions' coefficients, order * order of them, whatever the order.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} out @param {u32} order @param {ptr} a @param {ptr} b
+ * @returns {ptr}
+ */
+export function D3DXSHAdd({ f32, setF32 }, out, order, a, b){
+    const count = Math.imul(order, order) >>> 0;
+    for (/** @type {u32} */ let i = 0; i < count; i++)
+    {
+        setF32(out + i * 4, f32(a + i * 4) + f32(b + i * 4));
+    }
+    return out;
+}
+
+/**
+ * FLOAT *D3DXSHScale(FLOAT *out, UINT order, const FLOAT *a, FLOAT scale)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} out @param {u32} order @param {ptr} a @param {f32} scale
+ * @returns {ptr}
+ */
+export function D3DXSHScale({ f32, setF32 }, out, order, a, scale){
+    const count = Math.imul(order, order) >>> 0;
+    for (/** @type {u32} */ let i = 0; i < count; i++)
+    {
+        setF32(out + i * 4, f32(a + i * 4) * scale);
+    }
+    return out;
+}
+
+/**
+ * FLOAT D3DXSHDot(UINT order, const FLOAT *a, const FLOAT *b) -- the first
+ * coefficients multiplied whatever the order, 0 too.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} order @param {ptr} a @param {ptr} b
+ * @returns {f32}
+ */
+export function D3DXSHDot({ f32 }, order, a, b){
+    const count = Math.imul(order, order) >>> 0;
+    /** @type {f64} */
+    let sum = f32(a) * f32(b);
+    for (/** @type {u32} */ let i = 1; i < count; i++)
+    {
+        sum = sum + f32(a + i * 4) * f32(b + i * 4);
+    }
+    return Math.fround(sum);
+}
+
+/**
+ * BOOL D3DXBoxBoundProbe(const D3DXVECTOR3 *min, const D3DXVECTOR3 *max,
+ *     const D3DXVECTOR3 *position, const D3DXVECTOR3 *direction) -- the
+ * stretches of the ray between each pair of sides have a part in common ahead of it.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} min @param {ptr} max @param {ptr} position
+ * @param {ptr} direction
+ * @returns {i32}
+ */
+export function D3DXBoxBoundProbe({ f32 }, min, max, position, direction){
+    /** @type {f64} */
+    let from = +0;
+    /** @type {f64} */
+    let to = +1e300;
+    for (/** @type {u32} */ let at = 0; at < 12; at += 4)
+    {
+        const along = f32(direction + at);
+        const low = f32(min + at) - f32(position + at);
+        const high = f32(max + at) - f32(position + at);
+        if (along === 0)
+        {
+            if (low > 0 || high < 0)
+            {
+                return 0;
+            }
+        }
+        else
+        {
+            const first = (along > 0 ? low : high) / along;
+            const last = (along > 0 ? high : low) / along;
+            from = first > from ? first : from;
+            to = last < to ? last : to;
+        }
+    }
+    return from <= to ? 1 : 0;
+}
+
+/**
+ * BOOL D3DXSphereBoundProbe(const D3DXVECTOR3 *center, FLOAT radius,
+ *     const D3DXVECTOR3 *position, const D3DXVECTOR3 *direction) -- a ray that
+ * starts on the sphere meets it only when it does not lead away.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} center @param {f32} radius @param {ptr} position
+ * @param {ptr} direction
+ * @returns {i32}
+ */
+export function D3DXSphereBoundProbe({ f32 }, center, radius, position, direction){
+    const x = f32(position) - f32(center);
+    const y = f32(position + 4) - f32(center + 4);
+    const z = f32(position + 8) - f32(center + 8);
+    const dx = f32(direction);
+    const dy = f32(direction + 4);
+    const dz = f32(direction + 8);
+    const a = dx * dx + dy * dy + dz * dz;
+    const b = x * dx + y * dy + z * dz;
+    const c = x * x + y * y + z * z - radius * radius;
+    return b * b - a * c >= 0 && (c < 0 || b <= 0) ? 1 : 0;
+}
+
+/**
+ * BOOL D3DXIntersectTri(const D3DXVECTOR3 *p0, const D3DXVECTOR3 *p1,
+ *     const D3DXVECTOR3 *p2, const D3DXVECTOR3 *position, const D3DXVECTOR3 *direction,
+ *     FLOAT *pU, FLOAT *pV, FLOAT *pDist) -- from either side, not along its plane.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} p0 @param {ptr} p1 @param {ptr} p2 @param {ptr} from
+ * @param {ptr} direction @param {ptr} uOut @param {ptr} vOut @param {ptr} tOut
+ * @returns {i32}
+ */
+export function D3DXIntersectTri({ f32, setF32 }, p0, p1, p2, from, direction, uOut, vOut, tOut){
+    const e1x = f32(p1) - f32(p0);
+    const e1y = f32(p1 + 4) - f32(p0 + 4);
+    const e1z = f32(p1 + 8) - f32(p0 + 8);
+    const e2x = f32(p2) - f32(p0);
+    const e2y = f32(p2 + 4) - f32(p0 + 4);
+    const e2z = f32(p2 + 8) - f32(p0 + 8);
+    const px = f32(direction + 4) * e2z - f32(direction + 8) * e2y;
+    const py = f32(direction + 8) * e2x - f32(direction) * e2z;
+    const pz = f32(direction) * e2y - f32(direction + 4) * e2x;
+    const determinant = e1x * px + e1y * py + e1z * pz;
+    if (determinant === 0)
+    {
+        return 0;
+    }
+    const tx = f32(from) - f32(p0);
+    const ty = f32(from + 4) - f32(p0 + 4);
+    const tz = f32(from + 8) - f32(p0 + 8);
+    const u = (tx * px + ty * py + tz * pz) / determinant;
+    const qx = ty * e1z - tz * e1y;
+    const qy = tz * e1x - tx * e1z;
+    const qz = tx * e1y - ty * e1x;
+    const v = (f32(direction) * qx + f32(direction + 4) * qy + f32(direction + 8) * qz)
+        / determinant;
+    const distance = (e2x * qx + e2y * qy + e2z * qz) / determinant;
+    if (u < 0 || v < 0 || u + v > 1 || distance < 0)
+    {
+        return 0;
+    }
+    if (uOut !== 0)
+    {
+        setF32(uOut, u);
+    }
+    if (vOut !== 0)
+    {
+        setF32(vOut, v);
+    }
+    if (tOut !== 0)
+    {
+        setF32(tOut, distance);
+    }
+    return 1;
 }
