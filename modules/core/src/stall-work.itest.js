@@ -44,12 +44,11 @@ const ranOf = async(app, name)=>{
     const found = processes.find((/** @type {any} */ one)=>one.image.endsWith(name));
     return found === undefined ? null : found.instructions ?? 0;
 };
-/** Till `come` answers so, however busy the machine is.
- * @param {() => Promise<boolean>} come @param {string} what */
-const until = async(come, what)=>{
-    for (const from = performance.now(); !await come();)
+/** Till `come` answers so, however busy the machine is: the test's own limit ends it.
+ * @param {() => Promise<boolean>} come */
+const until = async come=>{
+    while (!await come())
     {
-        assert.ok(performance.now() - from < 40_000, what);
         await new Promise(done=>setTimeout(done, 50));
     }
 };
@@ -97,12 +96,11 @@ for (const concurrency of /** @type {const} */ ([1, 2]))
             const running = app.run().catch(()=>{});
             try
             {
-                await until(async()=>(await ranOf(app, 'parent.exe') ?? 0) > PAST_MAKING,
-                    'the child is made');
+                await until(async()=>(await ranOf(app, 'parent.exe') ?? 0) > PAST_MAKING);
                 await until(async()=>{
                     const ran = await ranOf(app, 'child.exe');
                     return does === 'is over' ? ran === null : (ran ?? 0) > 0;
-                }, `the child ${does}`);
+                });
                 pass(2000, true);
                 pass(500);
                 // Nobody else asks meanwhile: an executor tells where its time went since the last
