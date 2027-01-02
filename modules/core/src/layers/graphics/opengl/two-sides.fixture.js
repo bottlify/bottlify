@@ -22,7 +22,9 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { createGpuRenderer } from './gpu.js';
 import { glRun } from './run.fixture.js';
-import { MODELS, modelRoot } from '../opengl-core/live/model.fixture.js';
+import { rustPlayer } from '../opengl-core/live/bridge.mjs';
+import { createDevice } from '../opengl-core/live/device.mjs';
+import { MODELS, coreOf, modelRoot, roomOf } from '../opengl-core/live/model.fixture.js';
 
 export const HDC = 0x900d;
 /** Where the program's client arrays lie. */
@@ -68,6 +70,8 @@ export async function side(remote, { tebs = false } = {}){
     const ramBytes = tebs ? 0x400000 : 0x80000;
     const shared = await sharedGuest({ ramBytes });
     const gpu = createFakeDevice({ quiet: true, occlusionSamples: ()=>7 });
+    Object.assign(gpu.device, { queue: gpu.queue,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const backend = createBackend({ scratches: testScratch, device: gpu.device,
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {string[]} */
@@ -127,10 +131,11 @@ export async function side(remote, { tebs = false } = {}){
                 replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
             /** @type {ReturnType<typeof createReceiver> | null} */
             let receiver = null;
-            const played = playedOpengl(factory, { ...services,
-                occlusionCounted: ()=>receiver?.counted(),
-                borrower: /** @type {any} */ (shared).borrower,
-                writeBack: shared.raw.setBytes });
+            const reading = { ...services, occlusionCounted: ()=>receiver?.counted(),
+                borrower: /** @type {any} */ (shared).borrower, writeBack: shared.raw.setBytes };
+            // In Rust as a program has it, or in JavaScript, which the tests alone do.
+            const played = MODELS === 'both' ? rustPlayer({ ...reading, run: roomOf(),
+                gpuDevice: gpu.device }, coreOf(), createDevice) : playedOpengl(factory, reading);
             receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const sender = createSender({ rings, lending: shared.lent });
             sends = sender.flush;
