@@ -20,7 +20,8 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { RECORDING_BYTES } from '../internal/recorded.js';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;

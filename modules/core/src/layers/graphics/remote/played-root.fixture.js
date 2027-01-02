@@ -11,7 +11,8 @@
 
 import { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, roomy } from '../../cache/testing.fixture.js';
+import { roomy } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { serveGraphics as serve } from './worker.js';
 import { createSender } from './channel.js';
 import { linkedGraphics } from './worker.fixture.js';

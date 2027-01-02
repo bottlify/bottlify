@@ -112,6 +112,30 @@ test('every shader of the tests links alone alike, and with every eighth of the 
     assert.ok(linked > 1000, String(linked));
 });
 
+test('a block no stage reads is active after those one does, unless it is packed', ()=>{
+    const head = '#version 430\n';
+    const idle = `layout(std140) uniform Idle { vec4 a; float b[3]; } idle;
+        uniform Shared { vec2 s; };
+        layout(packed) uniform Packed { vec4 p; };
+        layout(std140) uniform Large { vec4 l[2000]; };
+        layout(std430, binding = 3) buffer Kept { uint k[]; };
+        uniform Several { vec4 v; } of[2];`;
+    const vertex = { stage: /** @type {const} */ ('vertex'), sources: [`${head}${idle}
+        layout(std140) uniform Read { vec4 r; }; void main() { gl_Position = r; }`] };
+    const fragment = { stage: /** @type {const} */ ('fragment'), sources: [`${head}${idle}
+        out vec4 c; void main() { c = idle.a; }`] };
+    for (const shaders of [[vertex], [fragment], [vertex, fragment]])
+    {
+        assert.ok(assertLinked(shaders));
+    }
+    const { text } = linkedInJavaScript([vertex, fragment]);
+    for (const name of ['Idle', 'Shared', 'Kept', 'Several[1]', 'Read'])
+    {
+        assert.ok(text.includes(name), name);
+    }
+    assert.doesNotMatch(text, /Packed|Large/);
+});
+
 test('the stages between link alike, and with the other stages of the tests', ()=>{
     const good = CORPUS.filter(one=>compiledInJavaScript(one).ok);
     const of = (/** @type {string} */ stage)=>good.filter(one=>one.stage === stage);

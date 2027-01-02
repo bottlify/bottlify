@@ -138,7 +138,8 @@ function manyOf(memory, next){
             words[3] = next() < 0.9 ? 1 : 0;
             words[1] = 0;
             const epoch = words[0];
-            const ran = h.runSlices(asked, performance.now() + next());
+            h.slicesUntil[0] = performance.now() + next();
+            const ran = h.runSlices(asked, true);
             assert.ok((words[0] - epoch) % 2 === 0 && words[0] > epoch, 'outside after it');
             assert.equal(words[1], ran, 'what all retired, told as it is answered');
             const { length } = this.slicesOf(epoch);

@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
+    DIRECT3D, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -305,7 +305,7 @@ export function serveGraphics(scope, deps){
     };
     /**
      * Loads what plays an API's roots: the Rust where it is asked for, and the JavaScript where it
-     * is not or where the Rust did not load.
+     * is not or, of an API that still has one, where the Rust did not load.
      *
      * @param {any} api  one of `PLAYED_APIS`, else refused
      * @returns {Promise<import('./apis.js').PlayedPart>}
@@ -320,6 +320,12 @@ export function serveGraphics(scope, deps){
                 return inRust.get(rustPartOf(rust, api));
             }
             catch (e){
+                if (DIRECT3D.has(api))
+                {
+                    // There is no other renderer of theirs to go on with.
+                    throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
+                        e instanceof Error ? e.message : String(e)}`, { cause: e });
+                }
                 unloadable[api] = true;
                 tellDisplay('unloaded', [`${api} is drawn in JavaScript: its renderer in Rust`
                     + ` did not load: ${e instanceof Error ? e.message : String(e)}`]);
@@ -1036,33 +1042,7 @@ export function serveGraphics(scope, deps){
             /** @type {Promise<any>} */ (opened),
             bringPart(api)]);
         const useRust = !unloadable[api] && drawnInRust(rust, api);
-        let play = part.PLAY[api];
-        /** @type {any} */
-        let declined;
-        if (useRust && (api === 'd3d7' || api === 'd3d8' || api === 'd3d9'))
-        {
-            /** @param {string} detail */
-            const fallback = detail=>tellDisplay('late',
-                [`${api} is drawn in JavaScript: ${detail}`]);
-            play = (/** @type {any} */ services)=>{
-                services.gpuDevice = device;
-                services.onScreen = screenOn;
-                try
-                {
-                    const player = part.PLAY[api](services);
-                    if (player)
-                    {
-                        return player;
-                    }
-                    fallback('Rust declined the device');
-                }
-                catch (e){
-                    fallback(e instanceof Error ? e.message : String(e));
-                }
-                declined = services;
-                return null;
-            };
-        }
+        const play = part.PLAY[api];
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
             device.features ?? new Set());
@@ -1203,6 +1183,8 @@ export function serveGraphics(scope, deps){
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
                 ...roomServices,
+                gpuDevice: device,
+                onScreen: screenOn,
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
@@ -1268,7 +1250,9 @@ export function serveGraphics(scope, deps){
                 ...granted,
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
-                ...api === 'd3d9' ? { sharing, gpuDevice: device } : {},
+                ...api === 'd3d9' ? { sharing } : {},
+                gpuDevice: device,
+                onScreen: screenOn,
                 ...roomServices,
                 liveDump,
                 backend,
@@ -1285,14 +1269,7 @@ export function serveGraphics(scope, deps){
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
         }
-        if (declined)
-        {
-            // cold: before the first batch only. Never restart a live stream on failure.
-            await apis.load(api);
-            setSwitches();
-            played = apis.get(api).PLAY[api](declined);
-        }
-        const by = `${api} in ${!useRust || declined ? 'JavaScript' : part.DRAWS ?? 'Rust'}`;
+        const by = `${api} in ${!useRust ? 'JavaScript' : part.DRAWS ?? 'Rust'}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.

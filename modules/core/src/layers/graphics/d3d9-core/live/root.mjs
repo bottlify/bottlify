@@ -15,6 +15,7 @@ import { processOnCpu } from './process-vertices.mjs';
 import { stateBlocks } from './state-blocks.mjs';
 import { bindings } from './bindings.mjs';
 import { constantLimit, individual, packets } from './packets.mjs';
+import { sendFrame } from './shown.mjs';
 
 /**
  * Retain the existing COM/guest-memory ABI. The JS device receives no GPU backend.
@@ -39,6 +40,7 @@ export function rustFactory(services, create, notify, replayed = false){
                 const probe = create(gpu, width, height, {
                     comBindings: true,
                     onScreen: options.onScreen,
+                    compressedTextures: options.compressedTextures,
                     blockRows: Boolean(options.handed),
                     vertexProcessing: flags & 0xa0,
                     deferShaderErrors: true,
@@ -354,37 +356,7 @@ export function rustFactory(services, create, notify, replayed = false){
                     };
                 }
                 installBlocks();
-                /**
-             * What the program drew goes in the submit of the frame that shows it.
-             *
-             * @param {number} id @param {any} owner
-             */
-                const show = (id, owner)=>{
-                    const ticket = frames?.recorded();
-                    const frame = backend.beginFrame();
-                    try
-                    {
-                        const texture = probe.flush(id, frame.ahead);
-                        probe.rememberFront(owner, true, texture);
-                        counts.width = texture.width;
-                        counts.height = texture.height;
-                        let screen = screens.get(texture);
-                        if (!screen)
-                        {
-                            screen = backend.surfaceOver(texture, { label: 'D3D9 Rust',
-                                width: texture.width, height: texture.height,
-                                format: texture.format });
-                            screens.set(texture, screen);
-                        }
-                        frame.present(screen);
-                    }
-                    finally
-                    {
-                        frame.end();
-                        probe.settled();
-                    }
-                    frames?.submitted(ticket);
-                };
+                const sent = { backend, probe, frames, label: 'D3D9 Rust' };
                 /**
              * The implicit chain already calls device.Present. Additional
              * chains own independent back buffers and can present while a
@@ -398,13 +370,13 @@ export function rustFactory(services, create, notify, replayed = false){
                         return result;
                     }
                     const id = buffer ? store.identify(buffer) : 0;
+                    // What the program drew goes in the submit of the frame that shows it.
+                    const texture = sendFrame(sent, screens, id, shown);
+                    probe.rememberFront(owner, shown, texture);
                     if (shown)
                     {
-                        show(id, owner);
-                    }
-                    else
-                    {
-                        probe.rememberFront(owner, shown, probe.flush(id));
+                        counts.width = texture.width;
+                        counts.height = texture.height;
                     }
                     if (!buffer)
                     {

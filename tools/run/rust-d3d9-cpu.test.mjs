@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -15,7 +16,6 @@ import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/li
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 
 import { withRecordedVertices } from '../../modules/core/src/layers/graphics/d3d9-core/live/record-vertices.mjs';
-import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 
 const recorder = readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9-record.wasm', import.meta.url));
@@ -93,8 +93,8 @@ function fixture(t){
     /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice,
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[],
-            sets: testSpanSets }) }).CreateDevice({ ...PARAMETERS },
+        watchWrites: ()=>({ sets: testSpanSets,
+            brought: ()=>0, take: ()=>[] }) }).CreateDevice({ ...PARAMETERS },
         out), 0);
     /** @type {any} */
     const js = {};

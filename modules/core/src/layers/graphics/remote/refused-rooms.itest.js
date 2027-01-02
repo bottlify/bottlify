@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
 import { RESERVE_BYTES } from '../../cache/scratch.js';
 import { createDirect3D8 } from '../d3d8/device.js';
+import { createRenderer } from '../d3d8/render.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import {
@@ -71,6 +72,7 @@ async function direct3D(version, refuse, reserved){
     const lost = [];
     let heap = 0x10000;
     const services = { ...rooms.services, guest: shared.guest, watchWrites: shared.watchWrites,
+        direct3dRenderer: createRenderer,
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
         divergence: losses(lost),

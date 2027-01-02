@@ -13,9 +13,10 @@
  * cold: once a region, and while a translator has nothing else to do.
  */
 
-import { FNV_OFFSET, fnv1aStep } from '../hash.js';
+import { FNV_OFFSET, FNV_PRIME } from '../hash.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PAGE_MASK, PAGE_SHIFT, createPagedWords } from './paged-words.js';
+import { endAt } from './region-words.js';
 
 const FORMAT = 0x6b630002;
 /** A piece's head: its format, how many rows, whether another follows; then the rows. */
@@ -27,6 +28,8 @@ const PIECE_WORDS = 16 << 10;
 const ENTRY = 0, SHAPE = 1, SUM = 2, HEAD = 3;
 const IDLE_SHIFT = 4, STARTS_SHIFT = 8, SPANS_SHIFT = 20;
 /** More blocks or spans than this and the region is not kept. */
+const MOST_KEPT = 0x3ff;
+/** What of a row's shape says how many. */
 const MOST_PARTS = 0xfff;
 /** What is kept in all: words, this run's first. */
 const MOST_WORDS = 256 << 10;
@@ -52,11 +55,11 @@ export function createKnownCode(state){
             starts,
             get,
             length: ()=>length,
-            /** @param {ArrayLike<number>} row */
-            add(row){
-                words.reach(length + row.length);
+            /** @param {Uint32Array} row @param {number} [size] */
+            add(row, size = row.length){
+                words.reach(length + size);
                 starts.push(length);
-                for (let i = 0; i < row.length; i++, length++)
+                for (let i = 0; i < size; i++, length++)
                 {
                     words.pages[length >>> PAGE_SHIFT][length & PAGE_MASK] = row[i];
                 }
@@ -90,25 +93,38 @@ export function createKnownCode(state){
     let came = ()=>{};
     const figures = { listed: 0, asked: 0, came: 0, alike: 0, otherBytes: 0 };
 
-    /** @param {[number, number][]} spans */
-    const sumOf = spans=>{
+    /** A row as it is made or looked at: each region that comes to stand makes one, and lists of
+     * its starts and spans for that were a tenth of what an executor left to the collector. */
+    const row = new Uint32Array(HEAD + 3 * MOST_KEPT);
+    /** The bytes of the row's spans summed, as they lie now, into its `SUM`.
+     * @param {number} first  where they begin in it @param {number} spans */
+    const sumRow = (first, spans)=>{
         const read = rt.readsHere();
-        let sum = FNV_OFFSET;
-        for (const [from, to] of spans)
+        let sum = FNV_OFFSET | 0;
+        for (let k = first; k < first + 2 * spans; k += 2)
         {
-            for (let address = from; address < to; address++)
+            const to = endAt(row, k);
+            for (let address = row[k]; address < to; address++)
             {
-                sum = fnv1aStep(sum, read(address));
+                sum = Math.imul(sum ^ read(address), FNV_PRIME);
             }
         }
-        return sum >>> 0;
+        row[SUM] = sum;
     };
-    /** A list's spans of a row. @param {ReturnType<typeof createRows>} rows @param {number} from */
-    const spansAt = (rows, from)=>{
-        const shape = rows.get(from + SHAPE);
-        const first = from + HEAD + (shape >>> STARTS_SHIFT & MOST_PARTS);
-        return Array.from({ length: shape >>> SPANS_SHIFT }, (_, k)=>
-            /** @type {[number, number]} */ ([rows.get(first + 2 * k), rows.get(first + 2 * k + 1)]));
+    /** Whether what the row of the last run's at `from` is of lies there now: one of more than is
+     * kept was written by another. @param {number} from */
+    const liesThere = from=>{
+        const shape = last.get(from + SHAPE), size = last.sizeAt(from);
+        if (size > row.length)
+        {
+            return false;
+        }
+        for (let i = 0; i < size; i++)
+        {
+            row[i] = last.get(from + i);
+        }
+        sumRow(HEAD + (shape >>> STARTS_SHIFT & MOST_PARTS), shape >>> SPANS_SHIFT);
+        return row[SUM] === last.get(from + SUM);
     };
     /** Whether a translator has room for what nobody asked for yet, and the engine for its code:
      * half of it at the most, as the program's own code comes on top. */
@@ -149,7 +165,7 @@ export function createKnownCode(state){
         {
             return DONE;
         }
-        if (!rt.translatable(entry) || sumOf(spansAt(last, from)) !== last.get(from + SUM))
+        if (!rt.translatable(entry) || !liesThere(from))
         {
             return ++looks[k] >= LOOKS ? DONE : looks[k];
         }
@@ -294,23 +310,28 @@ export function createKnownCode(state){
                 return;
             }
             metKeys.add(key);
-            const spans = rt.facts.spans(record.facts);
-            const starts = [...new Set([...record.slots.map(slot=>entries.eipOf(slot)),
-                ...rt.facts.closed(record.facts)])];
-            if (starts.length > MOST_PARTS || spans.length > MOST_PARTS)
+            const spans = rt.facts.blocks(record.facts), { slots } = record;
+            const starts = slots.length + rt.facts.closedCount(record.facts);
+            if (starts > MOST_KEPT || spans > MOST_KEPT)
             {
                 return;
             }
-            const sum = sumOf(spans);
+            row[ENTRY] = record.entry;
+            row[SHAPE] = top | starts << STARTS_SHIFT | spans << SPANS_SHIFT;
+            for (let i = 0; i < slots.length; i++)
+            {
+                row[HEAD + i] = entries.eipOf(slots[i]);
+            }
+            const size = rt.facts.copyParts(record.facts, row, HEAD + slots.length);
+            sumRow(size - 2 * spans, spans);
             const k = places.get(key);
             if (k !== undefined)
             {
                 figures.came++;
-                figures[last.get(last.starts[k] + SUM) === sum ? 'alike' : 'otherBytes']++;
+                figures[last.get(last.starts[k] + SUM) === row[SUM] ? 'alike' : 'otherBytes']++;
                 looks[k] = DONE;
             }
-            met.add([record.entry, top | starts.length << STARTS_SHIFT
-                | spans.length << SPANS_SHIFT, sum, ...starts, ...spans.flat()]);
+            met.add(row, size);
             changed = true;
             came();
         },

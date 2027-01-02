@@ -25,6 +25,8 @@ const u64 = value=>Array.from({ length: 8 }, (_, at)=>Number(value >> BigInt(at 
 
 const ALL_ONES = 2n ** 64n - 1n;
 const ODD = 0xffffffffdeadbeefn;
+/** A number of the program's own, no address. */
+const TAG = 0x8000123456789abdn;
 const CHECKS = ['a key of -1', 'its OVERLAPPED past 4 GiB', 'a key a file handle is bound by',
     'a native packet\'s key', 'its context', 'its information', 'a menu item\'s id appended',
     'modified', 'and inserted'];
@@ -94,12 +96,12 @@ const program = ()=>buildExe({
         take();
         quad('key');
         is(ODD);
-        call('NtSetIoCompletion', ['port', ODD, ALL_ONES, 0n, ODD - 1n]);
+        call('NtSetIoCompletion', ['port', ODD, TAG, 0n, ODD - 1n]);
         call('NtRemoveIoCompletion', ['port', to('key'), to('over'), to('iosb'), to('zero')]);
         quad('key');
         is(ODD);
         quad('over');
-        is(ALL_ONES);
+        is(TAG);
         bytes.push(0x48, 0xb8, ...u64(to('iosb') + 8n), 0x48, 0x8b, 0x00);
         is(ODD - 1n);
         call('CreateMenu', []);

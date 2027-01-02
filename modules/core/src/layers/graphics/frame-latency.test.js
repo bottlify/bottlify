@@ -19,24 +19,19 @@ import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { D3DFMT, D3D_OK } from './d3d9/constants.js';
 import { D3DCLEAR } from './d3d8/constants.js';
 import { GL } from './opengl/constants.js';
-import { glRun } from './opengl/run.fixture.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
-import { withPointers } from '../memory/pointers.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
+import { bringDirect3D, guestInRun } from './guest-in-run.fixture.js';
 import { createFrameLatency } from './webgpu/internal/latency.js';
 
 await bringDrawingApis();
 
 /** A host that hands over only what the module declares it requires. */
-async function hostWith(){
+async function hostWith(/** @type {any} */ memory){
     /** @type {Record<string, any>} */
     const apis = {
-        memory: withPointers({
-            readBytes: (/** @type {number} */ _at, /** @type {number} */ length)=>
-                new Uint8Array(length),
-            writeBytes: ()=>{},
-        }),
+        memory,
         win32: graphicsWin32({
             gdi: ()=>({
                 createSurfaceDc: ()=>0, deleteSurfaceDc: ()=>false,
@@ -66,11 +61,12 @@ async function build(maxFrameLatency){
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
+    const { memory, allocate, lent: { run } } = await guestInRun();
     const api = await graphicsModule.create({
         device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-        maxFrameLatency,
-        run: glRun,
-    }, await hostWith());
+        maxFrameLatency, run, allocate,
+    }, await hostWith(memory));
+    await bringDirect3D(api);
     return {
         gpu,
         api,
@@ -121,7 +117,6 @@ test('a Direct3D 8 present past three frames in flight waits for the oldest to f
             'three frames go with nothing finished');
         assert.ok(answers[3] instanceof Promise, 'the fourth is held');
         const fourth = watch(answers[3]);
-        await device.idle();
         await drain();
         assert.equal(gpu.count('submit'), 4, 'every frame is on the queue meanwhile');
         assert.equal(fourth.settled, false, 'and the call waits while the device works');
@@ -149,13 +144,11 @@ test('frames reach the queue in the order presented and as drawn, bound or not',
             if (answer instanceof Promise)
             {
                 // The device gets through a frame at a time while the call waits.
-                await device.idle();
                 gpu.finish(1);
                 assert.equal(await answer, D3D_OK);
             }
             peak = Math.max(peak, latency().inFlight);
         }
-        await device.idle();
         const colours = gpu.of('beginRenderPass').map((/** @type {any} */ call)=>
             Math.round(call.descriptor.colorAttachments[0].clearValue.r * 255));
         const submits = gpu.count('submit');
@@ -195,7 +188,6 @@ test('Direct3D 9: the device and a swap chain beside it count against one bound'
     assert.equal(chain.Present(false), D3D_OK, 'a picture kept rather than shown is a frame too');
     const held = watch(device.Present());
     assert.equal(held.settled, false);
-    await device.idle();
     gpu.finish(1);
     await drain();
     assert.deepEqual(held, { settled: true, value: D3D_OK });
@@ -242,9 +234,11 @@ test('a device without a way to say when work is done holds nothing', async()=>{
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const api = await graphicsModule.create({
+    const { memory, lent: { run } } = await guestInRun();
+    const api = await graphicsModule.create({ run,
         device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-    }, await hostWith());
+    }, await hostWith(memory));
+    await bringDirect3D(api);
     const device = deviceOf(api, 'd3d8');
     for (let frame = 0; frame < 10; frame++)
     {

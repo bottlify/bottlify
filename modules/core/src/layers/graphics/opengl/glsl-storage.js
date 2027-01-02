@@ -132,9 +132,9 @@ const shapeOf = info=>`${info.arrays.join(',')}|${Object.keys(info.layout).sort(
 const inOrder = stages=>[stages.vertex, stages.tessControl ?? null,
     stages.tessEvaluation ?? null, stages.geometry, stages.fragment, stages.compute];
 
-/** @param {LinkedStage} stage */
-const stagesOf = stage=>({ vertex: stage.stage === 'vertex', geometry: stage.stage === 'geometry',
-    fragment: stage.stage === 'fragment', compute: stage.stage === 'compute' });
+/** @param {LinkedStage['stage'] | null} stage  null for none */
+const stagesOf = stage=>({ vertex: stage === 'vertex', geometry: stage === 'geometry',
+    fragment: stage === 'fragment', compute: stage === 'compute' });
 
 /**
  * @param {Stages} stages @param {(message: string) => void} error
@@ -145,83 +145,93 @@ export function storageBlocksOf(stages, error){
     const blocks = [];
     /** @type {Map<string, { info: import('./glsl-check.js').InterfaceBlock, first: number }>} */
     const byName = new Map();
-    for (const stage of inOrder(stages))
-    {
-        if (!stage)
+    /** @param {boolean} idle  those no stage uses, of which nothing is refused */
+    const list = idle=>{
+        for (const stage of inOrder(stages))
         {
-            continue;
-        }
-        /** @type {import('./glsl-check.js').InterfaceBlock[]} */
-        const read = [];
-        for (const symbol of stage.globals)
-        {
-            const info = symbol.block;
-            if (symbol.storage === 'buffer' && info && stage.uses.has(symbol.name)
-                && !read.includes(info))
+            if (!stage)
             {
-                read.push(info);
-            }
-        }
-        if (read.length === 0)
-        {
-            continue;
-        }
-        if (stage.stage !== 'fragment' && stage.stage !== 'compute')
-        {
-            error(`${stage.stage} shader: a shader storage block is used where this`
-                + ' implementation has none (GL_MAX_*_SHADER_STORAGE_BLOCKS is 0 there)');
-            continue;
-        }
-        if (read.reduce((n, info)=>n + (info.arrays[0] ?? 1), 0) > STORAGE_LIMITS.perStage)
-        {
-            error(`${stage.stage} shader: more than ${STORAGE_LIMITS.perStage} shader storage`
-                + ' blocks');
-        }
-        for (const info of read)
-        {
-            const known = byName.get(info.name);
-            if (known)
-            {
-                if (shapeOf(known.info) !== shapeOf(info))
-                {
-                    error(`shader storage block '${info.name}' is declared differently in two`
-                        + ' shaders');
-                    continue;
-                }
-                for (let k = 0; k < (known.info.arrays[0] ?? 1); k++)
-                {
-                    Object.assign(blocks[known.first + k].stages,
-                        { [stage.stage]: true });
-                }
                 continue;
             }
-            /** @type {'std140' | 'std430'} */
-            const packing = info.layout.std430 ? 'std430' : 'std140';
-            const laid = info.laid ?? blockLayout(info.members.map(m=>({ name: m.name,
-                type: m.type, rowMajor: !!m.layout.row_major })), 'std140');
-            const last = laid.members[laid.members.length - 1];
-            const runtime = last && last.type.kind === 'array' && last.type.length === 0;
-            const first = blocks.length;
-            byName.set(info.name, { info, first });
-            const count = info.arrays[0] ?? 1;
-            const binding = typeof info.layout.binding === 'number' ? info.layout.binding : 0;
-            for (let k = 0; k < count; k++)
+            /** @type {import('./glsl-check.js').InterfaceBlock[]} */
+            const read = [];
+            for (const symbol of stage.globals)
             {
-                blocks.push({
-                    name: info.arrays.length > 0 ? `${info.name}[${k}]` : info.name,
-                    blockName: info.name, element: k, instance: info.instance,
-                    size: runtime ? last.offset : laid.size,
-                    runtimeStride: runtime ? last.arrayStride ?? 0 : 0,
-                    packing, members: laid.members, stages: stagesOf(stage),
-                    binding: typeof info.layout.binding === 'number' ? binding + k : 0,
-                });
+                const info = symbol.block;
+                if (symbol.storage === 'buffer' && info && stage.uses.has(symbol.name) !== idle
+                && !(idle && info.layout.packed) && !read.includes(info))
+                {
+                    read.push(info);
+                }
+            }
+            if (read.length === 0)
+            {
+                continue;
+            }
+            if (!idle && stage.stage !== 'fragment' && stage.stage !== 'compute')
+            {
+                error(`${stage.stage} shader: a shader storage block is used where this`
+                + ' implementation has none (GL_MAX_*_SHADER_STORAGE_BLOCKS is 0 there)');
+                continue;
+            }
+            if (!idle && read.reduce((n, info)=>n + (info.arrays[0] ?? 1), 0)
+                > STORAGE_LIMITS.perStage)
+            {
+                error(`${stage.stage} shader: more than ${STORAGE_LIMITS.perStage} shader storage`
+                + ' blocks');
+            }
+            for (const info of read)
+            {
+                const known = byName.get(info.name);
+                if (known)
+                {
+                    if (idle)
+                    {
+                        continue;
+                    }
+                    if (shapeOf(known.info) !== shapeOf(info))
+                    {
+                        error(`shader storage block '${info.name}' is declared differently in two`
+                        + ' shaders');
+                        continue;
+                    }
+                    for (let k = 0; k < (known.info.arrays[0] ?? 1); k++)
+                    {
+                        Object.assign(blocks[known.first + k].stages,
+                            { [stage.stage]: true });
+                    }
+                    continue;
+                }
+                /** @type {'std140' | 'std430'} */
+                const packing = info.layout.std430 ? 'std430' : 'std140';
+                const laid = info.laid ?? blockLayout(info.members.map(m=>({ name: m.name,
+                    type: m.type, rowMajor: !!m.layout.row_major })), 'std140');
+                const last = laid.members[laid.members.length - 1];
+                const runtime = last && last.type.kind === 'array' && last.type.length === 0;
+                const first = blocks.length;
+                byName.set(info.name, { info, first });
+                const count = info.arrays[0] ?? 1;
+                const binding = typeof info.layout.binding === 'number' ? info.layout.binding : 0;
+                for (let k = 0; k < count; k++)
+                {
+                    blocks.push({
+                        name: info.arrays.length > 0 ? `${info.name}[${k}]` : info.name,
+                        blockName: info.name, element: k, instance: info.instance,
+                        size: runtime ? last.offset : laid.size,
+                        runtimeStride: runtime ? last.arrayStride ?? 0 : 0,
+                        packing, members: laid.members, stages: stagesOf(idle ? null : stage.stage),
+                        binding: typeof info.layout.binding === 'number' ? binding + k : 0,
+                    });
+                }
             }
         }
-    }
+    };
+    list(false);
     if (blocks.length > STORAGE_LIMITS.combined)
     {
         error(`more than ${STORAGE_LIMITS.combined} shader storage blocks in a program`);
     }
+    list(true);
     return blocks;
 }
 
@@ -331,7 +341,7 @@ export function atomicCountersOf(stages, error){
                 error(`atomic counter '${symbol.name}' overlaps another on binding ${binding}`);
             }
             counters.push({ name: symbol.name, binding, offset, count,
-                stages: stagesOf(stage) });
+                stages: stagesOf(stage.stage) });
         }
         if (here > COUNTER_LIMITS.perStage)
         {
