@@ -2019,7 +2019,7 @@ From `region-garbage.mjs --rust --rows 3 over 4ef0370abd with the translator's b
 
 ### Are a frame's pipelines there sooner asked for together (createRenderPipelineAsync) than one by one, and on how many threads of the browser's GPU process is each step made?
 
-[`bench/pipelines-together.mjs`](bench/pipelines-together.mjs): `node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3]; on a real card open tools/bench/pipelines-together.html, which needs nothing beside it`
+[`bench/pipelines-together.mjs`](bench/pipelines-together.mjs): `node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it`
 
 ```
 100 pipelines of 15 lines, 3 rounds by turns; 4 cores, Intel(R) Xeon(R) Processor @ 2.10GHz; load 0.9
@@ -2422,6 +2422,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/pipeline-list.mjs`](lib/pipeline-list.mjs) - The list of pipelines beside a bottle, read for a run and written after it (`game.mjs --keep-pipelines`)
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
 - [`lib/fault-report.mjs`](lib/fault-report.mjs) - Who holds the memory a program goes wrong over, at the moment it does: every pointer to it in all of the program's memory, by the kind of place each is in, the managed array that held a bad one, and where each thread stands; or stop it at an address where a value is out of its bounds (`game.mjs --fault-report JSON`, off unless asked for)
+- [`lib/long-calls.mjs`](lib/long-calls.mjs) - Which single call of Windows held the program for 8 ms or more, when, and was the engine at work on it, at something else, or waiting for its answer? In the report of `game.mjs`, from the second the level began
 - [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines

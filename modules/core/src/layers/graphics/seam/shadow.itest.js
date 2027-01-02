@@ -104,6 +104,7 @@ const STEPS = [
     step(ROUTINES.getTransform, OBJECT, [1, OUT]),       // 24: no such type: the trap
     step(ROUTINES.getTransform, OBJECT, [260, OUT]),     // 25: past WORLD3: the trap
     step(ROUTINES.getTransform, OBJECT, [256, 0]),       // 26: nowhere to put it: the trap
+    step(ROUTINES.lock, VBUF, [16, 32, OUT, 0x1000]),    // 27: a lock, NOOVERWRITE
 ];
 
 /** @param {typeof STEPS[number]} entry @param {number} at */
@@ -290,6 +291,17 @@ async function routines(){
     assert.equal(run(6), 'trap', 'with the ring full of others, an unlock is the host\'s');
     assert.equal(read(VBLOCK + BUFFER.LOCKED), 1, 'and the lock is still held');
     write(VBLOCK + BUFFER.LOCKED, 0);
+    // Its bytes lent, or read still where they lie (`draw-places.js`): what may write over them is
+    // the host's, which waits; NOOVERWRITE promises not to.
+    write(VBLOCK + BUFFER.LENT, 1);
+    assert.equal(run(0), 'trap', 'a DISCARD with no storage to move to');
+    assert.equal(run(5), 'trap', 'a lock with neither flag');
+    assert.equal(read(VBLOCK + BUFFER.LOCKED), 0);
+    assert.equal(run(27), 'ok');
+    assert.equal(read(OUT), VBASE + 16);
+    write(VBLOCK + BUFFER.LENT, 0);
+    write(VBLOCK + BUFFER.LOCKED, 0);
+    write(BLOCK + SHADOW.LOCK_CALLS, 3);
     assert.equal(run(7), 'trap', 'a lock for reading is the host\'s');
     assert.equal(read(BLOCK + SHADOW.LOCK_CALLS), 3);
 

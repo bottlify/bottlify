@@ -10,13 +10,15 @@
  * program writes the next round meanwhile, as far as the worker is in the one before; where that is
  * not far enough its call is the host's, as with any full ring, and nobody waits.
  *
- * `place`, as a run has it: no copy goes, and the worker plays the ring. `compare`: the runs go as
+ * `draws`, as a run has it: no copy goes, and the worker plays the ring, and reads what its draws
+ * read of dynamic buffers where it lies. `place`: those bytes are lent. `compare`: the runs go as
  * copies, and the worker compares each with the ring. `copy`: the worker reads no ring.
  */
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
 import { BytePieces } from '../../../system/byte-source.js';
+import { spareStorages } from '../d3d8/spare-storages.js';
 
 /** D3DUSAGE_DYNAMIC. */
 const DYNAMIC = 0x200;
@@ -34,6 +36,18 @@ export const ringReads = {
     on: false,
     /** No copy is sent. */
     place: false,
+    /** And nothing is lent of what its draws read of dynamic buffers (`draw-places.js`). */
+    draws: false,
+    /** How often a write waited for the worker to have read a storage, and how long in all. */
+    waits: 0,
+    waitedMs: 0,
+    /** Buffers written over before they were read (`breaches.js`). */
+    breaches: 0,
+    /** Moves of a buffer off a storage still read, made by this side, the bytes they took along,
+     * and the storages given back since. */
+    moves: 0,
+    movedBytes: 0,
+    back: 0,
     runs: 0,
     bytes: 0,
     /** Runs this side said read itself: no worker was given them. */
@@ -60,17 +74,25 @@ export const ringReads = {
             + `${this.own} read here; ${this.full} takes with the worker a round behind; `
             + `dynamic buffers locked ${this.locks} times, ${this.lockedBytes} bytes, `
             + `${this.wholeLocks} of them whole; draws were lent ${lent ?? 'none'} bytes of them`
+            + (this.draws ? `; ${this.waits} writes waited for the worker, ${
+                this.waitedMs.toFixed(0)} ms, ${this.breaches} buffers written over unread; ${
+                this.moves} moves off them with ${this.movedBytes} bytes, ${
+                spareStorages.count} spare storages of ${spareStorages.bytes} bytes, ${
+                spareStorages.more} beyond three a buffer; at the most ${spareStorages.most} and ${
+                spareStorages.mostMore}; ${this.back} given back` : '')
             : null;
     },
 };
 /**
- * A run's are played in place, unless it asks for the copies.
+ * A run's are played in place, and what their draws read, unless it asks otherwise.
  *
- * @param {'compare' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its options
+ * @param {'compare' | 'draws' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its
+ *     options
  */
-export const readRings = (asked = 'place')=>{
+export const readRings = (asked = 'draws')=>{
     ringReads.on = asked !== 'copy' && mayWait();
-    ringReads.place = asked === 'place' && ringReads.on;
+    ringReads.place = (asked === 'place' || asked === 'draws') && ringReads.on;
+    ringReads.draws = asked === 'draws' && ringReads.on;
 };
 
 /**
@@ -94,6 +116,10 @@ export function createRingHand(memory, tape, at, marks){
     let record = null;
     /** @type {Carrier | null} */
     let carrier = null;
+    /** What its draws read where it lies. @type {DrawPlaces | null} */
+    let places = null;
+    /** How a wait for the worker is made. @type {(wait: () => boolean) => boolean} */
+    let outsideOf = wait=>wait();
     const readHere = ()=>{
         for (let k = 0; k < waiting; k += 2)
         {
@@ -103,7 +129,7 @@ export function createRingHand(memory, tape, at, marks){
         }
         waiting = 0;
     };
-    return {
+    const hand = {
         /** A run about to be handed on. @param {number} begins @param {number} ends */
         begins(begins, ends){
             from = begins;
@@ -113,10 +139,34 @@ export function createRingHand(memory, tape, at, marks){
         /** Where it lies in the run's memory. */
         lies: ()=>at + from,
         /** A record was made of the run. @param {Through} write  says what was read through
-         * @param {Carrier} by */
-        recorded(write, by){
+         * @param {Carrier} by @param {DrawPlaces | null} [read] */
+        recorded(write, by, read = null){
             record = write;
             carrier = by;
+            places = read ?? places;
+        },
+        /** @param {number} place */
+        passed: place=>tape.passed(place),
+        /** Waits for the worker to be past a place. @param {number} place */
+        waitFor(place){
+            carrier?.flush?.();
+            let seen = tape.seen();
+            const waits = ()=>tape.moved(seen, 50);
+            for (; !tape.passed(place) && !carrier?.ended?.(); seen = tape.seen())
+            {
+                outsideOf(waits);
+            }
+        },
+        /** What the worker is past by now. */
+        look: ()=>places?.look(),
+        /** `then` once no draw reads the storage at `base`. @param {number} base
+         * @param {() => void} then */
+        whenRead(base, then){
+            places ? places.whenRead(base, then) : then();
+        },
+        /** @param {typeof outsideOf} outside */
+        waitsBy(outside){
+            outsideOf = outside;
         },
         /**
          * The run was handed on. Recorded, the worker is told that it was read, and those before it
@@ -136,6 +186,7 @@ export function createRingHand(memory, tape, at, marks){
                 told = told + mine[k + 1] - mine[k] | 0;
             }
             waiting = 0;
+            places?.ended(hand, told);
             ringReads.runs++;
             ringReads.bytes += to - from;
         },
@@ -158,12 +209,15 @@ export function createRingHand(memory, tape, at, marks){
                 }
                 outside(waits);
             }
+            places?.close(hand);
             return true;
         },
     };
+    return hand;
 }
 
 /** @typedef {ReturnType<typeof createRingHand>} RingHand */
+/** @typedef {import('./draw-places.js').DrawPlaces} DrawPlaces */
 
 /**
  * The worker's side: a run where it lies compared with its copy, and the ring read through.

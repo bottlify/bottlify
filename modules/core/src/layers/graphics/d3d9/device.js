@@ -1799,6 +1799,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         renderer, allocate, free,
         left: services.leftStorage, vertexFormat: D3DFMT.UNKNOWN, reachable: true,
         spare: (bytes, kind)=>storage.whole(()=>allocate(bytes, true, kind), 0),
+        more: 0,
         counts: videoMemory.counts,
         refers: (_, by)=>void (by > 0 ? count.addRef() : count.release()),
         gone: buffer=>void pooled.delete(buffer),

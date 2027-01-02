@@ -1404,6 +1404,13 @@ export const executorKept = one=>({ index: one.index, retired: one.retired ?? nu
     // Its own translator's account, less the lists a profile run fills.
     cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined } : null });
 
+/** The long calls by this page's clock: the engine's began with its own thread. @param {any} told */
+const onThisClock = told=>{
+    const moved = (/** @type {any[]} */ calls)=>calls.map(one=>(
+        { ...one, at: one.at + told.origin - performance.timeOrigin }));
+    return told && { ...told, calls: moved(told.calls), asked: moved(told.asked) };
+};
+
 /**
  * Asks the processes for their diagnostics until every executor has answered since this began:
  * they answer between slices, which on a busy game took longer than a moment, and one that had
@@ -2561,6 +2568,7 @@ export function createHarness(canvas, how = {}){
             hot: metrics('bridge').hot ?? [],
             // Of the calls an executor waited 5 ms or more for: how many, how long.
             awaitedAnswers: metrics('bridge').awaitedAnswers ?? null,
+            longCalls: onThisClock(metrics('bridge').longCalls),
             // Every host function by the time its calls took since the start, with
             // how many: the ring above is the last few thousand calls, which a
             // thread waiting in a loop fills by itself.

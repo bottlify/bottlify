@@ -172,6 +172,8 @@ export function createMemoryModule(){
                 open: (address, length)=>{
                     machine.holdPages?.(address, length, false);
                 },
+                pin: (address, length)=>machine.pinRun?.(address, address + length) ?? true,
+                unpin: (address, length)=>machine.unpinRun?.(address, address + length),
                 held: (address, length)=>machine.pagesHeld?.(address, length) ?? true,
                 untested: (address, length)=>machine.storesTested?.(address, length) === false,
                 lost: detail=>{
@@ -579,6 +581,17 @@ export function createMemoryModule(){
                  */
                 holdPages: (address, length, reader, anyway, short)=>(live()
                     ? holds.hold(address, length, reader, anyway, short) : null),
+                /**
+                 * Lends a range nobody writes before it is read, its frames kept in the memory
+                 * until then and its pages open (`page-holds.js`): the lend, or -1.
+                 *
+                 * @param {number} address @param {number} length
+                 * @param {import('./internal/page-holds.js').PageReader} reader
+                 * @param {(address: number, length: number, kind: string) => number} lend
+                 * @param {string} kind
+                 */
+                keepRead: (address, length, reader, lend, kind)=>(live()
+                    ? holds.keep(address, length, reader, lend, kind) : -1),
                 /**
                  * Has `come` called once, before anyone first reads or writes a byte of the range:
                  * the program on any executor, whose reads have to be tested for it

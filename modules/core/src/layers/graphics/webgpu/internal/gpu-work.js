@@ -10,7 +10,8 @@
  * report shows it. Each is a number added to; no list is made.
  */
 
-const PASSES = 0, SUBMITS = 1, WRITES = 2, WRITTEN = 3, TEXTURES = 4, COPIES = 5, COPIED = 6;
+const PASSES = 0, SUBMITS = 1, WRITES = 2, WRITTEN = 3, TEXTURES = 4, COPIES = 5, COPIED = 6,
+    SHADERS = 7, PIPELINES = 8;
 const BEGIN = Symbol('beginRenderPass'), COPY = Symbol('copyBufferToTexture');
 
 /** Why a frame's commands were sent before its end, by the renderer's words, in this thread.
@@ -58,9 +59,14 @@ export function refusedInRust(what){
 const describeCounts = counts=>
     [...counts].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
+/** What a device compiles: one made while a scene goes on is a frame that stands. */
+const COMPILED = Object.freeze({ createShaderModule: SHADERS, createRenderPipeline: PIPELINES,
+    createRenderPipelineAsync: PIPELINES, createComputePipeline: PIPELINES,
+    createComputePipelineAsync: PIPELINES });
+
 /** Counts a device's work from here on. @param {any} device */
 export function countWork(device){
-    const sums = new Float64Array(7);
+    const sums = new Float64Array(9);
     /** @this {any} @param {any} descriptor */
     function counted(descriptor){
         sums[PASSES]++;
@@ -76,6 +82,17 @@ export function countWork(device){
         sums[COPIED] += from.bytesPerRow * (from.rowsPerImage ?? size[1] ?? size.height ?? 1)
             * (size[2] ?? size.depthOrArrayLayers ?? 1);
         return this[COPY](from, to, size);
+    }
+    for (const [name, which] of Object.entries(COMPILED))
+    {
+        const make = device[name]?.bind(device);
+        if (make)
+        {
+            device[name] = (/** @type {any} */ descriptor)=>{
+                sums[which]++;
+                return make(descriptor);
+            };
+        }
     }
     const { queue } = device;
     const createCommandEncoder = device.createCommandEncoder?.bind(device);
@@ -123,7 +140,8 @@ export function countWork(device){
         const megabytes = (/** @type {number} */ which)=>(sums[which] / 2 ** 20).toFixed(1);
         return `${sums[PASSES]} passes, ${sums[SUBMITS]} submits, ${sums[WRITES]} writeBuffer of ${
             megabytes(WRITTEN)} MB, ${sums[TEXTURES]} writeTexture, ${sums[COPIES]} texel copies of`
-            + ` ${megabytes(COPIED)} MB; sent before a frame's end: ${describeCounts(early)}${
+            + ` ${megabytes(COPIED)} MB, ${sums[SHADERS]} shader modules and ${
+                sums[PIPELINES]} pipelines; sent before a frame's end: ${describeCounts(early)}${
                 ended.size === 0 ? '' : `; passes ended by: ${describeCounts(ended)}`}; draws with`
             + ` an index past their vertices: ${describeCounts(past)}`
             + `; right and refused in Rust: ${describeCounts(refused)}`;

@@ -13,6 +13,7 @@ import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
 import { passState } from './pass-adapter.mjs';
+import { pipelineSoon } from '../webgpu/late-pipelines.js';
 import { frontImages } from './front-adapter.mjs';
 import { putBytes } from '../../../system/byte-source.js';
 import { queryAdapter } from './query-adapter.mjs';
@@ -338,7 +339,7 @@ export function createProbeSync(device, compiledModule, width, height,
     const front = frontImages(device, stats, onScreen);
     // Encoded at the submit, once all that its passes read is uploaded.
     const encoder = new KeptCommands(device);
-    const ahead = new KeptCommands(device);
+    const ahead = new KeptCommands(device), lists = [ahead, encoder];
     const renames = new RenamedBuffers(device, stats, ahead);
     /** @param {any} target */
     function writing(target, discard = false){
@@ -883,7 +884,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const began = performance.now(), before = MODULES.calls;
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
             state[at + 112]), flat, clip, tested);
-        const built = device.createRenderPipeline({
+        const item = pipelineSoon(device, lists, {
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
             vertex: { module: nativeShader(vs ?? fixedText(entryPoint, level), flat, clip),
                 entryPoint, buffers, constants: variantInfo?.order },
@@ -912,13 +913,12 @@ export function createProbeSync(device, compiledModule, width, height,
         LATELY.push(`${by ?? entryPoint} with ${and ?? entry} and ${MODULES.calls - before
         } modules at frame ${SUBMITS.get('a frame shown') ?? 0}`) > 10 && LATELY.shift();
         const shade = [entry, key & 0x40000000 && 'chain', pixels.late].filter(Boolean).join(' ');
-        built.shade = shades[shade] ??= [0];
-        cache.set(key & 0x3fffffff, { kept,
-            signature: variantInfo?.signature ?? signature, targets: targets.signature,
+        item.pipeline.shade = shades[shade] ??= [0];
+        cache.set(key & 0x3fffffff, Object.assign(item, { kept, targets: targets.signature,
+            signature: variantInfo?.signature ?? signature, layout: sampled?.layout, next: prior,
             streams: variantInfo?.streams.map(
-                (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]),
-            layout: sampled?.layout, next: prior, pipeline: built });
-        return built;
+                (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]) }));
+        return item.pipeline;
     }
     // A standalone UP draw can borrow more vertices than the command arena
     // holds. Only a validated draw reaches this callback.

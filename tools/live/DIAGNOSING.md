@@ -50,6 +50,11 @@ frame held. `tools/read/long-frames.mjs` answers it by name, frame by frame and 
 slice of many milliseconds and few instructions is often V8 compiling wasm functions as they are
 first called: `tools/read/first-calls.mjs` says which, from the browser's own trace.
 
+A frame that stands is often one call of the program's: the report's "calls of 8 ms or more once it
+played" names each with its second and what held it - the engine at work on it, an answer that came
+later (a file, the network), or the engine at something else. In a run that stands it is
+`app.debug.figures('longCalls')`.
+
 The host calls under the phases name the function. Count them per frame: thousands of crossings a
 frame for one method is the defect, whatever each one costs.
 

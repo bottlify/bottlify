@@ -201,6 +201,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  * @property {number} restingStack Where the stack will be once the stub returns.
  * @property {number} hostReturn
  * @property {number} at           When the call suspended, for diagnostics.
+ * @property {number} parkedAt     Since when its thread has nothing to run; -1 while it has.
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
@@ -451,6 +452,8 @@ const NO_ERROR = ()=>0;
  * @param {any} deps.parking   Brackets each handler and issues the parked token.
  * @param {(answer: Promise<number> | import('./drive.js').Driven, frame: any) => void}
  *     [deps.suspend]
+ * @param {ReturnType<typeof import('./long-calls.js').createLongCalls> | null} [deps.long]
+ *        Told how long the engine worked on each call; none in a build without diagnostics.
  * @param {() => number} [deps.now]  The dispatcher's clock: call rates and each
  *        timed call's host time; performance.now unless a test keeps its own.
  *        What to do with a handler that has not finished; wired by the module.
@@ -620,6 +623,8 @@ class Dispatcher {
         /** The calls refused for want of memory, by function (`refuse`). @type {Map<string, number>} */
         this.refused = new Map();
 
+        /** The calls that held a thread long (`long-calls.js`). */
+        this.long = deps.long ?? null;
         /** The clock the call rates are measured by (`chatty`). */
         this.now = deps.now ?? hostNow;
         /** The same by a cell, for what calls in their thousands ask (`host-clock.js`). */
@@ -1607,6 +1612,7 @@ class Dispatcher {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
             zeroExtends: false, thread: null, entry: null, args: null, sent: undefined, at: 0,
             ebx: 0, esi: 0, edi: 0, ebp: 0,
+            parkedAt: -1,
         };
         frame.name = entry.name;
         frame.entry = entry;
@@ -1735,6 +1741,13 @@ class Dispatcher {
             /** @type {NonNullable<Dispatcher['profiler']>} */ (this.profiler)
                 .begin(entry.name, 'host');
         }
+        const longCalls = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? this.long : null;
+        let began = 0;
+        if (longCalls !== null)
+        {
+            this.readNow();
+            began = this.nowMs[0];
+        }
         try
         {
             // A site kernel edits registers, not stack arguments: it sees
@@ -1839,6 +1852,11 @@ class Dispatcher {
                 {
                     /** @type {(slot: number) => number} */ (charging)(charged);
                 }
+            }
+            if (longCalls !== null)
+            {
+                this.readNow();
+                longCalls.worked(entry.name, began, this.nowMs[0] - began);
             }
             this.depth = depth;
             this.parking.endCall();

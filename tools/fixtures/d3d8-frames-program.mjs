@@ -57,19 +57,20 @@ const VERTEX_BYTES = 120;
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
  *     makes?: boolean, readsBack?: boolean, looks?: number, onStack?: boolean,
  *     size?: [number, number],
- *     format?: number }} [shape]  `buildExe`'s;
+ *     format?: number, fills?: boolean }} [shape]  `buildExe`'s;
  *     `makes`: each draw of a buffer and a texture made for it (`d3d-made-draw.mjs`);
  *     `readsBack`: each frame cleared to a colour of its own, its number from the end, and the back
  *     buffer locked and read before it is presented. `C:\\locks.bin` has eight bytes a frame, how
  *     long the lock took by the performance counter and the pixels it found, the first four bytes
  *     where the last four are the same; the counter's rate is after them. It looks at the
  *     pixels where its number from the end has none of the bits of `looks`, and has the
- *     lock's answer on its stack or, without `onStack`, elsewhere. `format` is a D3DFMT
+ *     lock's answer on its stack or, without `onStack`, elsewhere. `format` is a D3DFMT;
+ *     `fills`: its buffer filled anew for each draw, the ring holding draws of it before
  * @returns {Uint8Array}
  */
 export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high = false,
     makes = false, readsBack = false, looks = 0, onStack = true, size: [width, height] = [64, 32],
-    format = D3DFMT_X8R8G8B8 } = {})
+    format = D3DFMT_X8R8G8B8, fills = false } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -120,9 +121,18 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
             const buffer = (/** @type {string} */ name, /** @type {number[][]} */ args = [])=>[
                 0x8b, 0x35, ...u32(at('buffer')),
                 ...call(slotIn(IDIRECT3DVERTEXBUFFER8_SLOTS, name), args)];
+            const fill = [
+                ...buffer('Lock', [push(0), push(0), push(at('locked')), push(D3DLOCK_DISCARD)]),
+                0x8b, 0x3d, ...u32(at('locked')), //                    mov edi, [locked]
+                0xbe, ...u32(at('vertices')), //                        mov esi, vertices
+                0xb9, ...u32(VERTEX_BYTES / 4), //                      mov ecx, dwords
+                0xf3, 0xa5, //                                          rep movsd
+                ...buffer('Unlock'),
+            ];
             const draw = makes ? madeDraw({ at, call, device, nine: false,
                 bufferSlot: name=>slotIn(IDIRECT3DVERTEXBUFFER8_SLOTS, name),
                 textureSlot: name=>slotIn(IDIRECT3DTEXTURE8_SLOTS, name) }) : [
+                ...fills ? fill : [],
                 ...device('SetTransform', [push(D3DTS_WORLD), push(at('world'))]),
                 ...device('SetRenderState', [push(D3DRS_TEXTUREFACTOR), [0x53]]), //  = ebx
                 ...device('SetTextureStageState', [push(0), push(D3DTSS_COLOROP),
@@ -137,14 +147,6 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
             ];
             const drawLoop = [0xbb, ...u32(draws), ...draw, 0x0f, 0x85,
                 ...u32(-(draw.length + 6))];
-            const fill = [
-                ...buffer('Lock', [push(0), push(0), push(at('locked')), push(D3DLOCK_DISCARD)]),
-                0x8b, 0x3d, ...u32(at('locked')), //                    mov edi, [locked]
-                0xbe, ...u32(at('vertices')), //                        mov esi, vertices
-                0xb9, ...u32(VERTEX_BYTES / 4), //                      mov ecx, dwords
-                0xf3, 0xa5, //                                          rep movsd
-                ...buffer('Unlock'),
-            ];
             const surface = (/** @type {string} */ name, /** @type {number[][]} */ args = [])=>[
                 0x8b, 0x35, ...u32(at('surface')),
                 ...call(slotIn(IDIRECT3DSURFACE8_SLOTS, name), args)];

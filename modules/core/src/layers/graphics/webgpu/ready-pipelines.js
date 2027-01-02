@@ -403,6 +403,29 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
         return makeLater(asked);
     };
+    /**
+     * A pipeline that is ready, or the promise of one: two who ask for the same meanwhile have one.
+     *
+     * @param {any} asked
+     */
+    const soon = asked=>{
+        const one = ask(asked);
+        if (one?.pipeline || one?.making)
+        {
+            figures.ready++;
+            return one.pipeline ?? one.making;
+        }
+        return one ? makingOf(one, asked) : makeLater(asked);
+    };
+    /** @param {{ making: Promise<any> | null }} one @param {any} asked */
+    const makingOf = (one, asked)=>{
+        const making = one.making = makeLater(asked);
+        const over = ()=>{
+            one.making = null;
+        };
+        making.then(over, over);
+        return making;
+    };
 
     /**
      * A renderer that makes texts from sources: `textOf` answers one it can make by now, `came`
@@ -623,6 +646,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
 
     return {
         kept,
+        soon,
         /**
          * Takes a body the last run kept: what is no such body is nothing.
          *
