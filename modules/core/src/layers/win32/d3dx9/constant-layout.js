@@ -17,7 +17,7 @@ import { bitsFloat, floatBits } from '../../../system/floats.js';
 
 /**
  * @typedef {Object} Constant
- * @property {string} name @property {number} nameAt  The guest address of its name, in the table's copy.
+ * @property {string} name @property {number} nameAt  Where the name is in the table's copy.
  * @property {number} set      D3DXREGISTER_SET.
  * @property {number} index @property {number} count  Its registers: the first and how many.
  * @property {number} cls @property {number} type
@@ -99,9 +99,7 @@ export function elementOf(constant, index){
 }
 
 /**
- * The numbers a setter was given.
- *
- * @typedef {Object} Given
+ * @typedef {Object} Given  The numbers a setter was given.
  * @property {'numbers' | 'vectors' | 'matrices'} shape
  * @property {number} count  Of that shape.
  * @property {number | null} kind  TYPE: what each is; null for the constant's own.
