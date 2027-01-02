@@ -569,10 +569,11 @@ unsafe fn whole_slice(asked: i32, since: f64, now: &mut f64) -> i32 {
 }
 
 /// Slices of `asked` instructions of the thread that runs, one after another for as long as it may
-/// go on, nothing is the host's and the clock is before `until`; one where that is 0. What they
+/// go on, nothing is the host's and the clock is before what its second cell says, or one. What they
 /// made together is in `Slices`: also where the last is the host's, which is none of them.
 #[no_mangle]
-pub unsafe extern "C" fn whole_slices(asked: i32, until: f64) -> i32 {
+pub unsafe extern "C" fn whole_slices(asked: i32, many: u32) -> i32 {
+    let until = if many == 0 { 0.0 } else { read_volatile((*core::ptr::addr_of!(PLACES)).clock.add(1)) };
     let slices = (*core::ptr::addr_of!(PLACES)).slices;
     (*slices).called = 0;
     (*slices).made = 0;

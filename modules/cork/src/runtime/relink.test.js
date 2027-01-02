@@ -104,6 +104,7 @@ test('a scene that stands, its calls sampled and looked at over and over, makes 
         predictAfter: 48, callWindow: 1024, reformWait: 0, maxRegionBlocks: 64, batchRegions: 8 },
     table: {}, layout: { callProfile: AT }, view: ()=>words, counts, CALL_SITES_CAP: 16384,
     byPage: new Map([[0x80001, new Set(records)]]), regions: new Set(records), corkRetired: 0,
+    retiredThen: 0,
     facts: { holds: ()=>true }, logOf: ()=>undefined, mayHaveTables: ()=>true });
     let turn = 0;
     const bytes = await bytesPerCall(()=>{
@@ -128,7 +129,9 @@ test('modules with too few functions gone to be worth a relink are looked at wit
             Array.from({ length: 12 }, (_unused, k)=>({ linked: i === 0 || k < 11 }))) }));
         const state = { settings: { mergeAfter: 0, relinkAfter: 0, deadShare: 0.2,
             relinkRegions: 512, relinkQuiet: 0 }, codeShared: null, table: null, layout: {},
-        corkRetired: 0, modulePublishedAt: 0, translatorReady: ()=>true, regions: new Set(),
+        corkRetired: 0,
+        get retiredThen(){ return this.corkRetired; },
+        modulePublishedAt: 0, translatorReady: ()=>true, regions: new Set(),
         counts: {}, heldModules: new Map(held.map((one, i)=>[i, one])) };
         const { relinkStep } = createRelink(state);
         const bytes = await bytesPerCall(()=>{
@@ -145,7 +148,8 @@ test('a cold module there is no room to gather anew is weighed once a window, no
             Array.from({ length: 8 }, (_, k)=>({ entry: k, linked: true, facts: k }))) };
         const { relinkStep } = createRelink({ settings: { mergeAfter: 0, relinkAfter: 0,
             deadShare: 0, coldShare: 0.75, enteredMs: 1000, relinkRegions: 512, relinkLive: 40 },
-        codeShared: null, table: null, layout: {}, corkRetired: 0, modulePublishedAt: 0,
+        codeShared: null, table: null, layout: {}, corkRetired: 0, retiredThen: 0,
+        modulePublishedAt: 0,
         translatorReady: ()=>true, freeTranslator: ()=>null, emitter: null, holding: ()=>false,
         nowMs: ()=>now, regions: new Set(), counts: {}, heldModules: new Map([[0, held]]),
         // The first alone runs.
@@ -175,7 +179,8 @@ test('the modules held are weighed for what of them is cold with nothing made', 
     let now = 0;
     const { relinkStep } = createRelink({ settings: { mergeAfter: 0, relinkAfter: 0, deadShare: 0,
         coldShare: 0.75, enteredMs: 1000, relinkRegions: 512, relinkLive: 40 }, codeShared: null,
-    table: null, layout: {}, corkRetired: 0, modulePublishedAt: 0, translatorReady: ()=>true,
+    table: null, layout: {}, corkRetired: 0, retiredThen: 0,
+    modulePublishedAt: 0, translatorReady: ()=>true,
     holding: ()=>false, nowMs: ()=>now, regions: new Set(), counts: {},
     heldModules: new Map(held.map((one, i)=>[i, one])),
     // Half of each runs: none is thinned.

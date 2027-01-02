@@ -5047,17 +5047,17 @@ export function createCorkHost(config){
      *     asked for: a region looks at its budget where it loops or leaves
      * @returns {number}
      */
-    const runSlice = (maxInstructions, exact = false)=>runSlices(maxInstructions, 0, exact);
+    const runSlice = (maxInstructions, exact = false)=>runSlices(maxInstructions, false, exact);
     /**
      * The same, and more of them while the thread may go on (`counted`), nothing is this host's
-     * to do and the clock is before `until`: what all of them ran. One slice where that is 0.
-     * @param {number} maxInstructions @param {number} until @param {boolean} [exact]
+     * to do and the clock is before `slicesUntil`: what all of them ran.
+     * @param {number} maxInstructions @param {boolean} many @param {boolean} [exact]
      */
-    const runSlices = (maxInstructions, until, exact = false)=>{
+    const runSlices = (maxInstructions, many, exact = false)=>{
         followPlays();
         if (!exact && mayRunWhole())
         {
-            const ran = slicesThere(maxInstructions, until);
+            const ran = slicesThere(maxInstructions, many);
             if (ran >= 0)
             {
                 return ran;
@@ -5110,7 +5110,7 @@ export function createCorkHost(config){
         }
     };
     /** `whole_slices` of the module, where slices may be run whole there. */
-    /** @type {((asked: number, until: number) => number) | null} */
+    /** @type {((asked: number, many: number) => number) | null} */
     let wholeSlices = null;
     /** After a slice here: the next may be whole in wasm, and what changes till then is seen by
      * the words looked at there (`host_first`) or by `mayRunWhole`. */
@@ -5189,9 +5189,9 @@ export function createCorkHost(config){
      * Slices begun in wasm and, where nothing there is the host's, ended there (`whole_slices`):
      * what they ran, the last gone on with here where it is; or -1 where the first is the host's
      * from its begin.
-     * @param {number} maxInstructions @param {number} until
+     * @param {number} maxInstructions @param {boolean} many
      */
-    const slicesThere = (maxInstructions, until)=>{
+    const slicesThere = (maxInstructions, many)=>{
         const words = /** @type {Int32Array} */ (sliceWords);
         const { Slices, WholeSlice } = engine;
         frames?.settle();
@@ -5206,7 +5206,7 @@ export function createCorkHost(config){
         try
         {
             const how = /** @type {NonNullable<typeof wholeSlices>} */ (wholeSlices)(
-                maxInstructions, until);
+                maxInstructions, many ? 1 : 0);
             hosted = how === WholeSlice.HOSTS_ON;
             inside = hosted || how === WholeSlice.INSIDE;
             begunSeen = words[Slices.BEGUN];
@@ -6338,7 +6338,10 @@ export function createCorkHost(config){
         interrupts: ()=>interrupts,
         /** What this space's frames wait for threads by, for a gate. */
         framesQuiet: ()=>section?.quiet ?? null,
-        runSlice, runSlices, openSlices, goOnSlice, closeSlices,
+        runSlice, runSlices,
+        /** Till when `runSlices` makes many: a cell, as a fraction handed over is an object. */
+        slicesUntil: wasmTier?.clock.subarray(1) ?? new Float64Array(1),
+        openSlices, goOnSlice, closeSlices,
         /** The module that has `run_slice` and `switch_to`, for a loop that calls them: null
          * without one. */
         sliceModule: ()=>(roundsReady() ? wasmTier?.module() ?? null : null),

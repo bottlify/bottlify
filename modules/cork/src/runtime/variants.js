@@ -538,7 +538,21 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     /** By an address an access missed at, the regions that hold it, till one comes or goes.
      * @type {Map<number, RegionRecord[]>} */
     const heldBy = new Map();
-    const regionsMoved = ()=>heldBy.clear();
+    const regionsMoved = ()=>{
+        if (heldBy.size > 0)
+        {
+            // cold: a region came or went
+            heldBy.clear();
+        }
+    };
+    /** @param {number} eip */
+    const findHolders = eip=>{
+        // cold: an address met for the first time since a region came or went
+        const holders = [...byPage.get(eip >>> 12) ?? []].filter(record=>
+            rt.facts.holds(record.facts, eip));
+        heldBy.set(eip, holders);
+        return holders;
+    };
     /** @param {RegionRecord} record */
     const countHeld = record=>{
         if (record.ownWindows && !takesOpen(record))
@@ -615,7 +629,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * more. Looked for a quarter of `tableWait` apart. */
     const askFlat = ()=>{
         if (tabled.size === 0 || settings.tableWait === 0 || mapped
-            || rt.corkRetired - flatAskedAt < settings.tableWait / 4)
+            || rt.retiredThen - flatAskedAt < settings.tableWait / 4)
         {
             return;
         }
@@ -656,14 +670,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         heldSpan = Math.floor(rt.corkRetired / HELD_SPAN);
         // A small routine is formed into a hundred regions, and the same few accesses miss.
-        let holders = heldBy.get(eip);
-        if (holders === undefined)
-        {
-            // cold: an address met for the first time since a region came or went
-            holders = [...byPage.get(eip >>> 12) ?? []].filter(record=>
-                rt.facts.holds(record.facts, eip));
-            heldBy.set(eip, holders);
-        }
+        const holders = heldBy.get(eip) ?? findHolders(eip);
         for (let i = 0; i < holders.length; i++)
         {
             countHeld(holders[i]);
