@@ -542,7 +542,7 @@ export function createModuleFunctions(host){
         {
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        return guest.setText(wholeAddress(buffer), text, wide, size >>> 0);
+        return guest.setText(buffer, text, wide, size >>> 0);
     };
 
     /**
@@ -982,7 +982,7 @@ export function createModuleFunctions(host){
                 {
                     return fail(module ? ERROR_INSUFFICIENT_BUFFER : ERROR_INVALID_HANDLE);
                 }
-                const at = wholeAddress(info);
+                const at = info;
                 guest.setPtr(at + fields.lpBaseOfDll, module.base);
                 guest.set32(at + fields.SizeOfImage, module.size);
                 guest.setPtr(at + fields.EntryPoint, module.entry);

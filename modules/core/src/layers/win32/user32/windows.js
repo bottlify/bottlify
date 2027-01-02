@@ -1112,6 +1112,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           (`unattended`): the id of the button chosen, or nothing for the
  *           box's own default. With somebody there the box is a dialog on the
  *           program's desktop and this is not asked.
+ * @property {(handle: number) => number} [lockGlobal]  Where GlobalLock puts a handle's memory.
  * @property {(text: string) => void} [clipboard]
  *           The text a program copied, handed up when it closes the clipboard.
  *           A copy that stays inside the guest is one the person cannot paste

@@ -991,7 +991,8 @@ test('the clipboard is bracketed, and a write outside the brackets fails', ()=>{
     assert.equal(fns.SetClipboardData.handler([CF_TEXT, 0x5000]), 0,
         'a program told this succeeded has no reason to open the clipboard');
     assert.equal(fns.OpenClipboard.handler([0]), 1);
-    assert.equal(fns.OpenClipboard.handler([0]), 0, 'and it cannot be opened twice');
+    assert.equal(fns.OpenClipboard.handler([0x10]), 0, 'and no other window opens it');
+    assert.equal(fns.OpenClipboard.handler([0]), 1, 'where the one that has it open does');
     assert.equal(fns.SetClipboardData.handler([CF_TEXT, 0x5000]), 0x5000);
     assert.equal(fns.GetClipboardData.handler([CF_TEXT]), 0x5000);
     assert.equal(fns.EmptyClipboard.handler([]), 1);
@@ -1155,6 +1156,106 @@ test('CF_TEXT reaches the host as the characters its bytes are in the ANSI page'
     fns.SetClipboardData.handler([CF_TEXT, TEXT]);
     fns.CloseClipboard.handler([]);
     assert.deepEqual(copied, ['\u20ac\u2122\u2014\u00e9']);
+});
+
+test('a text is offered in each form and with its locale once the clipboard is closed', ()=>{
+    const CF_LOCALE = 16;
+    for (const [format, others] of /** @type {[number, number[]][]} */ ([
+        [CF_TEXT, [CF_OEMTEXT, CF_UNICODETEXT]], [CF_OEMTEXT, [CF_TEXT, CF_UNICODETEXT]],
+        [CF_UNICODETEXT, [CF_TEXT, CF_OEMTEXT]]]))
+    {
+        const { memory, fns } = setup({
+            allocate: (/** @type {number} */ bytes)=>memory.alloc(bytes), release: ()=>{} });
+        // One letter with a byte of its own in each page: e acute is 0xe9 and 0x82.
+        const forms = new Map([[CF_TEXT, [0xe9, 0]], [CF_OEMTEXT, [0x82, 0]],
+            [CF_UNICODETEXT, [0xe9, 0, 0, 0]]]);
+        const bytesOf = (/** @type {number} */ one)=>/** @type {number[]} */ (forms.get(one));
+        memory.bytes.set(bytesOf(format), TEXT);
+        fns.OpenClipboard.handler([0]);
+        fns.EmptyClipboard.handler([]);
+        fns.SetClipboardData.handler([format, TEXT]);
+        assert.equal(fns.CountClipboardFormats.handler([]), 1, 'not before it is closed');
+        fns.CloseClipboard.handler([]);
+        fns.OpenClipboard.handler([0]);
+        const offered = [];
+        for (let at = fns.EnumClipboardFormats.handler([0]); at !== 0;
+            at = fns.EnumClipboardFormats.handler([at]))
+        {
+            offered.push(at);
+        }
+        assert.deepEqual(offered, [format, CF_LOCALE, ...others]);
+        for (const other of others)
+        {
+            const handle = fns.GetClipboardData.handler([other]);
+            assert.deepEqual([...memory.readMemory(handle, bytesOf(other).length)], bytesOf(other));
+            assert.equal(fns.GetClipboardData.handler([other]), handle, 'made once');
+        }
+        assert.equal(memory.u32(fns.GetClipboardData.handler([CF_LOCALE])), 0x409);
+        fns.EmptyClipboard.handler([]);
+        assert.equal(fns.CountClipboardFormats.handler([]), 0);
+    }
+});
+
+test('a format put there with no data is asked of the clipboard\'s owner', async()=>{
+    /** @type {number[][]} */
+    const asked = [];
+    /** @type {any} */
+    let calls = null;
+    const dispatch = (/** @type {number} */ _procedure, /** @type {any} */ message)=>{
+        if (message.message === 0x0305)
+        {
+            asked.push([message.wParam, message.lParam]);
+            calls.SetClipboardData.handler([message.wParam, TEXT]);
+        }
+        // WM_NCCREATE's yes among them.
+        return 1;
+    };
+    const { memory, fns } = setup({ dispatch,
+        allocate: (/** @type {number} */ bytes)=>memory.alloc(bytes) });
+    calls = fns;
+    const owner = makeWindow(memory, fns);
+    memory.putString(TEXT, 'late');
+    fns.OpenClipboard.handler([owner]);
+    fns.EmptyClipboard.handler([]);
+    fns.SetClipboardData.handler([CF_TEXT, 0]);
+    await fns.CloseClipboard.handler([]);
+    fns.OpenClipboard.handler([0]);
+    assert.deepEqual(asked, [], 'not before it is wanted');
+    const wide = await fns.GetClipboardData.handler([CF_UNICODETEXT]);
+    assert.deepEqual([...memory.readMemory(wide, 4)], [0x6c, 0, 0x61, 0]);
+    assert.equal(await fns.GetClipboardData.handler([CF_TEXT]), TEXT);
+    assert.deepEqual(asked, [[CF_TEXT, 0]]);
+});
+
+test('the clipboard is the thread\'s that opened it, and closed as that thread ends', ()=>{
+    const [first, second] = [{ id: 1 }, { id: 2 }];
+    let running = first;
+    /** @type {((thread: any) => void)[]} */
+    const ends = [];
+    const { fns } = setup({ callerThread: ()=>running,
+        onThreadEnd: (/** @type {(thread: any) => void} */ listener)=>ends.push(listener) });
+    fns.OpenClipboard.handler([0]);
+    running = second;
+    assert.equal(fns.EmptyClipboard.handler([]), 0);
+    assert.equal(fns.OpenClipboard.handler([0]), 1, 'the same window, from another thread');
+    assert.equal(fns.EmptyClipboard.handler([]), 1);
+    running = first;
+    assert.equal(fns.CloseClipboard.handler([]), 0);
+    ends.forEach(ended=>ended(second));
+    assert.equal(fns.OpenClipboard.handler([0x10]), 1);
+});
+
+test('the clipboard\'s calls say they were made with it not open', ()=>{
+    /** @type {number[]} */
+    const errors = [];
+    const { fns } = setup({ setLastError: (/** @type {number} */ code)=>errors.push(code) });
+    for (const [call, args] of /** @type {[string, number[]][]} */ ([['CloseClipboard', []],
+        ['EmptyClipboard', []], ['EnumClipboardFormats', [0]], ['GetClipboardData', [CF_TEXT]],
+        ['SetClipboardData', [CF_TEXT, TEXT]]]))
+    {
+        assert.equal(fns[call].handler(args), 0, call);
+        assert.equal(errors.pop(), 1418, 'ERROR_CLIPBOARD_NOT_OPEN');
+    }
 });
 
 test('CF_OEMTEXT is text too, and a close with no text format hands nothing up', ()=>{

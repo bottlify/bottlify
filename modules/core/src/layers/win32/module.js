@@ -2369,12 +2369,13 @@ export function createWin32Module(){
                     return false;
                 }
             };
+            /** An HGLOBAL, read where kernel32's GlobalLock puts it. @param {number} handle */
+            const lockGlobal = handle=>/** @type {any} */ (libraries['KERNEL32.dll'])
+                ?.[GLOBAL_MEMORY]?.pointer(handle) || handle;
             const gdi = createGdiFunctions({
                 // What a bitmap the program has no address for keeps: the run's cache.
                 hold: (name, length)=>host.requireApi('cache').hold(name, length),
-                // A packed DIB's HGLOBAL, read where kernel32's GlobalLock puts it.
-                lockGlobal: handle=>/** @type {any} */ (libraries['KERNEL32.dll'])
-                    ?.[GLOBAL_MEMORY]?.pointer(handle) || handle,
+                lockGlobal,
                 guest,
                 windowContextCurrent: hdc=>windowService.refreshContext?.(hdc),
                 canWrite,
@@ -6661,6 +6662,7 @@ export function createWin32Module(){
                     fatal: notice=>config?.onProgramError?.(notice),
                     /** @param {string} text */
                     clipboard: text=>config?.onClipboard?.(text),
+                    lockGlobal,
                     pasteboard,
                     say: (/** @type {string} */ text)=>trace(text),
                     note: (/** @type {string} */ text)=>journal.write('info', 'windows', '{0}', text),
