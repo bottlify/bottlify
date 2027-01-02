@@ -118,7 +118,8 @@ pub struct SamplerState {
 impl Buffer {
     /// A command of a frame writes it, and the GPU alone knows what it holds from then on.
     pub fn write_unknown(&mut self, frame: u32) {
-        (self.touched, self.written, self.known) = (frame, frame, false);
+        (self.touched, self.written, self.known, self.shaded) = (frame, frame, false, true);
+        self.counted.clear();
     }
 }
 
@@ -144,10 +145,12 @@ pub struct Buffer {
     pub room: u32,
     pub kept: Vec<u8>,
     pub constant: bool,
-    /// Whether draws may have their counts in it.
-    pub counts: bool,
     /// Whether `kept` has all its bytes: of one that holds counts too, till the GPU writes there.
     pub known: bool,
+    /// Whether the GPU may have written any of it, past the words in `counted`.
+    pub shaded: bool,
+    /// Words that hold how much is in a buffer: where, and the most each may be.
+    pub counted: Vec<(u32, u32)>,
     pub laid: Laid,
     /// Where the bytes streamed into it are counted, from one.
     pub counter: u32,
@@ -375,11 +378,11 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             let place = request.place();
             let constant = bind & BIND_CONSTANT != 0;
             let (counts, known) = (bind & BIND_COUNTS != 0, bind & (BIND_STREAMED | BIND_WRITTEN) == 0);
-            let held = constant || (counts && known);
+            let held = constant || counts;
             let room = size.next_multiple_of(4).max(4);
             Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
                 kept: if held { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
-                counts, known: held,
+                known: constant || (counts && known), shaded: false, counted: Vec::new(),
                 laid: Laid::default(), counter: 0, touched: 0, written: 0 })
         }
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),

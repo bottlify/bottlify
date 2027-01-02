@@ -322,7 +322,7 @@ impl Device {
                     self.carry_words(number, true);
                 }
             } else {
-                self.write(from);
+                self.write_unknown(from);
             }
         }
     }
@@ -369,7 +369,8 @@ impl Device {
     pub fn copy_count(&mut self, to: u32, offset: u32, view: u32) {
         let Some(one) = written(view, &mut self.objects) else { return };
         let counter = one.counted(&mut self.frame);
-        self.copy_word(counter, to, offset);
+        let most = if let Seen::Elements([_, _, count, _], _) = one.seen { count } else { 0 };
+        self.copy_word(counter, to, offset, most);
     }
 
     /// The compute shader bound, over a grid of groups.

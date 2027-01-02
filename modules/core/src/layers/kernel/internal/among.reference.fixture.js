@@ -114,6 +114,9 @@ export function createReferenceAmong({ executors = ALONE, queue, choice, numbers
         : thread.coupled * 0.5 ** ((wallMs - thread.coupledAt) / COUPLED_HALF_MS));
     /** @param {any} thread */
     const isLive = thread=>thread.state !== ThreadState.TERMINATED;
+    /** Whether one away can come here: not one asleep by itself. @param {any} thread */
+    const comes = thread=>isLive(thread) && !placed.some(on=>on.thread === thread
+        && remotes.find(one=>one.index === on.index)?.asleep?.() === true);
     /** @param {any} thread */
     const keptHere = thread=>isLive(thread) && allowedOn(thread, 0) && (concentrated
         || coupledNow(thread) > COUPLED
@@ -228,7 +231,7 @@ export function createReferenceAmong({ executors = ALONE, queue, choice, numbers
     const placedMayRunHere = ()=>{
         for (let at = 0; at < placed.length + plan.count; at++)
         {
-            if (isLive(awayAt(at)) && awayAt(at) !== dweller && allowedOn(awayAt(at), 0))
+            if (comes(awayAt(at)) && awayAt(at) !== dweller && allowedOn(awayAt(at), 0))
             {
                 return true;
             }
@@ -425,7 +428,7 @@ export function createReferenceAmong({ executors = ALONE, queue, choice, numbers
             for (let at = 0; at < placed.length + plan.count; at++)
             {
                 const row = numbers(awayAt(at));
-                handsOff ||= isLive(awayAt(at)) && wallMs - row[WOKE_HERE] < HANDOFF_MS
+                handsOff ||= comes(awayAt(at)) && wallMs - row[WOKE_HERE] < HANDOFF_MS
                     && wallMs - row[BESIDE_AT] >= HANDOFF_MS;
             }
             recall = wallMs - idleSince >= (handsOff ? RECALL_MS : IDLE_RECALL_MS);

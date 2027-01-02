@@ -881,8 +881,11 @@ export function solidPixelShader(rgba){
 /**
  * A vertex shader that carries a colour beside the position, and a pixel
  * shader that paints it.
+ *
+ * @param {number} [constants]  how many rows of its first constant buffer it declares, the last of
+ *     them added to the colour: a buffer no shader reads is given to no GPU
  */
-export function colouredVertexShader(){
+export function colouredVertexShader(constants = 0){
     return assemble({
         kind: SHADER_KIND.VERTEX,
         inputs: [POSITION_IN, { name: 'COLOR', register: 1 }],
@@ -891,12 +894,13 @@ export function colouredVertexShader(){
             { name: 'COLOR', register: 1 },
         ],
         instructions: [
+            ...constants > 0 ? [dclConstantBuffer(0, constants)] : [],
             dclInput(v(0)),
             dclInput(v(1)),
             dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
             dclOutput(o(1)),
             mov(o(0), v(0)),
-            mov(o(1), v(1)),
+            constants > 0 ? add(o(1), v(1), cb(0, constants - 1)) : mov(o(1), v(1)),
             ret(),
         ],
     });
