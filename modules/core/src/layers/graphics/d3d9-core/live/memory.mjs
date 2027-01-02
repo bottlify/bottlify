@@ -203,13 +203,12 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
             {
                 return;
             }
-            const address = owner.base;
             // A dynamic one's lock brings what it was lent and no more: each draw is lent the rest.
-            const count = gather(id, address, owner.length, offset, owner.usage & 0x200 ? 0 : size,
+            const count = gather(id, owner.base, owner.length, offset, owner.usage & 0x200 ? 0 : size,
                 offset, offset+size);
             if (count)
             {
-                bring(probe, id, address, count);
+                bring(probe, id, owner.base, count);
             }
             size = 0;
         };

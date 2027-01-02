@@ -31,14 +31,16 @@ export function readsOf(gpu){
             // Past its end a draw reads nothing of it.
             from < buffer.bytes.length && held.get(buffer)?.set(
                 buffer.bytes.subarray(from, from + length), from);
-        const vertex = (/** @type {number} */ number, /** @type {number} */ instance)=>
-            pipeline?.descriptor.vertex.buffers?.forEach((/** @type {any} */ layout,
-                /** @type {number} */ slot)=>{
+        const vertex = (/** @type {number} */ number, /** @type {number} */ instance)=>{
+            const layouts = pipeline?.descriptor.vertex.buffers ?? [];
+            for (const [slot, layout] of layouts.entries())
+            {
                 const stream = streams[slot];
                 layout && stream && take(stream.buffer, (stream.offset ?? 0)
                     + (layout.stepMode === 'instance' ? instance : number) * layout.arrayStride,
                 layout.arrayStride);
-            });
+            }
+        };
         for (; seen < gpu.calls.length; seen++)
         {
             const call = gpu.calls[seen];
