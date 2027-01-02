@@ -12,7 +12,8 @@
 </style>
 <h1>Are a frame's pipelines there sooner asked for together than one by one?</h1>
 <p>A hundred pipelines, no two shaders alike and none met before, each drawn with once. In the
-    address: <code>?pipelines=100&amp;lines=60&amp;rounds=3</code>. Leave the page in front.</p>
+    address: <code>?pipelines=100&amp;lines=60&amp;rounds=3</code>. Leave the page in front till it says it is
+    done.</p>
 <pre id="out">starting</pre>
 <script>
 /** Ways to ask. `ready`: every pipeline can be drawn with; `drawn`: the GPU drew with each. */
@@ -20,6 +21,9 @@ const ARMS = {
     blocking: 'each module and createRenderPipeline as its draw comes, then the submit',
     oneByOne: 'createRenderPipelineAsync, each waited for before the next',
     together: 'every module, every createRenderPipelineAsync, then all waited for',
+    together4: 'the same, four on their way at most',
+    together8: 'the same, eight at most',
+    together16: 'the same, sixteen at most',
     modules: 'the modules alone, all at once, till each says what it compiled to',
     blockingMade: 'createRenderPipeline, the modules compiled before the clock',
     togetherMade: 'createRenderPipelineAsync together, the modules compiled before the clock',
@@ -68,7 +72,16 @@ window.run = async(arm, { pipelines = number('pipelines', 100), lines = number('
     if (arm.startsWith('together'))
     {
         modules ??= codes.map(moduleOf);
-        all = await Promise.all(modules.map(one=>device.createRenderPipelineAsync(described(one))));
+        let next = 0;
+        const lane = async()=>{
+            while (next < pipelines)
+            {
+                const own = next++;
+                all[own] = await device.createRenderPipelineAsync(described(modules[own]));
+            }
+        };
+        const most = Number(/\d+$/.exec(arm)?.[0] ?? pipelines);
+        await Promise.all(Array.from({ length: most }, lane));
     }
     else
     {

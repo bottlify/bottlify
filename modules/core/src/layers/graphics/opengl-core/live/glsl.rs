@@ -8,7 +8,7 @@
 //! is here lies on the run's heap (`heap.rs`), which the contexts of a run share, as they share
 //! the objects: nothing of it may point into one instance's own data.
 use super::*;
-use alloc::{boxed::Box, format, rc::Rc, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::UnsafeCell;
 use shader_language::builtins::limits;
 use shader_language::link::{self, Asked, Program};
@@ -78,8 +78,23 @@ const DRAWN: [Stage; 2] = [Stage::Vertex, Stage::Fragment];
 /// The objects a share group has, by their names.
 struct Objects {
     names: Vec<Option<Box<Object>>>,
-    /// Counts executables: a context's pipelines on the GPU are known by it.
-    serial: u32,
+    /// What each executable was linked from, by its number: a context's pipelines on the GPU are
+    /// known by that, so one made anew of the same texts has those of the one before.
+    serials: BTreeMap<u64, u32>,
+}
+
+/// What an executable is made of, as a number: each part by its length too, so that none runs into
+/// the next.
+struct Made(u64);
+
+impl Made {
+    fn of(what: u8) -> Made { Made(0xcbf2_9ce4_8422_2325).and(&[what]) }
+    fn and(self, bytes: &[u8]) -> Made {
+        let length = (bytes.len() as u32).to_le_bytes();
+        Made(length.iter().chain(bytes).fold(self.0, |hash, &byte|
+            (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3)))
+    }
+    fn word(self, word: u64) -> Made { self.and(&word.to_le_bytes()) }
 }
 
 #[derive(Default)]
@@ -94,6 +109,8 @@ struct Object {
     lengths: Vec<usize>,
     spirv: Option<Rc<spirv::Module>>,
     compiled: Option<Rc<Shader>>,
+    /// What that was compiled from (`Made`).
+    text: u64,
 
     attached: Vec<u32>,
     attributes: Vec<(String, u32)>,
@@ -347,7 +364,7 @@ pub unsafe extern "C" fn glsl_create(s: &mut State, program: bool, kind: u32) ->
     }
     if objects(s).is_none() {
         // Zero is no name.
-        let all = Box::new(Objects { names: vec![None], serial: 0 });
+        let all = Box::new(Objects { names: vec![None], serials: BTreeMap::new() });
         *texture::field(s, OBJECTS) = Box::into_raw(all) as u32;
     }
     let Some(all) = objects(s) else { return 0 };
@@ -457,6 +474,8 @@ impl Object {
         let made = shader_language::compile(source, lengths, self.stage(), &VERSIONS);
         self.log = made.log;
         self.compiled = made.shader.map(Rc::new);
+        self.text = lengths.iter().fold(Made::of(self.spirv.is_some() as u8).word(self.kind as u64)
+            .and(source.as_bytes()), |made, &length| made.word(length as u64)).0;
     }
 }
 
@@ -581,10 +600,10 @@ pub unsafe extern "C" fn glsl_feedback(
     program.feedback = input(at, bytes).split(|&b| b == 0).take(count).map(text).collect();
 }
 
-unsafe fn next_serial(s: &State) -> u32 {
+unsafe fn serial_of(s: &State, made: Made) -> u32 {
     objects(s).map_or(0, |all| {
-        all.serial += 1;
-        all.serial
+        let next = all.serials.len() as u32 + 1;
+        *all.serials.entry(made.0).or_insert(next)
     })
 }
 
@@ -607,7 +626,7 @@ pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) -> bool {
             return false;
         }
     };
-    let exe = Executable::of(made, next_serial(s));
+    let exe = Executable::of(made, serial_of(s, program.made_of(s)));
     let running = program.running.get_or_insert_with(|| {
         Rc::new(Running { program: id, exe: UnsafeCell::new(None) })
     });
@@ -618,6 +637,23 @@ pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) -> bool {
 }
 
 impl Object {
+    /// All that `link` reads.
+    unsafe fn made_of(&self, s: &State) -> Made {
+        let mut made = Made::of(0).word(self.separate as u64).word(self.attached.len() as u64)
+            .word(self.attributes.len() as u64);
+        for &id in &self.attached {
+            made = made.word(object(s, id).map_or(0, |one| one.text));
+        }
+        for (name, at) in &self.attributes {
+            made = made.and(name.as_bytes()).word(*at as u64);
+        }
+        made = made.word(self.outputs.len() as u64);
+        for (name, at, index) in &self.outputs {
+            made = made.and(name.as_bytes()).word((*at as u64) << 32 | *index as u64);
+        }
+        self.feedback.iter().fold(made, |made, name| made.and(name.as_bytes()))
+    }
+
     unsafe fn link(&self, s: &State) -> Result<Program, String> {
         let mut shaders = Vec::new();
         let mut wrong = String::new();
@@ -1133,7 +1169,8 @@ impl Pipeline {
                 Ok(made) => {
                     self.log = String::new();
                     let [values, points] = given(&made, &owners(&self.stages));
-                    let exe = Executable::of(made, next_serial(s));
+                    let from = serials.iter().fold(Made::of(1), |from, &one| from.word(one as u64));
+                    let exe = Executable::of(made, serial_of(s, from));
                     self.combined = Some(Combined { exe, of: serials, values, points });
                 }
                 Err(log) => {

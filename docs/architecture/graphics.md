@@ -729,7 +729,13 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  counts as the earlier. Direct3D 7 to 9 in Rust go on past a pipeline the GPU has not made yet
+  (`webgpu/late-pipelines.js`): it is asked for with all the others the next draws need, as a driver
+  compiles several side by side, and from the first submit that needs one everything for the GPU's
+  queue is kept in its order until it comes - submits, writes with their bytes, what is destroyed,
+  read back or shown. No draw is left out; the program is held as by a GPU that is behind, three
+  frames on, and where 64 MB of writes are kept its calls are read no further. What has not come in
+  ten seconds is made there and then (`latePipelines` in the report). The core of Direct3D 10 and 11 keeps its own frames so. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
   not copied to be kept: the surface it was drawn into is that picture until the backend says it is
   about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
   is a copy made (`kept` in the report's `screen`).
