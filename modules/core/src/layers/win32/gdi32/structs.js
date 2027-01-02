@@ -125,6 +125,22 @@ export const TEXTMETRIC = struct([...TEXTMETRIC_LONGS, .../** @type {Declared[]}
 ...TEXTMETRIC_BYTES]);
 export const TEXTMETRICA = TEXTMETRIC.at(4, 1);
 
+/** OUTLINETEXTMETRIC: the TEXTMETRIC, a byte of padding, the PANOSE and the outline's own; its
+ * names are offsets from its start, as wide as the PSTRs they are declared. */
+export const OUTLINETEXTMETRIC = struct([['otmSize', 'u32'], ['otmTextMetrics', TEXTMETRIC],
+    ['otmFiller', 'u8'], ['otmPanoseNumber', 'u8', 10], ['otmfsSelection', 'u32'],
+    ['otmfsType', 'u32'], ...all(['otmsCharSlopeRise', 'otmsCharSlopeRun', 'otmItalicAngle',
+        'otmEMSquare', 'otmAscent', 'otmDescent', 'otmLineGap', 'otmsCapEmHeight',
+        'otmsXHeight', 'otmrcFontBox.left', 'otmrcFontBox.top', 'otmrcFontBox.right',
+        'otmrcFontBox.bottom', 'otmMacAscent', 'otmMacDescent', 'otmMacLineGap',
+        'otmusMinimumPPEM', 'otmptSubscriptSize.x', 'otmptSubscriptSize.y',
+        'otmptSubscriptOffset.x', 'otmptSubscriptOffset.y', 'otmptSuperscriptSize.x',
+        'otmptSuperscriptSize.y', 'otmptSuperscriptOffset.x', 'otmptSuperscriptOffset.y',
+        'otmsStrikeoutSize', 'otmsStrikeoutPosition', 'otmsUnderscoreSize',
+        'otmsUnderscorePosition'], 'i32'),
+    ['otmpFamilyName', 'ptr'], ['otmpFaceName', 'ptr'], ['otmpStyleName', 'ptr'],
+    ['otmpFullName', 'ptr']]);
+
 /** POINT, which every *Ex function hands the previous value back through. */
 export const POINT = POINT_LAYOUT.at(4);
 

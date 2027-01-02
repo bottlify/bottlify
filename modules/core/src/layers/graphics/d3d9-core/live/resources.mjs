@@ -250,13 +250,14 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     /**
      * What the GPU drew into a target, brought to its place in the program's memory.
      *
-     * @param {any} surface @param {any} [locked]  the same, where a lock asks
-     * @returns {Promise<number>}
+     * It is told when that is drawn over, so that the next to ask has it brought again.
+     *
+     * @param {any} surface @returns {Promise<number>}
      */
-    function bringTarget(surface, locked){
+    function bringTarget(surface){
         /** @type {any} */
         const { desc } = describedAs(surface);
-        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, locked,
+        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, surface,
             // cold: a whole picture read back, for which the program waits.
             (/** @type {Uint8Array} */ pixels)=>
                 probe.writeTarget(pixels, guest, surface.base, desc)).then(()=>0);
@@ -292,7 +293,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 {
                     return result;
                 }
-                return bringTarget(this, this).catch((/** @type {any} */ error)=>{
+                return bringTarget(this).catch((/** @type {any} */ error)=>{
                     this.pixelsLost();
                     throw error;
                 });
@@ -345,6 +346,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             throw new Error('D3D9 device has no implicit backbuffer');
         }
         const rt = resource(color.surface, 'Default').id;
+        const format = /** @type {any} */ (describedAs(color.surface)).desc.Format;
         // Direct3D 8 says it by a flag, as its presentation parameters have it.
         if (settings?.lockableBackBuffer
             || (eight && ((settings?.flags ?? 0) & D3DPRESENTFLAG.LOCKABLE_BACKBUFFER) !== 0))
@@ -358,7 +360,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             ds = resource(depth.surface, 'Default').id;
             depth.surface.release();
         }
-        probe.setDefaultSurfaces(rt, ds);
+        probe.setDefaultSurfaces(rt, ds, format);
         chain = null;
         if (settings?.backBufferCount > 1)
         {
@@ -829,6 +831,18 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         return spans[level];
     }
+    /**
+     * What a recorded update wrote, while its record lends it. Direct3D 8's is written and lent
+     * after the record, as its CopyRects is: the next draw takes it, or it was the bytes before.
+     *
+     * @param {number} id
+     */
+    const takeMoved = id=>{
+        if (replayed && loans?.handed && !eight)
+        {
+            probe.takeMoves(id);
+        }
+    };
     // UpdateTexture writes guest memory without going through a destination
     // lock. Invalidate only the levels hit by the device's actual copy list.
     const update = device.UpdateTexture;
@@ -867,10 +881,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 image.layout = layout;
             }
             probe.invalidateMoves(ref.id, image.layout, out.moves);
-            if (replayed && loans?.handed)
-            {
-                probe.takeMoves(ref.id);
-            }
+            takeMoved(ref.id);
             return result;
         }
         // A volume can have one move per slice. Its upload is still 3D.
@@ -887,10 +898,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 }
             }
         }
-        if (replayed && loans?.handed)
-        {
-            probe.takeMoves(ref.id);
-        }
+        takeMoved(ref.id);
         return result;
     };
     // Only the synchronous upload may reuse these bytes. A contiguous lend

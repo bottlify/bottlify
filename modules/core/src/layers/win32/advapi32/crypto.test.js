@@ -6,7 +6,7 @@
 
 import { processBytes } from '../../../system/byte-range.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
-import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -120,7 +120,8 @@ const BLOB = 0x800;
  */
 function setup(/** @type {Record<string, any>} */ extra = {}, /** @type {number[]} */ frames = []){
     const bytes = new Uint8Array(0x4000);
-    const guest = frames.length ? splitGuestOver(bytes, 4, frames) : guestOver(bytes);
+    const guest = frames.length ? splitGuestOver(bytes, 4, frames)
+        : guestOver(bytes, extra.pointerSize);
     /** @type {{ lastError: number, divergences: { api: string, detail: string }[] }} */
     const state = { lastError: 0, divergences: [] };
     const fns = createCryptoFunctions({
@@ -777,4 +778,21 @@ test('a refused session handle or output returns its unpublished block', async()
     assert.equal(fns.CryptImportKey.handler(args), 0);
     assert.equal(state.lastError, 0x8009000e);
     run.close();
+});
+
+testAtWidths('KP_SALT_EX is a CRYPT_DATA_BLOB: a count, then a pointer to the salt', pointerSize=>{
+    const { fns, guest, acquire, getDword, putBytes, putDword, getBytes } = setup({
+        pointerSize, allocate: ()=>0x3000, free: ()=>{} });
+    assert.equal(fns.CryptGenKey.handler([acquire(), CALG_RC4, CRYPT_EXPORTABLE, OUT]), 1);
+    const key = getDword(OUT);
+    const salt = Uint8Array.from({ length: 5 }, (_, i)=>0x50 + i);
+    putBytes(BLOB, new Uint8Array(24).fill(0xcc));
+    putBytes(DATA, salt);
+    putDword(BLOB, salt.length);
+    guest.setPtr(BLOB + pointerSize, DATA);
+    assert.equal(fns.CryptSetKeyParam.handler([key, 10, BLOB, 0]), 1);
+    putDword(SIZE, 11);
+    assert.equal(fns.CryptGetKeyParam.handler([key, 2, BUFFER, SIZE, 0]), 1);
+    assert.equal(getDword(SIZE), salt.length);
+    assert.deepEqual([...getBytes(BUFFER, salt.length)], [...salt]);
 });

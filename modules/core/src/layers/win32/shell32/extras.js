@@ -16,6 +16,7 @@ import { createAdapter } from '../oleaut32/objects.js';
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { describe } from '../common/com-interface.js';
 import { wholeAddress } from '../common/pointers.js';
+import { VARIANT } from '../common/variant.js';
 import { utf16z } from '../common/utf16.js';
 import { folderByGuid } from '../common/known-folders.js';
 import { paired } from '../common/text.js';
@@ -135,18 +136,13 @@ const IID_IIMAGELIST2 = '{192B9D83-50FC-457B-90A0-2B82A8B5DAE1}';
  *           What the desktop folder's ParseDisplayName finds for a name.
  */
 
-/** @param {number} value */
-const dwordBytes = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /**
  * @param {ExtrasHost} host @param {ExtrasParts} parts
  */
 export function createShellExtras(host, parts){
     const { guest } = host;
+    /** A PROPVARIANT, laid out as a VARIANT is. */
+    const PV = VARIANT.at(guest.pointerSize);
     /**
      * SHSTOCKICONINFO: cbSize, hIcon (a handle wide, on its own boundary),
      * iSysImageIndex, iIcon, then szPath[MAX_PATH].
@@ -394,18 +390,18 @@ export function createShellExtras(host, parts){
                     return E_INVALIDARG;
                 }
                 const found = object.state.values.get(keyOf(key));
-                const bytes = new Uint8Array(16);
-                if (found?.text !== undefined)
+                if (found && found.text === undefined)
                 {
-                    bytes.set(dwordBytes(VT_LPWSTR), 0);
-                    bytes.set(dwordBytes(await taskString(found.text)), 8);
-                }
-                else if (found)
-                {
-                    guest.copy(value, found.at + PROPERTYKEY_BYTES, 16);
+                    guest.copy(value, found.at + PROPERTYKEY_BYTES, PV.SIZE);
                     return S_OK;
                 }
-                guest.setBytes(value, bytes);
+                guest.fill(value, 0, PV.SIZE);
+                if (found)
+                {
+                    guest.set16(value, VT_LPWSTR);
+                    guest.setPtr(value + PV.value, await taskString(
+                        /** @type {string} */ (found.text)));
+                }
                 return S_OK;
             } },
         { sig: 'HRESULT SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)',
@@ -421,13 +417,13 @@ export function createShellExtras(host, parts){
                 }
                 // The store keeps the key and the value past the call: in the heap,
                 // one block of the two, as a property store's own memory.
-                const at = host.allocate?.(PROPERTYKEY_BYTES + 16) ?? 0;
+                const at = host.allocate?.(PROPERTYKEY_BYTES + PV.SIZE) ?? 0;
                 if (at === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 guest.copy(at, key, PROPERTYKEY_BYTES);
-                guest.copy(at + PROPERTYKEY_BYTES, value, 16);
+                guest.copy(at + PROPERTYKEY_BYTES, value, PV.SIZE);
                 const values = object.state.values;
                 const name = keyOf(key);
                 const old = values.get(name);
@@ -436,7 +432,8 @@ export function createShellExtras(host, parts){
                     host.free?.(old.at);
                 }
                 values.set(name, type === VT_LPWSTR
-                    ? { at, text: guest.optionalText(guest.ptr(value + 8), true, 0x8000) ?? '' }
+                    ? { at, text: guest.optionalText(guest.ptr(value + PV.value), true, 0x8000)
+                        ?? '' }
                     : { at });
                 return S_OK;
             } },

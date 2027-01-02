@@ -25,6 +25,7 @@ mod regions;
 mod stages;
 mod targets;
 mod textures;
+use declarations::Blend;
 use targets::Bindings;
 mod translate;
 use buffers::{Resources, BUFFERS};
@@ -114,6 +115,28 @@ pub extern "C" fn blit() -> *const u8 {
 pub extern "C" fn blit_size() -> usize {
     BLIT.len()
 }
+// Of the states no draw reads, those a program set to what would be seen: a bit each, and another
+// once it was told.
+static mut UNREAD: [u64; 2] = [0; 2];
+fn unread(rs: u32, value: u32) {
+    if let Some(i) = UNREAD_RS.iter().position(|one| one.0 == rs && one.1 != value) {
+        let [new, told] = unsafe { &mut *addr_of_mut!(UNREAD) };
+        *new |= 1 << i & !*told;
+        *told |= 1 << i;
+    }
+}
+// What is to be said of one of them, at `wgsl`, and its bytes: 0 when all is said.
+#[no_mangle]
+pub unsafe extern "C" fn unread_said() -> usize {
+    let [new, _] = &mut *addr_of_mut!(UNREAD);
+    if *new == 0 {
+        return 0;
+    }
+    let i = new.trailing_zeros() as usize;
+    *new &= *new - 1;
+    translate::say(UNREAD_RS[i].2)
+}
+const BLEND: &str = include_str!("blend.wgsl");
 const CLIP_SHADER: &[u8] = include_bytes!("clip.wgsl");
 #[no_mangle]
 pub extern "C" fn clip_shader() -> *const u8 {
@@ -379,7 +402,7 @@ impl State {
     fn xyzb(&self) -> bool {
         matches!(self.bindings.fvf & 0x400e, 6 | 8 | 10 | 12 | 14)
     }
-    fn layout(&self, programmable: bool, numeric: &Numeric) -> Checked<u32> {
+    fn layout(&self, programmable: bool) -> Checked<u32> {
         if (programmable || self.bindings.fvf != u32::MAX) && self.bindings.declaration != 0 {
             return Ok(declarations::widths(self.bindings.declaration, programmable)?[0]);
         }
@@ -393,9 +416,8 @@ impl State {
         if self.xyzb() {
             // Fixed XYZB1..5 still occupy all beta slots when blending is
             // disabled. from_fvf includes a packed LASTBETA in the byte count.
-            // Neither VERTEXBLEND (151) nor indexed skinning (167) is emulated.
             if fvf & !0xffff_dffe != 0 || fvf & 0x9000 == 0x9000
-                || self.fvf_width == 0 || numeric.render[151] != 0 || numeric.render[167] != 0
+                || self.fvf_width == 0
             {
                 return Err(UNSUPPORTED);
             }
@@ -643,6 +665,7 @@ struct Batch<'a> {
     state: State,
     uniform: Option<usize>,
     uniform_points: bool,
+    uniform_blend: Blend,
     // How the fixed stages shade by that block (`combiner::number`).
     shape: u32,
     /// The last uniform blocks of each kind (globals, VS, PS): where, and their words.
@@ -825,7 +848,8 @@ impl Batch<'_> {
     // At most two aligned blocks per draw (globals, VS, PS). The largest
     // pair is a fully lit fixed fragment and a VS with all aux registers.
     const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80)
-        + 20 * targets::SAMPLING + 2 * fixed::CLIP_WORDS + 2 * 63;
+        + 20 * targets::SAMPLING + 2 * fixed::CLIP_WORDS
+        + fixed::BLEND_WORDS + fixed::MOST_WORLDS * 16 + 2 * 63;
 
     unsafe fn emit_part(&self) {
         for (all, sent) in (*addr_of_mut!(VERTEX_SENT)).iter_mut().zip(self.sent) {
@@ -936,8 +960,34 @@ impl Batch<'_> {
             && (self.state.bindings.second_stage != 0
                 || color & 0xffff != 0x102 || alpha & 0xffff != 0x102)
     }
-    fn globals(&mut self, points: bool, chain: CombinerChain) -> Checked<usize> {
-        if points != self.uniform_points {
+    fn blended(&self) -> Checked<Blend> {
+        let asked = self.numeric.render[VERTEXBLEND as usize];
+        let by_index = self.numeric.render[INDEXEDVERTEXBLENDENABLE as usize] != 0;
+        let b = &self.state.bindings;
+        // No vertex blended is most of them, and costs no search of its format.
+        if asked == 0 && !by_index || self.stages.active_vertex() != 0
+            || b.fvf & 0x400e == 4 || self.state.custom_transformed()
+        {
+            return Ok(Blend::None);
+        }
+        Blend::of(b.declaration, b.fvf, if asked == 0 { 256 } else { asked }, by_index)
+    }
+    // The world matrices a blended vertex's shader has room for. Of the sizes there are few, a
+    // pipeline being made for each.
+    fn worlds(&self, blend: Blend) -> usize {
+        match blend {
+            Blend::Worlds { indexed: true, .. } => match self.fixed.last_world() {
+                0..=15 => 16,
+                16..=63 => 64,
+                _ => fixed::MOST_WORLDS,
+            },
+            Blend::Worlds { .. } => 4,
+            _ => 0,
+        }
+    }
+    fn globals(&mut self, points: bool, blend: Blend, chain: CombinerChain) -> Checked<usize> {
+        if points != self.uniform_points || blend != self.uniform_blend {
+            self.uniform_blend = blend;
             self.uniform = None;
             self.uniform_points = points;
         }
@@ -972,6 +1022,12 @@ impl Batch<'_> {
         let textured = bound || self.stages.ps.id != 0 || constant;
         let short = if active && textured { 1 + second as usize } else { 0 };
         let clip = self.clip_mask();
+        let worlds = self.worlds(blend);
+        let made = match blend {
+            Blend::None => 0,
+            _ => fixed::BLEND_WORDS + worlds * 16,
+        };
+        let added = made + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
         let fixed_end = if chain.many() {
             fixed::LIGHTS + CombinerChain::READ_WORDS
         } else if chain.count != 0 {
@@ -979,8 +1035,8 @@ impl Batch<'_> {
         } else {
             fixed::COMBINERS
         };
-        let size = if clip != 0 {
-            fixed_end + fixed::CLIP_WORDS + count * 28
+        let size = if added != 0 {
+            fixed_end + added + count * 28
         } else if lit || chain.count != 0 {
             fixed_end + count * 28
         } else if textured || points {
@@ -998,7 +1054,19 @@ impl Batch<'_> {
         let at = start - self.base;
         // A word the draw has no use for is zero, or equal blocks differ in it.
         self.tail[at..at + size].fill(0);
-        let [world, view, projection] = self.state.transforms;
+        let [mut world, view, projection] = self.state.transforms;
+        let end = at + if made != 0 { fixed::COMBINERS + added } else { 0 };
+        let (head, matrices) = self.tail[end - made..end].split_at_mut(made.min(fixed::BLEND_WORDS));
+        match blend {
+            Blend::None => {}
+            Blend::Tween => head[0] = self.numeric.render[TWEENFACTOR as usize],
+            Blend::Worlds { count, swapped, .. } => {
+                head.copy_from_slice(&[count, swapped as u32, worlds as u32 - 1, 0]);
+                self.fixed.worlds(matrices);
+                // The vertex comes to the rest of the stage in the world already.
+                world = IDENTITY;
+            }
+        }
         if clip != 0 {
             let offset = at + fixed::COMBINERS;
             self.fixed.clip_planes(
@@ -1066,7 +1134,7 @@ impl Batch<'_> {
             Ok(textures::lookup(b.textures[slot])?.key)
         };
         let mut world_view = fog;
-        if textured || points {
+        if textured || points || blend != Blend::None {
             let decl = if b.declaration != 0 {
                 Some(declarations::declaration(b.declaration)?)
             } else {
@@ -1112,15 +1180,15 @@ impl Batch<'_> {
                 }
             }
         }
-        if self.stages.ps.id != 0 {
+        if self.stages.ps.id != 0 || blend != Blend::None {
             self.tail[at + 80] = fvf;
-        } else if textured {
+        }
+        if self.stages.ps.id == 0 && textured {
             for i in 0..chain.count {
                 let stage = &self.numeric.stages[i];
                 let sample = chain.sources[..chain.reads].iter()
                     .position(|&slot| slot == i).map_or(0, |j| j as u32 + 1);
-                let planes = if clip == 0 { 0 } else { fixed::CLIP_WORDS };
-                let offset = at + fixed::COMBINERS + planes + i * 4;
+                let offset = at + fixed::COMBINERS + added + i * 4;
                 self.tail[offset..offset+4].copy_from_slice(&[
                     stage_op(stage, 1, 26, sample != 0),
                     stage_op(stage, 4, 27, sample != 0),
@@ -1129,7 +1197,6 @@ impl Batch<'_> {
                 ]);
             }
             if chain.many() {
-                let planes = if clip == 0 { 0 } else { fixed::CLIP_WORDS };
                 for (j, &i) in chain.sources[..chain.reads].iter().enumerate() {
                     let sampler = &self.numeric.samplers[i];
                     let mirror = (sampler[1] == 5) as u32
@@ -1138,7 +1205,7 @@ impl Batch<'_> {
                     let bias = f32::from_bits(sampler[8]);
                     let prev = &self.numeric.stages[i.saturating_sub(1)];
                     let bump = if j > 0 && chain.sources[j - 1] + 1 == i { prev[1] } else { 0 };
-                    let at = at + fixed::LIGHTS + planes + j * 12;
+                    let at = at + fixed::LIGHTS + added + j * 12;
                     self.tail[at..at + 12].copy_from_slice(&[
                         b.samplers[i] & !(7 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
@@ -1428,32 +1495,7 @@ impl Batch<'_> {
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
         // A refused UP still owns an inline packet. Check its complete layout
         // and indices without requesting a shader layout or borrowing data.
-        let stride = if refused { 4 } else { s.layout(programmable, &self.numeric)? };
-        if !refused && s.bindings.declaration != 0 {
-            let widths = declarations::widths(s.bindings.declaration, programmable)?;
-            if widths[1..].iter().any(|&w| w != 0) {
-                // UP supplies only stream zero. A missing fixed attribute
-                // fetches zeros with stride zero, including indexed UP.
-                // Keep the programmable restrictions and never substitute
-                // zeros for a live secondary buffer.
-                if programmable {
-                    if indexed || !declarations::declaration(s.bindings.declaration)?
-                        .zero_inputs(None, a.first() == Some(&1), true)
-                    {
-                        return Err(UNSUPPORTED);
-                    }
-                } else if widths[1..].iter().enumerate()
-                    .any(|(i, &w)| w != 0 && (w > 2048 || s.streams[i].0 != 0))
-                {
-                    return Err(UNSUPPORTED);
-                }
-                // A zero slot has no guest offset. Use its offset word to
-                // pass the required zero-buffer size to the WebGPU adapter.
-                for (binding, &width) in self.state.bindings.streams.iter_mut().zip(&widths[1..]) {
-                    *binding = [0, width, 0];
-                }
-            }
-        }
+        let stride = if refused { 4 } else { s.layout(programmable)? };
         let args = if indexed { 8 } else { 4 };
         // JS drawPreconditions accepts valid draws outside a scene too.
         if a.len() < args {
@@ -1512,6 +1554,31 @@ impl Batch<'_> {
         };
         if indexed && (0..vertices).any(|i| !(a[1]..reach as u32).contains(&index_at(i))) {
             return Err(INVALID);
+        }
+        // Only the first stream is the program's memory: the others are read as they are set.
+        let id = s.bindings.declaration;
+        let widths = if id != 0 && !refused { declarations::widths(id, programmable)? } else { [0; 16] };
+        for (stream, &width) in widths.iter().enumerate().skip(1) {
+            if width == 0 {
+                continue;
+            }
+            if s.streams[stream - 1].0 != 0 {
+                let named = (0..vertices).map(index_at);
+                let least = named.clone().min().unwrap_or(0) as usize;
+                let most = named.max().unwrap_or(0) as usize;
+                self.further(stream, width, (least, most), 0, 1, false)?;
+                continue;
+            }
+            if width > 2048
+                || programmable
+                    && stages::vertex_needs(self.stages.active_vertex(), id, stream as u32)?
+                    && !declarations::declaration(id)?
+                        .zero_inputs(Some(stream as u32), a[0] == 1, true)
+            {
+                return Err(UNSUPPORTED);
+            }
+            // None set reads as zeros. Such a slot has no offset: its word says how many.
+            self.state.bindings.streams[stream - 1] = [0, width, 0];
         }
         self.state.vb = 0;
         if indexed {
@@ -1609,11 +1676,61 @@ impl Batch<'_> {
         }
         result
     }
+    // A stream past the first that a draw reads: bound for it from the buffer set there, its bytes
+    // fetched for the vertices `min` to `max`. How many vertices it has: `clamped`, a draw that names
+    // more goes on with those.
+    fn further(&mut self, stream: usize, width: u32, (min, max): (usize, usize), bias: u32,
+        instances: u32, clamped: bool) -> Checked<usize> {
+        let s = self.state;
+        let (owner, start, stride) = s.streams[stream - 1];
+        let slot = self.physical(owner)?;
+        let buffer = self.buffers.bound(slot)?;
+        let per_instance = s.frequency[stream] == 0x80000001;
+        if !per_instance && s.frequency[stream] & 0x80000000 != 0 {
+            return Err(UNSUPPORTED);
+        }
+        if stride < width || stride > 2048 || stride % 4 != 0 || start % 4 != 0 {
+            return Err(INVALID);
+        }
+        let start = if per_instance {
+            start
+        } else {
+            // bias was bounded by this stream's start / stride.
+            start - bias * stride
+        };
+        let (first, last) = if per_instance {
+            (0, instances as usize - 1)
+        } else {
+            (min, max)
+        };
+        let mut end = (last as u64) * stride as u64 + start as u64 + width as u64;
+        if end > buffer.length as u64 {
+            let from = start as u64 + first as u64 * stride as u64;
+            if !clamped || per_instance || from + width as u64 > buffer.length as u64 {
+                return Err(INVALID);
+            }
+            end = buffer.length as u64;
+        }
+        let fed = if per_instance {
+            usize::MAX
+        } else {
+            1 + (buffer.length - start as usize - width as usize) / stride as usize
+        };
+        self.fetch(
+            owner,
+            slot,
+            start as usize + first * stride as usize,
+            end as usize,
+        )?;
+        self.state.bindings.streams[stream - 1] =
+            [slot as u32, start, stride | ((per_instance as u32) << 16)];
+        Ok(fed)
+    }
     fn streamed(&mut self, a: &[u32]) -> Checked<()> {
         let s = self.state;
         let programmable =
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
-        let width = s.layout(programmable, &self.numeric)?;
+        let width = s.layout(programmable)?;
         let indexed = a.len() == 6;
         let n = a[a.len() - 1] as usize;
         let (mut topology, vertices) = shape(a[0], n)?;
@@ -1741,8 +1858,7 @@ impl Batch<'_> {
             if width == 0 {
                 continue;
             }
-            let (owner, start, stride) = s.streams[stream - 1];
-            if owner == 0 {
+            if s.streams[stream - 1].0 == 0 {
                 let id = s.bindings.declaration;
                 if stages::vertex_needs(self.stages.active_vertex(), id, stream as u32)?
                     && !declarations::declaration(id)?.zero_inputs(Some(stream as u32), false, programmable)
@@ -1754,45 +1870,7 @@ impl Batch<'_> {
                 self.state.bindings.streams[stream - 1] = [0; 3];
                 continue;
             }
-            let slot = self.physical(owner)?;
-            let buffer = self.buffers.bound(slot)?;
-            let per_instance = s.frequency[stream] == 0x80000001;
-            if !per_instance && s.frequency[stream] & 0x80000000 != 0 {
-                return Err(UNSUPPORTED);
-            }
-            if stride < width || stride > 2048 || stride % 4 != 0 || start % 4 != 0 {
-                return Err(INVALID);
-            }
-            let start = if per_instance {
-                start
-            } else {
-                // bias was bounded by this stream's start / stride.
-                start - bias * stride
-            };
-            let (first, last) = if per_instance {
-                (0, instances as usize - 1)
-            } else {
-                (min, max)
-            };
-            let mut end = (last as u64) * stride as u64 + start as u64 + width as u64;
-            if end > buffer.length as u64 {
-                let from = start as u64 + first as u64 * stride as u64;
-                if !indexed || per_instance || from + width as u64 > buffer.length as u64 {
-                    return Err(INVALID);
-                }
-                end = buffer.length as u64;
-            }
-            if !per_instance {
-                fed = fed.min(1 + (buffer.length - start as usize - width as usize) / stride as usize);
-            }
-            self.fetch(
-                owner,
-                slot,
-                start as usize + first * stride as usize,
-                end as usize,
-            )?;
-            self.state.bindings.streams[stream - 1] =
-                [slot as u32, start, stride | ((per_instance as u32) << 16)];
+            fed = fed.min(self.further(stream, width, (min, max), bias, instances, indexed)?);
         }
         // The GPU is given no index past the vertices: Safari loses the draws after it with it.
         let past = names.0 < 0 || names.1 >= fed as i64;
@@ -1898,7 +1976,9 @@ impl Batch<'_> {
         }
         let constant = if vs != 0 && ps == 0 && s.bindings.textures[0] == 0 {
             let t = &self.numeric.stages[0];
-            self.constant_stage(stage_op(t, 1, 26, false), stage_op(t, 4, 27, false))
+            // The highlight is added after the stages, those that only pass the colour on too.
+            (self.numeric.render[SPECULARENABLE as usize] != 0
+                || self.constant_stage(stage_op(t, 1, 26, false), stage_op(t, 4, 27, false)))
                 && self.numeric.stages.iter().enumerate()
                     .take_while(|(_, stage)| stage[1] != 1)
                     .all(|(i, _)| s.bindings.textures[i] == 0)
@@ -1919,8 +1999,9 @@ impl Batch<'_> {
         let key = key | (((chain.count != 0 && !chain.many()) as u32) << 30);
         // Else the pixels are the program's shader's, or a vertex shader's colour alone.
         let mut shaped = vs == 0 && ps == 0;
+        let blend = self.blended()?;
         let (uniform, pixel_uniform) = match (vs, ps) {
-            (0, 0) => (self.globals(topology == 4, chain)?, 0),
+            (0, 0) => (self.globals(topology == 4, blend, chain)?, 0),
             (_, 0) if stages::typed_vertex(vs) => {
                 let texture = if s.bindings.textures[0] == 0 && s.bindings.second_stage != 0 {
                     s.bindings.textures[1]
@@ -1935,18 +2016,13 @@ impl Batch<'_> {
                     // The fixed fragment reads its ordinary global block and texture
                     // group. Only the vertex register file moves to a third group.
                     shaped = true;
-                    (self.globals(false, chain)?, self.vertex_constants()?)
+                    (self.globals(false, Blend::None, chain)?, self.vertex_constants()?)
                 } else {
                     (self.vertex_constants()?, self.pixel_constants()?)
                 }
             }
-            (0, _) if s.custom_transformed() => {
-                if topology == 4 {
-                    return Err(UNSUPPORTED);
-                }
-                (self.vertex_constants()?, self.pixel_constants()?)
-            }
-            (0, _) => (self.globals(topology == 4, chain)?, self.pixel_constants()?),
+            (0, _) if s.custom_transformed() => (self.vertex_constants()?, self.pixel_constants()?),
+            (0, _) => (self.globals(topology == 4, blend, chain)?, self.pixel_constants()?),
             (_, 0) => return Err(UNSUPPORTED),
             _ => (self.vertex_constants()?, self.pixel_constants()?),
         };
@@ -1961,7 +2037,10 @@ impl Batch<'_> {
             uniform,
             vs,
             ps,
-            bindings: chain.bind(Bindings { shape: if shaped { self.shape } else { 0 }, ..s.bindings }),
+            bindings: chain.bind(Bindings {
+                shape: if shaped { self.shape } else { 0 },
+                blend: blend.key() | (self.worlds(blend) as u32) << 8, ..s.bindings
+            }),
             pixel_uniform,
             vb,
             ib,
@@ -2301,6 +2380,7 @@ impl Batch<'_> {
                 if VALID_RS.get(*rs as usize) != Some(&true) {
                     return Err(INVALID);
                 }
+                unread(*rs, *v);
                 self.numeric.render[*rs as usize] = *v;
                 s.set(*rs, *v);
                 if matches!(
@@ -2386,7 +2466,7 @@ impl Batch<'_> {
             }
             (SETTRANSFORM | MULTIPLYTRANSFORM, [kind, _, m @ ..]) if m.len() == 16 => {
                 let m = self.fixed.begin().matrix(*kind, m, slot == MULTIPLYTRANSFORM)?;
-                if (16..24).contains(kind) {
+                if (16..24).contains(kind) || (257..512).contains(kind) {
                     self.uniform = None;
                 }
                 if *kind == 3 && s.bindings.fog != 0 {
@@ -2766,6 +2846,7 @@ unsafe fn run_part(base: usize, part: Part, ids: Option<&[u32]>, emitting: bool,
         state: DEVICE,
         uniform: None,
         uniform_points: false,
+        uniform_blend: Blend::None,
         shape: 0,
         last: [[(0, 0); KEPT_BLOCKS]; 3],
         has_draw: false,

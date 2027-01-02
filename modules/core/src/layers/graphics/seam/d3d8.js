@@ -283,6 +283,7 @@ const D3DVTXPCAPS_MATERIALSOURCE7 = 0x00000002;
 const D3DVTXPCAPS_DIRECTIONALLIGHTS = 0x00000008;
 const D3DVTXPCAPS_POSITIONALLIGHTS = 0x00000010;
 const D3DVTXPCAPS_LOCALVIEWER = 0x00000020;
+const D3DVTXPCAPS_TWEENING = 0x00000040;
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c | 0;
@@ -2950,7 +2951,7 @@ export function createDirect3D8Seam(
             MaxSimultaneousTextures: caps.maxSimultaneousTextures ?? 8,
             VertexProcessingCaps: D3DVTXPCAPS_TEXGEN | D3DVTXPCAPS_MATERIALSOURCE7
                 | D3DVTXPCAPS_DIRECTIONALLIGHTS | D3DVTXPCAPS_POSITIONALLIGHTS
-                | D3DVTXPCAPS_LOCALVIEWER,
+                | D3DVTXPCAPS_LOCALVIEWER | D3DVTXPCAPS_TWEENING,
             MaxActiveLights: caps.maxActiveLights ?? 8,
             // The renderer clips by six of a program's planes; nothing blends
             // by vertex weights, which is what Direct3D 9 answers too.

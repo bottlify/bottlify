@@ -13,6 +13,9 @@
   (Present's override, else its swap chain's window) is shown, whichever window the device was
   made on; pictures presented into two shown windows take the screen in turn, each whole, and
   this is reported once.
+- A 64-bit process has Direct3D 1 to 7, which Windows' 64-bit `ddraw.dll` has not; only a texture
+  made through `IDirectDraw7` is refused there with `E_NOINTERFACE`, as Windows refuses it
+  (`roadmap/decisions.md` A333).
 - No Direct3D 12. Direct3D 11 makes devices at feature levels 11.0, 10.1 and 10.0; a program
   that asks only for 11.1 or the 9.x levels is refused. Its deferred contexts record calls that
   the immediate context plays (`DriverCommandLists` is false). A context state
@@ -73,6 +76,8 @@
   (`GL_FRAMEBUFFER_UNSUPPORTED`).
 - OpenGL keeps 8191 textures at once in a share group, of any names; one past them is
   `GL_OUT_OF_MEMORY` and said as a loss. Buffer objects are as many as the memory holds.
+- OpenGL keeps 256 buffer names for itself, from 0xd5c05a00. `glGenBuffers` gives none of them, and
+  a program that binds one it chose itself is answered GL_OUT_OF_MEMORY.
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
   translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
@@ -87,6 +92,18 @@
   the device has WebGPU's `primitive-index`; elsewhere, and in a draw of wide points or of
   outlines, it is 0, which the journal says. An array of uniform or storage blocks is read by a
   variable index; written by one, the program is refused.
+- Direct3D 3 to 9 keep these render states and no draw reads them, which is said once when a program
+  sets one to what would be seen: `D3DRS_WRAP0` to `WRAP15` (coordinates go the straight way between
+  two vertices), `LASTPIXEL`, `MULTISAMPLEMASK`, `ANTIALIASEDLINEENABLE`, and of the older versions
+  the line and stipple patterns, `ROP2` and `PLANEMASK`. The list, with the states that are no
+  matter, is `scripts/d3d9-unread-states.mjs`. `D3DTOP_PREMODULATE` and patches (`DrawRectPatch`) are
+  not promised by a device's capabilities. An element of a vertex declaration of `UDEC3` or `DEC3N`
+  is not drawn by the fixed stages.
+- Two Direct3D devices of one DirectDraw surface each draw into a picture of their own: the program
+  reads what the first of them drew.
+- A program that locks a part of a vertex buffer and writes outside it has what it wrote there drawn
+  only once that part is locked too. Windows shows it at once where the buffer is in the default or
+  the system pool.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the

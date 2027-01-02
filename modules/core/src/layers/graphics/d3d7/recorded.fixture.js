@@ -35,9 +35,11 @@ export function recordedDevice(version){
         caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: SIDE, height: SIDE });
     const seven = here.createDirect3D7(draw, { backend: createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }) });
+    // By which the older versions name a texture.
+    const handles = createTextureHandles();
     const made = version === 7 ? seven.createDevice(DEVICE_IDS.HAL, surface)
-        : createLegacyDirect3D(seven, createTextureHandles()).createDevice(DEVICE_IDS.HAL,
+        : createLegacyDirect3D(seven, handles).createDevice(DEVICE_IDS.HAL,
             surface, version);
     assert.equal(made.hr, D3D_OK);
-    return { gpu, here, seven, surface, device: made.device };
+    return { gpu, here, draw, handles, seven, surface, device: made.device };
 }

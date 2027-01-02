@@ -30,6 +30,7 @@ import { createRc4 } from '../crypto/rc4.js';
 import { createProviderRegistry } from './providers.js';
 import { bigIntToBe, bigIntToLe, beToBigInt, leToBigInt, modPow } from '../crypto/rsa.js';
 import { wholeAddress } from '../common/pointers.js';
+import { DATA_BLOB } from '../../../system/layout.js';
 import { SharedBlock } from '../common/owned-bytes.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { keepBlock } from '../common/kept.js';
@@ -283,6 +284,7 @@ function createDigest(algid){
  */
 export function createCryptoFunctions(host){
     const { guest } = host;
+    const BLOB = DATA_BLOB.at(guest.pointerSize);
     /** @type {Map<number, CryptoObject>} */
     const handles = new Map();
     /** Containers a CRYPT_NEWKEYSET acquire has created, by name. */
@@ -1102,8 +1104,8 @@ export function createCryptoFunctions(host){
                         // The provider keeps the salt past the call, as rsaenh does: in
                         // its heap. KP_SALT_EX is a CRYPT_DATA_BLOB, the size then the bytes.
                         const ex = (param >>> 0) === KP_SALT_EX;
-                        const length = ex ? guest.u32(data) : 11;
-                        const at = keep(ex ? guest.u32(data + 4) : data, length);
+                        const length = ex ? guest.u32(data + BLOB.cbData) : 11;
+                        const at = keep(ex ? guest.ptr(data + BLOB.pbData) : data, length);
                         if (at === 0)
                         {
                             return fail(NTE_NO_MEMORY);

@@ -22,7 +22,7 @@
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { asCaller } from '../after-wait.js';
-import { wholeAddress } from '../common/pointers.js';
+import { answered, wholeAddress } from '../common/pointers.js';
 import { writeStreamStat } from '../common/statstg.js';
 import { signed } from '../../../system/signature.js';
 
@@ -178,7 +178,7 @@ export function createStreams(host){
         {
             throw new Error(`shlwapi: ${library}!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await as(()=>target.handler(args))) | 0;
+        return answered(/** @type {number} */ (await as(()=>target.handler(args))));
     };
     /** @param {Caller} as @param {string} name @param {number[]} args */
     const kernel32 = (as, name, args)=>call(as, 'KERNEL32.dll', name, args);

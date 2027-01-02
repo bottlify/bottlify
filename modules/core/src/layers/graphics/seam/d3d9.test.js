@@ -3237,6 +3237,43 @@ test('an occlusion count the side that draws writes into the guest answers as th
         `${polledInGuest} polls answered in the guest, ${crossings} crossings while waiting`);
 });
 
+test('a count in the guest already is answered by the host too, whatever room the program gives it',
+    ()=>{
+        // The played side writes the count into the block, and its word of it comes after: a poll
+        // of two or eight bytes is the host's, and was told that the count given was not there.
+        const h = seamed({ shadow: true });
+        const { device } = h.createDevice(h.create());
+        const { memory } = h.box;
+        const [out, data, count] = [0x3200, 0x3300, 0x12345678];
+        assert.equal(h.device(device, 'CreateQuery', [D3DQUERYTYPE.OCCLUSION, out]), D3D_OK);
+        const query = memory.readU32(out);
+        const object = h.publisher.objectAt(query);
+        object.countsInGuest = true;
+        let into = { block: 0, measurement: 0 };
+        object.countInto = (/** @type {number} */ block, /** @type {number} */ measurement)=>{
+            into = { block, measurement };
+        };
+        object.Issue = ()=>D3D_OK;
+        object.GetData = ()=>S_FALSE;
+        const poll = (/** @type {number} */ size)=>{
+            memory.writeU32(data, 0xffffffff);
+            memory.writeU32(data + 4, 0xffffffff);
+            return h.box.trap(query, 'GetData', [data, size, 1]) >>> 0;
+        };
+        h.box.trap(query, 'Issue', [1]);
+        assert.equal(poll(2), S_FALSE, 'not counted yet');
+        assert.ok(storeCount(h.box.words, into.block, into.measurement, count));
+        for (const [size, low, high] of [[0, 0xffffffff, 0xffffffff],
+            [2, 0xffff5678, 0xffffffff], [4, count, 0xffffffff], [8, count, 0]])
+        {
+            assert.equal(poll(size), D3D_OK, `${size} bytes`);
+            assert.deepEqual([memory.readU32(data), memory.readU32(data + 4)], [low, high],
+                `${size} bytes`);
+        }
+        h.box.trap(query, 'Issue', [1]);
+        assert.equal(poll(2), S_FALSE, 'the next is another');
+    });
+
 test('a shader whose def holds a literal that looks like a comment or the end is read whole', ()=>{
     // ps_3_0: def c0, 0.99999988 (0x3f7ffffe, a comment token by its low word),
     // a denormal that is the end token's bits, 1, 0; mov oC0, c0; end.

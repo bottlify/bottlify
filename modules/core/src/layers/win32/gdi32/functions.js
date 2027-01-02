@@ -33,6 +33,7 @@ import {
     INTERNAL_LEADING_RATIO, VARIABLE_PITCH, faceNamed, fontFamilies,
     outlineCell, rasterFace, rasterRealization, scaledAdvances, unsmoothed, windowsMetrics,
 } from './faces.js';
+import { outlineMetrics } from './outline-metrics.js';
 import { ANSI_PAGE, OEM_PAGE } from '../kernel32/locale.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
@@ -1588,13 +1589,18 @@ export function createGdiFunctions(host){
         return 1;
     };
 
-    /** @param {number} handle @param {string} api */
-    const noOutlineMetrics = (handle, api)=>{
-        if (dcOf(handle))
+    /** GetOutlineTextMetrics: a bitmap face has none, as on Windows.
+     * @type {import('../common/text.js').PairedHandler} */
+    const outlineTextMetrics = ([handle, room, out], text)=>{
+        const dc = dcOf(handle);
+        const face = dc && faceNamed(currentFace(dc));
+        if (!dc || rasterFace(currentFont(dc).faceName))
         {
-            host.divergence?.(api, 'no font here is an outline font; no outline metrics');
+            return 0;
         }
-        return 0;
+        return outlineMetrics(guest, out, room, { metrics: currentMetrics(dc),
+            family: face?.substitute ?? currentFace(dc), fixed: face?.pitch === FIXED_PITCH,
+            roman: face?.family === FF_ROMAN }, text);
     };
 
     /**
@@ -5001,15 +5007,10 @@ export function createGdiFunctions(host){
             handler: args=>textExtentEx(args, guest.W),
         },
 
-        /**
-         * Zero: a font here reports no TMPF_TRUETYPE, and a font that is not
-         * an outline font has no outline metrics. A TrueType face on Windows
-         * would answer them, so the refusal is reported.
-         */
         GetOutlineTextMetrics: {
             text: true,
             sig: 'UINT GetOutlineTextMetrics(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRICA/W potm)',
-            handler: ([handle])=>noOutlineMetrics(handle, 'GetOutlineTextMetrics'),
+            handler: outlineTextMetrics,
         },
 
         /** None: a font here spaces every pair of characters by their widths. */
@@ -5216,8 +5217,8 @@ export function createGdiFunctions(host){
          * an instance id, which GetFontFileInfo and GetFontFileData take. The
          * newer call reads its structure's size first and answers its 16- or
          * 24-byte form, any other size refused. Flags 1 is a face that is no
-         * outline font, as GetOutlineTextMetrics answers for every face here;
-         * no style is simulated, the browser draws the weight and slant asked.
+         * outline font, since no face here has a file to hand out; no style is
+         * simulated, the browser draws the weight and slant asked.
          */
         GdiRealizationInfo: {
             sig: 'BOOL GdiRealizationInfo(HDC hdc, DWORD *info)',
@@ -5274,7 +5275,7 @@ export function createGdiFunctions(host){
                 const bytes = new Uint8Array(18);
                 if (wholeAddress(needed) !== 0)
                 {
-                    guest.setBytes(wholeAddress(needed), u32Bytes([bytes.length]));
+                    guest.setPtr(wholeAddress(needed), bytes.length);
                 }
                 if (wholeAddress(out) === 0 || (size >>> 0) < bytes.length)
                 {

@@ -16,7 +16,7 @@ import { createComObject } from '../ole32/objects.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { CodecError } from './frames.js';
 import { INTERFACES } from './layout.js';
-import { wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 
 const double = new DataView(new ArrayBuffer(8));
 
@@ -60,8 +60,11 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * @property {(call: { entry: number, args: number[], thread?: unknown }) => Promise<number>}
  *     callGuest
  * @property {() => unknown} currentThread
- * @property {import('../kernel32/vfs.js').NamedFiles} files
- *     the volume, whose files the codecs read into the process or as a stream
+ * @property {import('../kernel32/vfs.js').NamedFiles & {
+ *     open: (path: string, mode: { read: boolean, write?: boolean, create?: boolean,
+ *         truncate?: boolean }) => any,
+ *     write: (node: any, at: number, bytes: Uint8Array) => number }} files
+ *     the volume, whose files the codecs read into the process or as a stream, and write
  * @property {(handle: number) => { path: string, node: any } | null} [fileOf]
  *     the open file a handle names, or null for none
  * @property {(handle: number) => HeldPixels | null} [bitmapOf]  an HBITMAP's pixels, top-down
@@ -213,12 +216,21 @@ export function createKit(host){
     /**
      * A guest object's method by its vtable slot, its HRESULT.
      *
-     * @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args
+     * @param {unknown} thread @param {number} pointer @param {number} slot
+     * @param {(number | bigint)[]} args  a quadword by value as the width passes it
      */
     const method = (thread, pointer, slot, args)=>host.callGuest({
         entry: guest.method(pointer, slot),
-        args: [wholeAddress(pointer), ...args.map(wholeAddress)],
+        args: /** @type {number[]} */ ([wholeAddress(pointer),
+            ...args.map(arg=>(typeof arg === 'bigint' ? arg : wholeAddress(arg)))]),
         ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
+    const { quadword } = pointerWidth(guest.pointerSize);
+    /**
+     * IStream::Seek of a program's stream from its start, its HRESULT.
+     *
+     * @param {unknown} thread @param {number} stream @param {number} at
+     */
+    const seekTo = (thread, stream, at)=>method(thread, stream, 5, [...quadword(at), 0, 0]);
 
     /**
      * An object of ours, made with the interfaces named and published
@@ -291,7 +303,7 @@ export function createKit(host){
     const definitionOf = object=>/** @type {import('../ole32/objects.js').ComClassDefinition} */ (
         definitions.get(object));
 
-    return { diverge, descriptors, make, definitionOf, hand, drop, method,
+    return { diverge, descriptors, make, definitionOf, hand, drop, method, seekTo,
         doubleOf, rect, giveString };
 }
 

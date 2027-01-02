@@ -6,6 +6,7 @@
 
 import { verifyGuestRange } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * What a native call's OBJECT_ATTRIBUTES says, and the Win32 name it gives.
@@ -20,6 +21,10 @@ import { wholeAddress } from '../common/pointers.js';
  * Attributes, SecurityDescriptor, SecurityQualityOfService - each pointer the
  * process's width, Length padded to it.
  */
+
+export const OBJECT_ATTRIBUTES = struct([['Length', 'u32'], ['RootDirectory', 'ptr'],
+    ['ObjectName', 'ptr'], ['Attributes', 'u32'], ['SecurityDescriptor', 'ptr'],
+    ['SecurityQualityOfService', 'ptr']]);
 
 /** Attributes the native creates read. */
 export const OBJ_INHERIT = 0x2;

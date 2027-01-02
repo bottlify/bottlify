@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import { createVulkanSeam } from './vulkan.js';
 import { COMMANDS } from '../vulkan/commands.js';
 import { VkResult } from '../vulkan/constants.js';
-import { VkInstanceCreateInfo } from '../vulkan/structs.js';
 import { createFixture } from '../vulkan/fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -84,7 +83,8 @@ test('vkGetInstanceProcAddr answers the export address, by the visibility rules'
     // Through the trap the program would actually call, the same answer.
     const trap = seam.library.vkCreateInstance;
     const out = f.out();
-    assert.equal(trap.handler([f.put(VkInstanceCreateInfo, {}), 0, out]), VkResult.SUCCESS);
+    assert.equal(trap.handler([f.put(f.structs.VkInstanceCreateInfo, {}), 0, out]),
+        VkResult.SUCCESS);
     const instance = f.u32(out);
     assert.equal(gipa([instance, f.str('vkCreateDevice')]), targets.vkCreateDevice);
     assert.equal(gipa([instance, f.str('vkCmdDraw')]), targets.vkCmdDraw);
@@ -101,7 +101,7 @@ test('vkGetDeviceProcAddr answers device-level names only', ()=>{
     assert.equal(gdpa([0, 0]), 0);
     // A device made through the seam's own exports.
     const out = f.out();
-    seam.library.vkCreateInstance.handler([f.put(VkInstanceCreateInfo, {}), 0, out]);
+    seam.library.vkCreateInstance.handler([f.put(f.structs.VkInstanceCreateInfo, {}), 0, out]);
     const count = f.out();
     f.guest.setBytes(count, new Uint8Array([1, 0, 0, 0]));
     seam.library.vkEnumeratePhysicalDevices.handler([f.u32(out), count, out]);

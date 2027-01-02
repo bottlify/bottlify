@@ -23,11 +23,12 @@ import { writeRecords } from '../../../system/records.js';
  */
 
 import { hasScheme } from './path.js';
-import { bothOf, dwordBytes } from './text.js';
+import { bothOf } from './text.js';
 import { applyScheme, escapeUrl, hashData, hashPeriod, hashWord, parseUrl, urlPart,
     URL_ESCAPE_AS_UTF8 } from './url-parts.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -37,7 +38,9 @@ const E_FAIL = 0x80004005 | 0;
 const E_NOTIMPL = 0x80004001 | 0;
 const URL_E_INVALID_SYNTAX = 0x80041001 | 0;
 /** PARSEDURL: its size, the protocol and its length, the suffix and its length, the scheme. */
-const PARSEDURL_SIZE = 24;
+/** PARSEDURL: the caller's string where the protocol is and where what follows it is. */
+const PARSEDURL = struct([['cbSize', 'u32'], ['pszProtocol', 'ptr'], ['cchProtocol', 'u32'],
+    ['pszSuffix', 'ptr'], ['cchSuffix', 'u32'], ['nScheme', 'u32']]);
 
 const URL_ESCAPE_PERCENT = 0x00001000;
 const URL_UNESCAPE_INPLACE = 0x00100000;
@@ -831,6 +834,7 @@ const locationIndex = url=>{
  */
 export function createUrlFunctions(host, { A, W }){
     const { guest } = host;
+    const PARSED = PARSEDURL.at(guest.pointerSize);
     const both = bothOf(A, W);
 
     /** @param {number} address */
@@ -1133,24 +1137,22 @@ export function createUrlFunctions(host, { A, W }){
          */
         ...both('HRESULT ParseURL(LPCSTR pcszURL, PARSEDURLA *ppu)', (width, [input, parsed])=>{
             const url = width.read(input);
-            if (url === null || (parsed >>> 0) === 0 || countAt(parsed) !== PARSEDURL_SIZE)
+            if (url === null || parsed === 0 || countAt(parsed) !== PARSED.SIZE)
             {
                 return E_INVALIDARG;
             }
             const result = parseUrl(url);
             if (result === null)
             {
-                guest.set32(parsed + 4, 0);
+                guest.setPtr(parsed + PARSED.pszProtocol, 0);
                 return URL_E_INVALID_SYNTAX;
             }
             const suffix = result.protocolLength + 1;
-            const fields = new Uint8Array(20);
-            fields.set(dwordBytes(input), 0);
-            fields.set(dwordBytes(result.protocolLength), 4);
-            fields.set(dwordBytes((input >>> 0) + suffix * width.unit), 8);
-            fields.set(dwordBytes(url.length - suffix), 12);
-            fields.set(dwordBytes(result.number), 16);
-            guest.setBytes(parsed + 4, fields);
+            guest.setPtr(parsed + PARSED.pszProtocol, input);
+            guest.set32(parsed + PARSED.cchProtocol, result.protocolLength);
+            guest.setPtr(parsed + PARSED.pszSuffix, input + suffix * width.unit);
+            guest.set32(parsed + PARSED.cchSuffix, url.length - suffix);
+            guest.set32(parsed + PARSED.nScheme, result.number);
             return S_OK;
         }),
 

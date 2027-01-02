@@ -57,7 +57,7 @@ export function rustFactory(services, create, notify, replayed = false){
                         rest.divergence?.('Direct3D', refusedShader(failure), 'loss');
                         notify({ ...status(), refusedDraw: failure });
                     },
-                    unlikeTexture: (/** @type {string} */ why)=>rest.divergence?.('Direct3D', why),
+                    unlike: (/** @type {string} */ why)=>rest.divergence?.('Direct3D', why),
                     autoDepth: parameters.enableAutoDepthStencil === true,
                     autoDepthFormat: parameters.enableAutoDepthStencil
                         ? parameters.autoDepthStencilFormat : undefined,

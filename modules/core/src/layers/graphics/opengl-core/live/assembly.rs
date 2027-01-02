@@ -4,20 +4,20 @@
  * See LICENSE for details
  */
 
-//! ARB object names and parameter files belong to the GL context. Descriptors
-//! use the existing register area. A local file is allocated in Cellar on the
+//! ARB programs are a group's (`shared.rs`), but the two default ones. Descriptors
+//! use the existing register area of a context by itself. A local file is allocated in Cellar on the
 //! first write only. Uninitialised registers always read as zero.
 use super::*;
 use alloc::string::String;
 use assembly_text::{From, To};
 
 const BOUND_PROGRAM: usize = 5836; // two slot numbers, zero and one are defaults
-const LOW: usize = 5838;
+pub(super) const LOW: usize = 5838;
 const SERIAL_NO: usize = 5839;
 pub(super) const SOURCES: usize = 5840; // of each bound program, its text and length
 // Where the programs are once the state's words for them are too few, how many places there are,
 // and how many are taken; then the serial of every text given (`serial_of`).
-const TABLE: usize = ENV + 96 * 4;
+pub(super) const TABLE: usize = ENV + 96 * 4;
 const PLACES: usize = TABLE + 1;
 const TAKEN: usize = TABLE + 2;
 const TEXTS: usize = TABLE + 3;
@@ -26,7 +26,7 @@ const RESERVED: u32 = 1;
 const TOMB: u32 = 2;
 const VERTEX: u32 = 0x8620;
 const FRAGMENT: u32 = 0x8804;
-const SOURCE_COUNT: usize = 5844;
+pub(super) const SOURCE_COUNT: usize = 5844;
 /// The byte the last text was wrong at, and 1; 0 for one that was right.
 pub(super) const WRONG_AT: usize = ROUTE + 3;
 /// The state's spare words end here.
@@ -45,7 +45,7 @@ struct Program {
     length: u32,
     version: u32,
     uses: u32,
-    spare: u32,
+    deleted: u32, // and another context's yet
 }
 const _: () = assert!(core::mem::size_of::<Program>() == 32);
 
@@ -53,11 +53,12 @@ fn places(s: &State) -> usize {
     if s[TABLE] == 0 { INLINE } else { s[PLACES] as usize }
 }
 fn program(s: &State, index: usize) -> &Program {
-    let base = if s[TABLE] == 0 { &s[LOCAL] as *const u32 as *const Program } else { s[TABLE] as *const Program };
+    // The default ones are the context's own.
+    let base = if s[TABLE] == 0 || index < 2 { &s[LOCAL] as *const u32 as *const Program } else { s[TABLE] as *const Program };
     unsafe { &*base.add(index) }
 }
 fn program_mut(s: &mut State, index: usize) -> &mut Program {
-    let base = if s[TABLE] == 0 { &mut s[LOCAL] as *mut u32 as *mut Program } else { s[TABLE] as *mut Program };
+    let base = if s[TABLE] == 0 || index < 2 { &mut s[LOCAL] as *mut u32 as *mut Program } else { s[TABLE] as *mut Program };
     unsafe { &mut *base.add(index) }
 }
 
@@ -65,25 +66,44 @@ fn program_mut(s: &mut State, index: usize) -> &mut Program {
 unsafe fn room_for(s: &mut State, more: usize) -> bool {
     let old = places(s);
     if s[TAKEN] as usize + more + 2 <= old / 4 * 3 { return true; }
+    grow(s, more)
+}
+
+/// Their places are a table, which a group can have: false where there is no memory for it.
+pub(super) unsafe fn apart(s: &mut State) -> bool { s[TABLE] != 0 || grow(s, 0) }
+
+unsafe fn grow(s: &mut State, more: usize) -> bool {
+    let old = places(s);
     let live = (2..old).filter(|&i| !matches!(program(s, i).target, 0 | TOMB)).count();
     let new = (2 * (live + more + 2)).next_power_of_two().max(old);
     let at = emit(38, core::ptr::null(), (new * 32) as u32, 0);
     if at == 0 { return false; }
     core::ptr::write_bytes(at as *mut Program, 0, new);
     let from = if s[TABLE] == 0 { s.as_ptr().add(LOCAL) as u32 } else { s[TABLE] } as *const Program;
-    let bound = [0, 1].map(|k| (s[BOUND_PROGRAM + k] as usize, (*from.add(s[BOUND_PROGRAM + k] as usize)).name));
     let was = core::mem::replace(&mut s[TABLE], at);
     s[PLACES] = new as u32;
     s[TAKEN] = live as u32;
-    for i in 0..old {
+    let mut moved = alloc::vec![0, 1];
+    for i in 2..old {
         let one = *from.add(i);
-        if i < 2 { *program_mut(s, i) = one; }
-        else if !matches!(one.target, 0 | TOMB) { let to = find(s, one.name).unwrap(); *program_mut(s, to) = one; }
+        moved.push(0);
+        if matches!(one.target, 0 | TOMB) { continue; }
+        let spots = new - 2;
+        // A name may be there twice, the deleted one's and a new one's.
+        let to = (0..spots).map(|step| 2 + (one.name as usize % spots + step) % spots)
+            .find(|&to| program(s, to).target == 0).unwrap();
+        *program_mut(s, to) = one;
+        moved[i] = to as u32;
     }
-    for (k, (index, name)) in bound.into_iter().enumerate() {
-        if index >= 2 { s[BOUND_PROGRAM + k] = find(s, name).unwrap() as u32; }
-    }
+    let moves = |one: &mut State| for k in 0..2 {
+        one[BOUND_PROGRAM + k] = moved[one[BOUND_PROGRAM + k] as usize];
+    };
+    moves(s);
+    texture::for_each_member(s, moves);
     if was != 0 { emit(39, core::ptr::null(), was, 0); }
+    // Given to the default ones alone from now on.
+    else { s[LOCAL + 16..LOCAL + 8 * INLINE].fill(0); }
+    shared::tell(s);
     true
 }
 
@@ -124,7 +144,7 @@ fn find(s: &State, name: u32) -> Option<usize> {
                     free = Some(i);
                 }
             }
-            _ if one.name == name => return Some(i),
+            _ if one.name == name && one.deleted == 0 => return Some(i),
             _ => (),
         }
     }
@@ -163,6 +183,7 @@ pub unsafe extern "C" fn reserve_programs(s: &mut State, count: i32, out: *mut u
         s[LOW] = name + 1;
         out.add(j).write(name);
     }
+    shared::tell(s);
     1
 }
 #[no_mangle]
@@ -177,10 +198,15 @@ pub extern "C" fn is_program(s: &mut State, name: u32) -> u32 {
 // program of that name. Do not define a program just to answer the query.
 pub(super) fn copy_binding(s: &mut State, st: usize, target: u32, name: u32) {
     let index = named(s, name).filter(|&i| program(s, i).target == target).unwrap_or(st);
-    s[BOUND_PROGRAM + st] = index as u32;
+    place(s, st, index, name);
+}
+fn place(s: &mut State, st: usize, index: usize, name: u32) {
+    let old = core::mem::replace(&mut s[BOUND_PROGRAM + st], index as u32);
     s[VP + st] = name;
+    unsafe { let_go(s, old as usize); }
 }
 fn take(s: &mut State, i: usize, name: u32, target: u32) {
+    texture::mark_group_used(s);
     s[TAKEN] += (program(s, i).target == 0) as u32;
     let one = program_mut(s, i);
     one.name = name;
@@ -201,11 +227,13 @@ pub fn bind(s: &mut State, target: u32, name: u32) -> bool {
         if matches!(was, VERTEX | FRAGMENT) && was != target {
             return fail(s, 0x502);
         }
-        take(s, i, name, target);
+        if was != target {
+            take(s, i, name, target);
+            unsafe { shared::tell(s); }
+        }
         i
     };
-    s[BOUND_PROGRAM + st] = index as u32;
-    s[VP + st] = name;
+    place(s, st, index, name);
     true
 }
 
@@ -214,9 +242,28 @@ unsafe fn discard(s: &mut State, i: usize) {
     for block in [one.local, one.source] {
         if block != 0 { emit(39, core::ptr::null(), block, 0); }
     }
-    s[SOURCE_COUNT] -= (one.source != 0) as u32;
+    s[SOURCE_COUNT] = s[SOURCE_COUNT].saturating_sub((one.source != 0) as u32);
     *program_mut(s, i) = Program { name: one.name, target: one.target, local: 0, source: 0, length: 0,
-        version: 0, uses: 0, spare: 0 };
+        version: 0, uses: 0, deleted: 0 };
+}
+/// One deleted goes once no context has it bound. Draws that wait own their pipeline and numbers.
+unsafe fn let_go(s: &mut State, i: usize) {
+    if i < 2 || program(s, i).deleted == 0 || shared::held(s, &[BOUND_PROGRAM, BOUND_PROGRAM + 1], i) {
+        return;
+    }
+    discard(s, i);
+    program_mut(s, i).target = TOMB;
+    shared::tell(s);
+}
+pub(super) unsafe fn let_all_go(s: &mut State) {
+    for st in 0..2 { place(s, st, st, 0); }
+}
+/// The tables are a group's now: what it has of the names bound.
+pub(super) fn found_again(s: &mut State) {
+    for (st, target) in [VERTEX, FRAGMENT].into_iter().enumerate() {
+        let name = s[VP + st];
+        copy_binding(s, st, target, name);
+    }
 }
 
 #[no_mangle]
@@ -236,21 +283,22 @@ pub unsafe extern "C" fn delete_program(s: &mut State, name: u32) {
             s[VP + k] = 0;
         }
     }
-    // Pending draws already own their compiled pipeline and uniform interval.
-    discard(s, i);
-    program_mut(s, i).target = TOMB;
+    program_mut(s, i).deleted = 1;
     s[LOW] = s[LOW].min(name);
+    let_go(s, i);
+    shared::tell(s);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn release_programs(s: &mut State) {
-    for i in 0..places(s) {
-        discard(s, i);
-    }
+    for i in 0..2 { discard(s, i); }
+    release_table(s);
+}
+pub(super) unsafe fn release_table(s: &mut State) {
+    for i in 2..places(s) { discard(s, i); }
     if s[TABLE] != 0 { emit(39, core::ptr::null(), s[TABLE], 0); }
-    s[TABLE] = 0;
-    drop(alloc::boxed::Box::from_raw(texts(s)));
-    s[TEXTS] = 0;
+    if s[TEXTS] != 0 { drop(alloc::boxed::Box::from_raw(texts(s))); }
+    s[TABLE..=TEXTS].fill(0);
 }
 
 fn bound(s: &State, st: usize) -> usize {
@@ -292,6 +340,8 @@ pub unsafe fn parameter(s: &mut State, op: u32, p: &[u32]) -> bool {
             program_mut(s, i).local = at;
         }
         core::ptr::copy_nonoverlapping(values.as_ptr(), (program(s, i).local as *mut u32).add(4 * index), 4);
+        // Whoever else draws with it has its numbers to write anew.
+        texture::for_each_member(s, |one| if one[BOUND_PROGRAM + st] as usize == i { one[5803] = one[5803].wrapping_add(1); });
     } else {
         let at = ENV + 1024 * st + 4 * index;
         s[at..at + 4].copy_from_slice(values);
@@ -388,6 +438,8 @@ pub unsafe fn upload(s: &mut State, p: &[u32]) -> bool {
     let one = program_mut(s, i);
     (one.source, one.length, one.version) = (source, len, version);
     one.uses = if colour { SECOND_COLOUR } else { 0 } | if fog { FOG } else { 0 };
+    texture::mark_group_used(s);
+    shared::tell(s);
     true
 }
 
@@ -414,7 +466,9 @@ pub unsafe fn invariant(s: &State) -> bool {
     if s[PROGRAM_V] == 0 {
         return true;
     }
-    let bytes = core::slice::from_raw_parts(s[SOURCES] as *const u8, s[SOURCES + 1] as usize);
+    // As it is now: another context may have given it since this one drew.
+    let one = program(s, bound(s, 0));
+    let bytes = core::slice::from_raw_parts(one.source as *const u8, one.length as usize);
     let Ok(text) = core::str::from_utf8(bytes) else {
         return false;
     };
