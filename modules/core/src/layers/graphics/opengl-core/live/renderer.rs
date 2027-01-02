@@ -2347,7 +2347,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             let recycle = previous >= 4096 && s[KEPT_INDICES] >= previous + 4096
                 && s[REUSED_INDICES] == 0;
             drain(s);
-            emit(11, p.as_ptr(), p.len() as u32, recycle as u32);
+            emit(11, p.as_ptr(), p.len() as u32, recycle as u32 | framebuffer::double(s) << 1);
             s[BATCH] = 0;
             encoder::fit_some(s);
             immediate::present(s);
