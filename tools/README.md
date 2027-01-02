@@ -1000,6 +1000,27 @@ every read had its bytes in the capture
 
 From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), node 24 on a 4-core Linux VM, 2026-12-24`. The first line names the engine captured. A line a rep: the played side's time a frame, calls and replay, and what the device was given. The last says whether every read had its bytes in the capture: a checkout that reads more than the one captured reads zeros there, the tool fails, and its times are not of the program's frames.
 
+### How many of the render pipelines a program asked for could be made before its draws ask, and by which rule?
+
+[`read/pipeline-recipes.mjs`](read/pipeline-recipes.mjs): `node tools/read/pipeline-recipes.mjs <body> [<part 1> ...] (what a run keeps under pipelines/<bottle> in its cache)`
+
+```
+recipes 113, of them only the run before asked for 0
+vertex shaders 7, pixel shaders 27, pairs 27 of 189 there could be, sets of targets 3
+vertex shaders with one layout of vertices 7 (100 %), two 0, more 0 (the most 1)
+pixel shaders a vertex shader goes with: one 1, two 1, more 5 (the most 6)
+states 63; a pair has one 5 (19 %), two 5, more 17 (the most 12)
+as it was asked for, both its modules were there 86 (76 %), its pair 86 (76 %)
+a pair made with the 1 commonest state: 5 (4 %) ready, 27 made
+a pair made with the 2 commonest states: 9 (8 %) ready, 54 made
+a pair made with the 3 commonest states: 13 (12 %) ready, 81 made
+a pair made with the 5 commonest states: 21 (19 %) ready, 135 made
+a pair made with the 8 commonest states: 31 (27 %) ready, 216 made
+a pair made with the 12 commonest states: 43 (38 %) ready, 324 made
+```
+
+From `what the core in Rust asked for over three seeded scenes of 40 draws (modules/core/src/layers/graphics/d3d9-core/born-once.test.js, seeds 1 to 3), node 24.24.0, the fake GPU, 2027-01-02`. Numbers alone: no text, name or hash of a shader is printed, so what it says of a game may be passed on. A rule's line says how many recipes it would have had ready and how many pipelines it makes for that, the pair of shaders and the layout being known. Both modules there and the pair not is what making modules ahead leaves to the draw.
+
 ### Does our HLSL compiler agree with Microsoft's on a title's own shaders?
 
 [`read/shader-diff.mjs`](read/shader-diff.mjs): `node tools/read/shader-diff.mjs <game-*-shaders dir> (from a game.mjs run; Windows for D3DCompiler)`
@@ -1993,6 +2014,28 @@ alone, the translator: 12778 bytes a region, 12732 of them garbage
 
 From `region-garbage.mjs --rust --rows 3 over 4ef0370abd with the translator's batch held, Cellar 86a7844, node 24.24.0, 4-core Linux VM, 2026-12-26; cut to three loads of eight and two rows each`. Loads of the regions of compiled programs, each on two threads: `whole` some fifty a batch, `alone` one a batch, so what it has over `whole` is a batch's own cost; `relinked` counts the relinks beside; `stored` comes from the store the load filled before. `--rust` is emitRust 'alone', without it the JavaScript's emitter. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise; some 0.9 KB a batch on the engine's thread is the tool's own. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.
 
+### Are a frame's pipelines there sooner asked for together (createRenderPipelineAsync) than one by one, and on how many threads of the browser's GPU process is each step made?
+
+[`bench/pipelines-together.mjs`](bench/pipelines-together.mjs): `node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3]; on a real card open tools/bench/pipelines-together.html, which needs nothing beside it`
+
+```
+100 pipelines of 15 lines, 3 rounds by turns; 4 cores, Intel(R) Xeon(R) Processor @ 2.10GHz; load 0.9
+blocking: ready in 2674 ms (3199, 2313, 2674), drawn with in 5024; the GPU process 5440 ms of processor, its main thread 2820
+oneByOne: ready in 2844 ms (2750, 2844, 2931), drawn with in 5078; the GPU process 5820 ms of processor, its main thread 490
+together: ready in 2508 ms (2373, 2508, 2540), drawn with in 4765; the GPU process 8380 ms of processor, its main thread 420
+modules: ready in 131 ms (126, 141, 131); the GPU process 140 ms of processor, its main thread 140
+blockingMade: ready in 2211 ms (2211, 2139, 2241), drawn with in 5424; the GPU process 5980 ms of processor, its main thread 2540
+togetherMade: ready in 2344 ms (2262, 2349, 2344), drawn with in 4487; the GPU process 8250 ms of processor, its main thread 420
+blocking, traced: module: 100 times, 138 ms in all, 1 threads; pipeline, asked for with no promise: 100 times, 1834 ms in all, 1 threads; of it the shader written for the driver: 200 times, 413 ms in all, 1 threads
+oneByOne, traced: module: 100 times, 161 ms in all, 1 threads; pipeline, made aside: 100 times, 2495 ms in all, 2 threads; of it the shader written for the driver: 200 times, 528 ms in all, 2 threads
+together, traced: module: 100 times, 132 ms in all, 1 threads; pipeline, made aside: 100 times, 5946 ms in all, 3 threads; of it the shader written for the driver: 200 times, 1094 ms in all, 3 threads
+modules, traced: module: 100 times, 124 ms in all, 1 threads
+blockingMade, traced: module: 100 times, 123 ms in all, 1 threads; pipeline, asked for with no promise: 100 times, 1880 ms in all, 1 threads; of it the shader written for the driver: 200 times, 438 ms in all, 1 threads
+togetherMade, traced: module: 100 times, 135 ms in all, 1 threads; pipeline, made aside: 100 times, 6053 ms in all, 3 threads; of it the shader written for the driver: 200 times, 1009 ms in all, 3 threads
+```
+
+From `node tools/bench/pipelines-together.mjs --pipelines 100 --lines 15 --rounds 3, headless Chrome 159 on SwiftShader, a 4-core VM with nothing else running, 2027-01-02`. Milliseconds, the median of the rounds. `ready`: every pipeline can be drawn with; `drawn with`: the GPU drew with each once, where SwiftShader compiles again on one thread, which is its own. Together is worth it where its `ready` is well under `blocking`'s. Each step's time in all under the trace says why not: here one is on three threads and takes two to three times as long on each. The main thread's time is what stands in the way of everything else the browser draws. No two shaders are alike and none was met before, so no cache helps. SwiftShader is no driver: what a card's takes, and whether it compiles on several threads, only a card says.
+
 ### How long does one write to the GPU stand while hundreds of pipelines are made, and which way of asking for them, or of writing, ends it?
 
 [`bench/writes-behind-pipelines.mjs`](bench/writes-behind-pipelines.mjs): `node tools/bench/writes-behind-pipelines.mjs [pipelines=300] [writes=300] [kb=1024] [pause=10] [rounds=3] [arms=engine,dose4]; on a real card open tools/bench/writes-behind-pipelines.html, which needs nothing beside it`
@@ -2232,6 +2275,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
 - [`checks/check-compare-pages.mjs`](checks/check-compare-pages.mjs) - Every page the Direct3D comparisons serve still bundles: they are run by hand, before a parcel of the core in Rust (`node tools/checks/check-compare-pages.mjs`)
 - [`checks/check-core-glue.mjs`](checks/check-core-glue.mjs) - The JavaScript about a drawing core in Rust only shrinks: what it decides at each draw is the core's to decide (`node tools/checks/check-core-glue.mjs`)
+- [`checks/check-core-tables.mjs`](checks/check-core-tables.mjs) - What does each table of a fixed length in OpenGL's core in Rust do with one thing more than it holds? (`node tools/checks/check-core-tables.mjs [--list]`)
 - [`checks/check-block-words.mjs`](checks/check-block-words.mjs) - One word of a device's block has one owner, in Direct3D's layout and in OpenGL's, and what both run touches only the words both have (`node tools/checks/check-block-words.mjs`)
 - [`checks/check-state-words.mjs`](checks/check-state-words.mjs) - One word of the Rust OpenGL context's state has one owner: no two names take the same place (`node tools/checks/check-state-words.mjs`)
 - [`checks/check-wasm-callers.mjs`](checks/check-wasm-callers.mjs) - No function that outlives a run calls the run's wasm itself: Chrome keeps the run's memory for it (`node tools/checks/check-wasm-callers.mjs`)

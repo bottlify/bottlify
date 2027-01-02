@@ -91,6 +91,7 @@
    "guest -> host, string": 1
   },
   "src/layers/cpu/internal/context.js": {
+   "block copied (new TypedArray)": 1,
    "block into block (.set)": 4
   },
   "src/layers/cpu/internal/cork-host.js": {

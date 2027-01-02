@@ -22,18 +22,27 @@ import { compileModule } from '../../../../scripts/guest-code/compile.mjs';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { EVENT_TAG, HANDLE_WORD } from '../../kernel/internal/handle-words.js';
 
-const { BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, LENGTH, PLACE, SIZE_HIGH, SIZE_LOW,
-    READERS, WINDOW } = sources;
+const { BASE, CHANGE_AT, CHANGE_WAS, FILE, GENERATION, LENGTH, LIES, NUMBER, OWNER, PIECES,
+    PIECE_BYTES, PIECE_LENGTH, PLACE, READING_32, READING_64, READ_AT, SETS, SIZE_HIGH,
+    SIZE_LOW } = sources;
 const ROW_BYTES = 48;
-/** The handles' words, four rows, two files' change words, what a call answers through a pointer, a window, a buffer. */
+/** The handles' words, four rows, two files' change words, what a call answers through a pointer,
+ * a thread's block, the table of pieces, what they hold, all of them the same, a buffer. */
 const TABLE = DATA;
 const ROWS = DATA + 0x100;
 const CHANGES = DATA + 0x1c0;
 const ANSWER = DATA + 0x200;
 const BLOCK = DATA + 0x280;
-const HELD = DATA + 0x400;
-const INTO = DATA + 0x800;
-const WINDOW_BYTES = 0x300;
+const HOLDS = DATA + 0x2000;
+const HELD = DATA + 0x3000;
+const INTO = DATA + 0x3800;
+const ALL = 0x4000;
+/** What a thread that reads nothing has: no pieces said, and the table with none.
+ * @param {Uint8Array} bytes */
+const emptied = bytes=>{
+    bytes.fill(0, HOLDS - DATA, HOLDS - DATA + SETS * 2 * PIECE_BYTES);
+    [READING_32, READING_64].forEach(at=>bytes.fill(0, BLOCK - DATA + at, BLOCK - DATA + at + 8));
+};
 const HANDLES = 16;
 
 const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
@@ -56,7 +65,8 @@ test('every file call in the guest answers and writes as its JavaScript', ()=>{
     };
     for (let round = 0; round < 500; round++)
     {
-        const bytes = new Uint8Array(0xc00).map(()=>next());
+        const bytes = new Uint8Array(ALL).map(()=>next());
+        emptied(bytes);
         const view = new DataView(bytes.buffer);
         for (let slot = 0; slot < HANDLES; slot++)
         {
@@ -67,34 +77,49 @@ test('every file call in the guest answers and writes as its JavaScript', ()=>{
         for (let one = 0; one < 4; one++)
         {
             const at = 0x100 + one * ROW_BYTES;
-            const length = next() % 8 === 0 ? 0 : next() % WINDOW_BYTES;
-            const base = [0, 0, next() % 5000, 0xfffffe00, next()][next() % 5] >>> 0;
-            const far = next() % 10 === 0 ? 1 : 0;
-            view.setUint32(at + PLACE, length === 0 ? 0 : next() % (length + 2), true);
-            view.setUint32(at + GENERATION, (next() & ~1 | (next() % 6 === 0 ? 1 : 0)) >>> 0, true);
-            view.setUint32(at + BASE_LOW, base, true);
-            view.setUint32(at + BASE_HIGH, far, true);
-            view.setUint32(at + LENGTH, length, true);
-            view.setUint32(at + WINDOW, HELD, true);
-            view.setUint32(at + SIZE_LOW, (base + length + [0, 0, next() % 900][next() % 3]) >>> 0,
-                true);
-            view.setUint32(at + SIZE_HIGH, far, true);
-            // One in six is of a file changed since.
-            view.setUint32(at + CHANGE_AT, CHANGES + (one % 2) * 4, true);
-            view.setUint32(at + CHANGE_WAS, 7 + one % 2 + (next() % 6 === 0 ? 1 : 0), true);
-            view.setUint32(at + READERS, next() % 3, true);
+            const far = next() % 8 === 0 ? 1 : 0;
+            const file = next() % 10 === 0 ? 0 : 3 + one;
+            // About a piece's end, or its start, or a file's.
+            const places = [next() % 300, PIECE_LENGTH - next() % 300,
+                2 * PIECE_LENGTH + next() % 90, next() >>> 0, 0xffffffff - next() % 40];
+            const place = places[next() % 9 === 0 ? 3 + next() % 2 : next() % 3] >>> 0;
+            const words = { [PLACE]: place, [FILE]: file, [PIECES]: HOLDS, [BASE]: far * 9,
+                [GENERATION]: (next() & ~1 | (next() % 6 === 0 ? 1 : 0)) >>> 0,
+                [SIZE_LOW]: (place + [0, 0, next() % 900][next() % 3]) >>> 0, [SIZE_HIGH]: far,
+                // One in six is of a file changed since.
+                [CHANGE_AT]: CHANGES + one % 2 * 4,
+                [CHANGE_WAS]: 7 + one % 2 + (next() % 6 === 0 ? 1 : 0) };
+            for (const [word, value] of Object.entries(words))
+            {
+                view.setUint32(at + Number(word), value, true);
+            }
+            for (let number = far * 9; number < far * 9 + 3; number++)
+            {
+                const where = HOLDS - DATA + sources.placesOf(3 + one, number)
+                    + (next() % 2) * PIECE_BYTES;
+                // So that what is read of it lies in the room there is.
+                const first = number === far * 9 + (place >>> 16) ? place & 0xff00 : 0;
+                for (const [word, value] of /** @type {[number, number][]} */ ([
+                    [OWNER, next() % 12 === 0 ? 0 : 3 + one],
+                    [NUMBER, number + (next() % 12 === 0 ? 1 : 0)],
+                    [LENGTH, next() % 4 === 0 ? next() % 400 : PIECE_LENGTH],
+                    [LIES, HELD - first],
+                    [READ_AT, 7 + one % 2 + (next() % 12 === 0 ? 1 : 0)]]))
+                {
+                    view.setUint32(where + word, value, true);
+                }
+            }
         }
         const handle = [(next() % HANDLES) * 4 + next() % 4, EVENT_SLOTS * 4, 0xffffffff,
             0][next() % 12 === 0 ? 1 + next() % 3 : 0];
         view.setUint32(CHANGES - DATA, 7, true);
         view.setUint32(CHANGES - DATA + 4, 8, true);
         const row = 0x100 + ((handle >>> 2) % 4) * ROW_BYTES;
-        const base = view.getUint32(row + BASE_LOW, true);
         const place = view.getUint32(row + PLACE, true);
         const count = [0, 1, 2, 4, 64, next() % 300, 0xffffffff][next() % 7];
         const method = next() % 9 === 0 ? 3 + next() : next() % 3;
         // About where the window is, for the method; or anywhere.
-        const by = [next() % 40 - 20, method === 0 ? base + next() % WINDOW_BYTES : -(next() % 200),
+        const by = [next() % 40 - 20, method === 0 ? place + next() % 300 : -(next() % 200),
             -place, next(), 0][next() % 5] | 0;
         const input = { teb: BLOCK, memory: /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]) };
         const answer = next() % 5 === 0 ? 0 : ANSWER;
@@ -106,6 +131,7 @@ test('every file call in the guest answers and writes as its JavaScript', ()=>{
             method], ...input });
         run('GetFileSize', { stack: [handle, answer], ...input });
         run('GetFileSizeEx', { stack: [handle, answer], ...input });
+        run('GetFileType', { stack: [handle], ...input });
     }
     assert.deepEqual(Object.keys(taken).sort(), Object.keys(COMPILED).sort(), 'every one of them');
     for (const [name, [answered, handed]] of Object.entries(taken))
@@ -125,11 +151,14 @@ test('a call that loses its exchange is the host\'s, with nothing changed', asyn
         code: compiledAt(fn, 0, 0, { HANDLE_WORDS: TABLE }) }]));
     const held = equivalence(/** @type {any} */ (compiled(32)), lost, undefined,
         /** @type {any} */ (compiled(64)));
-    const bytes = new Uint8Array(0xc00).fill(0xcc);
+    const bytes = new Uint8Array(ALL).fill(0xcc);
     const view = new DataView(bytes.buffer);
     bytes.fill(0, 0, ROW_BYTES + 0x100);
+    emptied(bytes);
+    const piece = HOLDS - DATA + sources.placesOf(3, 0);
     for (const [at, value] of [[4, ROWS], [0x100 + GENERATION, 8], [0x100 + PLACE, 5],
-        [0x100 + LENGTH, 200], [0x100 + WINDOW, HELD], [0x100 + SIZE_LOW, 900],
+        [0x100 + FILE, 3], [0x100 + PIECES, HOLDS], [0x100 + SIZE_LOW, 900],
+        [piece + OWNER, 3], [piece + LENGTH, 900], [piece + LIES, HELD], [piece + READ_AT, 7],
         [0x100 + CHANGE_AT, CHANGES], [0x100 + CHANGE_WAS, 7], [CHANGES - DATA, 7]])
     {
         view.setUint32(at, value, true);

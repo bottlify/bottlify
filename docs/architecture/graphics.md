@@ -453,8 +453,15 @@ flowchart TB
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
   the viewports, scissors and targets, the four draws and the two clears go into the device's
   ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
-  `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
-  address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
+  `d3d10/commands.js`) and, as of Direct3D 8 and 9, between the engine's turns once it holds
+  16 KiB. It is 256 KB long. What a resource maps lives in the program's memory: a map is the
+  address, and an unmap reads the pages written since (`d3d10/kept.js`, `GuestStorage`). What was
+  written under WRITE_DISCARD or WRITE_NO_OVERWRITE is lent to the graphics worker with no page
+  held and no copy made (`remote/promised.js`): a DISCARD is given no storage of the buffer before
+  the worker has read what was left there, and where none is left and no more may be had it waits
+  for one. A program that writes under NO_OVERWRITE over what is not read yet has the draw take
+  the new bytes, as a real driver's does; with the draw check on (`checkDraws`) that is found and
+  said, and such a buffer is lent held from then on.
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
   program may map, for another from the first call that writes or reads them. A texture or buffer the

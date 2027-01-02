@@ -20,7 +20,7 @@ import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device
 /**
  * @param {Record<string, unknown>} open  the `open` message's options
  * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
- * @param {{ vendor?: string, features?: string[], keeps?: boolean }} [card]  its
+ * @param {{ vendor?: string, features?: string[], keeps?: boolean, lag?: number }} [card]  its
  *     adapter, and whether its device keeps the bytes it is given, for a test that reads them back
  *
  * Not said, it keeps them only where bytes are looked for or a picture is asked: a
@@ -74,7 +74,8 @@ export function graphicsThread(open, look, card){
 
 /**
  * A program run to its end with its devices in such a thread: its exit code, what it
- * printed, what the run reported as lost or diverging, the graphics layer's figures, what drew it
+ * printed, what the run reported as lost or diverging, the graphics
+ * and the memory layer's figures, what drew it
  * (`by`), and
  * which of `look`'s bytes its device was given and how many draws. The thread outlives the
  * process and may still be at its last frames: `draws` of them and all of `look` are waited for,
@@ -84,14 +85,17 @@ export function graphicsThread(open, look, card){
  * @param {object} [options]  the app's, beside them
  * @param {Uint8Array[]} [never]  bytes the device should not be given: which of them it was, in
  *     `given`
+ * @param {Parameters<typeof graphicsThread>[2]} [card]
  */
-export async function runInGraphicsThread(executable, look, draws = 0, options = {}, never = []){
+export async function runInGraphicsThread(executable, look, draws = 0, options = {}, never = [],
+    card = undefined)
+{
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
     const { thread, saw, openWorker } = graphicsThread({ frames: 'none' },
-        look && [...look, ...never]);
+        look && [...look, ...never], card);
     try
     {
         const app = await createApp({ ...options, executable, device: { device: gpu.device,
@@ -115,8 +119,10 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
             by = /not said/.test(said) ? by : said;
         }, 2);
         const code = await app.run({ timeoutMs: 100000 }).finally(()=>clearInterval(asking));
-        const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
-            layer.name === 'graphics')?.metrics;
+        const layers = app.diagnostics();
+        /** @param {string} name */
+        const figures = name=>layers.find((/** @type {any} */ layer)=>layer.name === name)?.metrics;
+        const [graphics, memory] = [figures('graphics'), figures('memory')];
         await app.dispose();
         let given = look ? await saw() : { seen: [], draws: 0 };
         for (let tries = 0; (given.draws < draws
@@ -126,7 +132,8 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
             await setTimeout(20);
             given = await saw();
         }
-        return { code, text: output.join(''), divergences, graphics, by, draws: given.draws,
+        return { code, text: output.join(''), divergences, graphics, memory, by,
+            draws: given.draws,
             seen: given.seen.slice(0, look?.length), given: given.seen.slice(look?.length) };
     }
     finally
