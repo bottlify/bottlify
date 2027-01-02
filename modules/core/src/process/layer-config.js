@@ -767,6 +767,7 @@ export async function layerConfig(deps){
             com: options.com,
             // The network beyond this runtime, when the embedder supplied one.
             network: options.win32?.network,
+            http: options.win32?.http,
             unattended: Boolean(options.unattended),
             answer: typeof options.unattended === 'object' ? options.unattended.answer : undefined,
             // The roots WinVerifyTrust judges a signature's chain against;

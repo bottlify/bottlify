@@ -15,10 +15,11 @@ function setup(){
     const view = new DataView(memory.buffer);
     /** @type {number[]} */
     const errors = [];
-    const fns = createWinhttpFunctions({
-        guest: guestOver(memory),
-        setLastError: code=>errors.push(code),
-    });
+    const fns = /** @type {Record<string, { sig: string, handler: (args: number[]) => any }>} */ (
+        createWinhttpFunctions({
+            guest: guestOver(memory),
+            setLastError: code=>errors.push(code),
+        }));
     /** @param {number} at @param {string} text */
     const wide = (at, text)=>{
         for (let i = 0; i < text.length; i++)
@@ -37,7 +38,7 @@ function setup(){
 test('WinHttpCheckPlatform says the platform runs WinHTTP', ()=>{
     const { fns } = setup();
     assert.equal(argBytesOf(fns.WinHttpCheckPlatform), 0);
-    assert.equal(fns.WinHttpCheckPlatform.handler(), 1);
+    assert.equal(fns.WinHttpCheckPlatform.handler([]), 1);
 });
 
 test('the proxy settings are a direct connection', ()=>{
@@ -97,7 +98,7 @@ test('a URL is cracked with WinHTTP\'s scheme numbers, into the URL or into buff
 test('handles form a tree; a request is refused when sent, and closing the session closes it',
     ()=>{
         const { errors, fns, wide } = setup();
-        const session = fns.WinHttpOpen.handler();
+        const session = fns.WinHttpOpen.handler([0, 0, 0, 0, 0]);
         assert.notEqual(session, 0);
         assert.equal(fns.WinHttpSetTimeouts.handler([session, 1000, -1, 0, 0]), 1);
         assert.equal(fns.WinHttpSetTimeouts.handler([session, -2, 0, 0, 0]), 0);
@@ -108,8 +109,9 @@ test('handles form a tree; a request is refused when sent, and closing the sessi
         assert.equal(fns.WinHttpConnect.handler([connect, wide(0x100, 'x'), 80, 0]), 0);
         assert.equal(errors.at(-1), 12018, 'ERROR_WINHTTP_INCORRECT_HANDLE_TYPE');
         const request = fns.WinHttpOpenRequest.handler([connect, 0, 0, 0, 0, 0, 0]);
-        assert.equal(fns.WinHttpAddRequestHeaders.handler([request, wide(0x200, 'A: b'), -1, 0]),
-            1);
+        assert.equal(fns.WinHttpAddRequestHeaders.handler([request, wide(0x200, 'A: b'),
+            0xffffffff, 0]),
+        1);
         assert.equal(fns.WinHttpSendRequest.handler([request, 0, 0, 0, 0, 0, 0]), 0);
         assert.equal(errors.at(-1), 12029, 'ERROR_WINHTTP_CANNOT_CONNECT');
         assert.equal(fns.WinHttpReceiveResponse.handler([request, 0]), 0);
@@ -122,7 +124,7 @@ test('handles form a tree; a request is refused when sent, and closing the sessi
 
 test('proxy detection finds no WPAD server, and a script cannot be fetched', ()=>{
     const { view, errors, fns, wide } = setup();
-    const session = fns.WinHttpOpen.handler();
+    const session = fns.WinHttpOpen.handler([0, 0, 0, 0, 0]);
     const url = wide(0x100, 'http://example.test/');
     view.setUint32(0x400, 1, true);
     assert.equal(fns.WinHttpGetProxyForUrl.handler([session, url, 0x400, 0x500]), 0);
@@ -163,7 +165,7 @@ test('past 4 GiB WinHTTP writes its pointer outs and URL_COMPONENTS whole', ()=>
         [1, 0, 0]);
     assert.equal(fns.WinHttpDetectAutoProxyConfigUrl.handler([1, out]), 0);
     assert.equal(guest.ptr(out), 0);
-    const session = fns.WinHttpOpen.handler();
+    const session = fns.WinHttpOpen.handler([0, 0, 0, 0, 0]);
     memory.fill(0xaa);
     assert.equal(fns.WinHttpCreateProxyResolver.handler([session, out]), 0);
     assert.equal(guest.u32(out + 4), 0, 'the HINTERNET out whole');
@@ -183,7 +185,7 @@ test('past 4 GiB WinHTTP writes its pointer outs and URL_COMPONENTS whole', ()=>
 /** @param {ReturnType<typeof setup>} at @returns {{ session: number, connect: number,
  *     request: number }} */
 const opened = ({ fns, wide })=>{
-    const session = fns.WinHttpOpen.handler();
+    const session = fns.WinHttpOpen.handler([0, 0, 0, 0, 0]);
     const connect = fns.WinHttpConnect.handler([session, wide(0x300, 'example.test'), 80, 0]);
     const request = fns.WinHttpOpenRequest.handler([connect, 0, 0, 0, 0, 0, 0]);
     return { session, connect, request };
