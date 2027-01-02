@@ -2049,6 +2049,39 @@ export function createRecording(options){
         }
     };
 
+    /** The dynamic buffers under a lock the played side was not told of. @type {WeakSet<object>} */
+    const lockedAlone = new WeakSet();
+    /**
+     * Whether a lock of a buffer is this side's alone, and its unlock with it: of a dynamic one
+     * whose writes are watched, as each draw says what it reads. One locked before it was so stays
+     * the played side's till it is let go. Only one of NOOVERWRITE: after any other the played side
+     * gives the draws to come a buffer of their own.
+     *
+     * @param {any} target @param {boolean} locking @param {number} flags
+     */
+    const keptHere = (target, locking, flags)=>{
+        if ((target.usage & DYNAMIC) === 0 || !Array.isArray(target.storages)
+            || transport.ended?.())
+        {
+            return false;
+        }
+        if (locking && target.locks.count === 0)
+        {
+            (flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) === D3DLOCK_NOOVERWRITE
+                && sentOf.get(storageOf(target))?.base === target.base
+                ? lockedAlone.add(target) : lockedAlone.delete(target);
+        }
+        return lockedAlone.has(target);
+    };
+    /** Such a call made: what its lock lets the program write is not read by then.
+     * @param {any} target @param {Function} method @param {any[]} args */
+    const lockedHere = (target, method, args)=>{
+        const result = method.apply(target, args);
+        args.length > 0 && result === 0 && !readOnlyLock(args)
+            && claim(target.base + args[0], args[1] > 0 ? args[1] : null);
+        return result;
+    };
+
     /**
      * What a call let be written that is not a lock's: a surface's bytes a
      * context draws on until it is released, and the copies the caller makes
@@ -2789,6 +2822,10 @@ export function createRecording(options){
                 {
                     return answer;
                 }
+            }
+            if ((name === 'Lock' || name === 'Unlock') && depth === 0 && keptHere(target, locking, args[3] ?? 0))
+            {
+                return lockedHere(target, method, args);
             }
             // A read of a surface a copy back from the GPU is still filling
             // waits for it, then is made: a lock or a DC on it, and a copy out
