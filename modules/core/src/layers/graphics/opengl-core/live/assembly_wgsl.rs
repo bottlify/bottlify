@@ -138,8 +138,9 @@ impl Shader<'_> {
             Register::Vertex { k, .. } => self.attr(k)?,
             Register::Position if framebuffer::offscreen(self.state) => add!(self, "v.position"),
             Register::Position => {
-                let height = self.height(HEIGHT);
-                add!(self, "vec4f(v.position.x,", height, ".0-v.position.y,v.position.zw)")
+                add!(self, "vec4f(v.position.x,");
+                self.height()?;
+                add!(self, "-v.position.y,v.position.zw)")
             }
             Register::Colour { second: false } => add!(self, "v.color"),
             Register::Colour { .. } => {
