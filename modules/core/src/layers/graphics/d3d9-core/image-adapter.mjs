@@ -719,7 +719,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const kind = reads[i] >> 8 & 255;
             const bound = id ? get(id) : null;
             const t = bound && accepts(bound, reads[i]) ? bound : unbound(kind);
-            bound && t !== bound && options.unlikeTexture?.(`a ${dimensions[bound.kind]} texture at`
+            bound && t !== bound && options.unlike?.(`a ${dimensions[bound.kind]} texture at`
                 + ` stage ${slot} is read as black: the shader declares ${dimensions[kind]}`);
             if (t.kind !== kind)
             {
@@ -1153,9 +1153,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
             return previous;
         },
-        /** @param {number} colorId @param {number} depthId */
-        setDefaultSurfaces(colorId, depthId){
-            checked(core.default_surfaces(word(colorId), word(depthId)));
+        /** @param {number} colorId @param {number} depthId @param {number} [format]  D3DFORMAT */
+        setDefaultSurfaces(colorId, depthId, format = 0){
+            checked(core.default_surfaces(word(colorId), word(depthId), format));
             hasDefaults = true;
             surfaces.set(colorId, fallback.color);
             if (depthId)

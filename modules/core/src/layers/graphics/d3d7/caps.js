@@ -174,7 +174,7 @@ function description(deviceGuid, devCaps){
         maxVertexW: 1e10,
         deviceGuid,
         maxUserClipPlanes: 0,
-        maxVertexBlendMatrices: 0,
+        maxVertexBlendMatrices: 4,
         vertexProcessingCaps: 0,
     };
 }

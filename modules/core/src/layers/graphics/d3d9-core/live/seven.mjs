@@ -69,7 +69,7 @@ function surfaces(on, device, initial, depthOf, draw, probe, memory){
     let zAddress = depthOf(target)?.buffer;
     const color = ++next;
     const z = zAddress ? ++next : 0;
-    probe.setDefaultSurfaces(color, z);
+    probe.setDefaultSurfaces(color, z, d3dFormatOf(target.pixelFormat) ?? 0);
     on.legacy && probe.legacyNormals();
     colors.set(address, color);
     if (z)
@@ -113,6 +113,10 @@ function surfaces(on, device, initial, depthOf, draw, probe, memory){
     function identify(owner){
         if (!owner.stride)
         {
+            if (!device.sampled(owner))
+            {
+                return 0;
+            }
             const item = texture(owner);
             refreshTexture(owner);
             return item.id;

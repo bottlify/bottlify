@@ -63,7 +63,7 @@ export function attach(services, create, device, p, seven){
         undrawn: ()=>services.divergence?.('Direct3D ' + api, 'Rust skipped a draw', 'loss'),
         shaderRefused: (/** @type {any} */ why)=>
             services.divergence?.('Direct3D ' + api, refusedShader(why), 'loss'),
-        unlikeTexture: (/** @type {string} */ why)=>services.divergence?.('Direct3D ' + api, why),
+        unlike: (/** @type {string} */ why)=>services.divergence?.('Direct3D ' + api, why),
     });
     if (probe.openLegacy(api) !== parseInt(stampOf(set).split(':')[1], 16))
     {
