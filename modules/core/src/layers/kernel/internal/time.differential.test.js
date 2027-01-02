@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
 import { random } from '../../../../../cork/src/testing/frame-programs.js';
+import { RUN_WIDTHS, runOf } from '../../../system/wide-run.fixture.js';
 import { createClock, machineNow } from './time.js';
 import { clockInJavaScript } from './time.fixture.js';
 import { SOURCE_SHA256 } from './clock.bytes.js';
@@ -23,15 +24,13 @@ test('the modules are of their source', ()=>{
     assert.equal(SOURCE_SHA256, sourceDigest(PARTS.clock), 'run build-rust-bytes.mjs');
 });
 
-for (const [name, limit] of /** @type {const} */ ([['a memory32', undefined],
-    ['a memory64', 2 ** 33]]))
+for (const name of RUN_WIDTHS)
 {
     for (const machine of [true, false])
     {
         test(`seeded moves of ${machine ? 'the machine\'s clock' : 'a clock of its own'} tell what`
             + ` they told in JavaScript, in ${name}`, async t=>{
-            const run = await createMemory({ memory: { hot: 4 << 20,
-                ...limit === undefined ? {} : { limit } } });
+            const run = await runOf(name, 4 << 20);
             t.after(()=>run.close());
             let hostMs = 1000;
             let date = 0;

@@ -235,11 +235,39 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         wide: true,
     },
-    counted: {
+    setAreas: {
         convention: 'stdcall',
         params: ['ptr', 'u32', 'u32', 'ptr', 'u32'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
+        wide: true,
+    },
+    RSGetViewports: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    ContextRSGetViewports: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    getAreas: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
+        wide: true,
+    },
+    SOSetTargets: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         wide: true,
     },
     RSSetScissorRects: {

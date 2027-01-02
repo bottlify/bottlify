@@ -26,6 +26,7 @@ import { D3D10_COMMANDS } from '../commands.js';
 import { createPipelineState } from '../pipeline.fixture.js';
 import { createDrawStatistics } from '../queries.js';
 import { ID3D10DEVICE_SLOTS } from '../slots.js';
+import { RUN_WIDTHS, runOf } from '../../../../system/wide-run.fixture.js';
 import { SOURCE_SHA256 } from './bindings.bytes.js';
 
 const STAGES = /** @type {const} */ (['VS', 'HS', 'DS', 'GS', 'PS', 'CS']);
@@ -223,15 +224,13 @@ test('what the walk has not the device makes in its turn, and a call with no roo
         bound.dispose();
     });
 
-for (const [name, limit] of /** @type {const} */ ([['a memory32', undefined],
-    ['a memory64', 2 ** 33]]))
+for (const name of RUN_WIDTHS)
 {
     for (const eleven of [false, true])
     {
         test(`seeded calls bind what they bound in JavaScript, Direct3D ${eleven ? 11 : 10}, in`
             + ` ${name}`, async t=>{
-            const run = await createMemory({ memory: { hot: 8 << 20,
-                ...limit === undefined ? {} : { limit } } });
+            const run = await runOf(name, 8 << 20);
             t.after(()=>run.close());
             const placed = run.place(ROOM);
             /** @type {Record<string, number>} */
@@ -355,6 +354,11 @@ for (const [name, limit] of /** @type {const} */ ([['a memory32', undefined],
                     ()=>{
                         const count = few(8);
                         record('OMSetRenderTargets', [count, some(), ...several(count)]);
+                    },
+                    ()=>{
+                        const count = few(4);
+                        record('SOSetTargets', [count, ...several(count),
+                            ...Array.from({ length: count }, word)]);
                     },
                     ()=>record('OMSetBlendState', [some(), word(), next(2)],
                         Array.from({ length: 4 }, ()=>next(9) / 8)),
@@ -601,7 +605,7 @@ for (const [name, limit] of /** @type {const} */ ([['a memory32', undefined],
                 assert.ok(objects.every(([, other])=>other.boundAs === 0 && !other.boundIn),
                     `seed ${seed}: no object is numbered by a device gone`);
             }
-            assert.equal(calls.size, 31 + 24 + 14, 'every call a record is of, and every setter');
+            assert.equal(calls.size, 32 + 24 + 14, 'every call a record is of, and every setter');
             for (const [what, times] of Object.entries(met))
             {
                 assert.ok(times > 50, `${what}: met ${times} times`);

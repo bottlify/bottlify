@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../../../../../cork/src/testing/frame-programs.js';
+import { RUN_WIDTHS, runOf } from '../../../system/wide-run.fixture.js';
 import { CLOCK_CREDIT_CAP_MS } from '../../../system/guest-time.js';
 import { AT, MACHINE, TSC_CELLS_BYTES, UPTIME, openTsc, placeTsc } from './tsc.js';
 import { SOURCE_SHA256 } from './tsc.bytes.js';
@@ -33,15 +34,13 @@ test('the modules are of their source, and its credit the engine\'s', ()=>{
         CLOCK_CREDIT_CAP_MS);
 });
 
-for (const [name, limit] of /** @type {const} */ ([['a memory32', undefined],
-    ['a memory64', 2 ** 33]]))
+for (const name of RUN_WIDTHS)
 {
     for (const together of [false, true])
     {
         test(`seeded clocks and reads count as in JavaScript, ${together
             ? 'an executor beside the process' : 'the process alone'}, in ${name}`, async()=>{
-            const run = await createMemory({ memory: { hot: 4 << 20,
-                ...limit === undefined ? {} : { limit } } });
+            const run = await runOf(name, 4 << 20);
             try
             {
                 for (const seed of [1, 2, 3, 4, 5, 6])

@@ -43,6 +43,7 @@ const READS = {
         arrays: [2 * word, 8, 8] }),
     OMSetRenderTargets: (at, word)=>({ args: [2, at(0), 0], arrays: [2 * word] }),
     OMSetBlendState: at=>({ args: [0, at(0), 0xffffffff], arrays: [16] }),
+    SOSetTargets: (at, word)=>({ args: [2, at(0), at(1)], arrays: [2 * word, 8] }),
     RSSetViewports: at=>({ args: [2, at(0)], arrays: [40] }),
     ContextRSSetViewports: at=>({ args: [2, at(0)], arrays: [48] }),
     RSSetScissorRects: at=>({ args: [2, at(0)], arrays: [32] }),
@@ -52,7 +53,7 @@ const READS = {
 };
 /** Those whose pointers are the program's to be written through, or an interface of ours. */
 const WRITES = ['BufferMap', 'ContextMap', 'ContextUnmap', 'ContextVSSetShader',
-    'ContextPSSetShader', 'ContextGSSetShader'];
+    'ContextPSSetShader', 'ContextGSSetShader', 'RSGetViewports', 'ContextRSGetViewports'];
 
 for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
 {

@@ -245,6 +245,17 @@ export const BOUND = Object.freeze({
 /** The first of the samplers past the stages. */
 export const D3DDMAPSAMPLER = 256;
 
+/**
+ * What Direct3D 10's and 11's block has where the versions before keep their render states: the
+ * viewports set last in the guest, as the program gave them. `KEPT` says of which version's
+ * numbers they are in its low two bits (1 integers, 2 floats), with the count of the sets above
+ * them; zero is the host's to answer, and the host writes it before a call that may set others.
+ */
+export const AREAS10 = Object.freeze({
+    SETS: SHADOW.RENDER_STATES, KEPT: SHADOW.RENDER_STATES + 4, COUNT: SHADOW.RENDER_STATES + 8,
+    AREAS: SHADOW.RENDER_STATES + 12, WHOLE: 1, FLOATS: 2, MOST: 16,
+});
+
 /** Byte offsets within a query's block. */
 export const QUERY = {
     /** Bit 0 set by the host: take the slow path. */

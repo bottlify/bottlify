@@ -418,6 +418,11 @@ impl Device {
                 (self.now.indices, self.now.index_format, self.now.index_offset) = (w[0], w[1], w[2]);
             }
             call::TARGETS => self.set_targets(w),
+            call::STREAM_TARGETS => {
+                let Some(of) = w.get(1..1 + 2 * w[0] as usize) else { return false };
+                let (buffers, offsets) = of.split_at(w[0] as usize);
+                self.stream_to(buffers, offsets);
+            }
             call::BLENDING => {
                 self.now.blending = w[0];
                 self.now.sample_mask = w[1];
@@ -1184,6 +1189,7 @@ pub mod call {
     pub const TARGETS: u32 = 24;
     pub const BLENDING: u32 = 25;
     pub const DEPTH: u32 = 26;
+    pub const STREAM_TARGETS: u32 = 27;
     pub const RASTER: u32 = 29;
     pub const VIEWPORTS: u32 = 30;
     pub const SCISSORS: u32 = 31;

@@ -102,14 +102,15 @@ const describeAt = (id, slots, implemented, guests = {}, released = undefined)=>
 
 /**
  * ID3D10Device's methods that run in the guest (`d3d10-inguest.js`): each
- * writes its call into the device's command ring.
+ * writes its call into the device's command ring, or answers what one wrote.
  */
 const RING_METHODS = Object.freeze(['UpdateSubresource', 'VSSetShader', 'PSSetShader',
     'GSSetShader', 'IASetInputLayout', 'IASetPrimitiveTopology', 'RSSetState',
     'VSSetConstantBuffers', 'PSSetConstantBuffers', 'GSSetConstantBuffers', 'VSSetShaderResources',
     'PSSetShaderResources', 'GSSetShaderResources', 'VSSetSamplers', 'PSSetSamplers',
     'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer', 'OMSetRenderTargets',
-    'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetViewports', 'RSSetScissorRects', 'Draw',
+    'OMSetBlendState', 'OMSetDepthStencilState', 'SOSetTargets', 'RSSetViewports',
+    'RSGetViewports', 'RSSetScissorRects', 'Draw',
     'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
     'ClearDepthStencilView', 'CopyResource', 'CopySubresourceRegion']);
 
@@ -123,7 +124,8 @@ export const CONTEXT_RING = Object.freeze({
         'VSSetConstantBuffers', 'PSSetConstantBuffers', 'GSSetConstantBuffers',
         'VSSetShaderResources', 'PSSetShaderResources', 'GSSetShaderResources', 'VSSetSamplers',
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
-        'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
+        'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'SOSetTargets',
+        'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
         'ClearDepthStencilView', 'UpdateSubresource', 'CopyResource', 'CopySubresourceRegion']
         .map(name=>[name, name])),
@@ -131,6 +133,7 @@ export const CONTEXT_RING = Object.freeze({
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
     RSSetViewports: 'ContextRSSetViewports',
+    RSGetViewports: 'ContextRSGetViewports',
     Map: 'ContextMap',
     Unmap: 'ContextUnmap',
 });
@@ -914,6 +917,13 @@ const HELD_STATE = 'CreateDeviceContextState';
  * @param {string} name
  */
 export const apartFromRings = name=>APART.has(name) || (MADE.test(name) && name !== HELD_STATE);
+/**
+ * Whether a method, by its name, leaves the viewports as they are, so that the guest goes on
+ * answering them. A name not known to is taken to set others.
+ *
+ * @param {string} name
+ */
+export const keepsAreas = name=>/^(?:(?:[A-Z]{2})?Get|(?:VS|HS|DS|GS|PS|CS|IA|OM|SO)Set|Map$|Unmap$|Update|Copy|Draw|Dispatch|Clear\w+View|Present|Begin$|End$)/.test(name);
 
 /**
  * @param {Deps} deps
@@ -957,11 +967,12 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * made, and before a count is read or lowered on the host, since a record
      * may name the object.
      */
-    const syncRings = ()=>{
+    const syncRings = (areasKept = true)=>{
         let spent = 0;
         for (const ring of rings)
         {
             spent += ring.sync();
+            areasKept || ring.forgetAreas();
         }
         return spent;
     };
@@ -1005,10 +1016,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
             const held = playedFor.get(name) ?? { calls: 0, playedMs: 0 };
             playedFor.set(name, held);
+            const areasKept = keepsAreas(name);
             /** @param {any} target @param {number[]} args */
             const made = (target, args)=>{
                 held.calls++;
-                held.playedMs += syncRings();
+                held.playedMs += syncRings(areasKept);
                 return method(target, args);
             };
             return [name, heldToSlots(name, made, detail=>divergence?.('Direct3D', detail))];
@@ -1256,7 +1268,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         // A record in a ring may name it: the rings are played before its
         // count is touched on the host.
-        object.settleGuestRefs ??= syncRings;
+        object.settleGuestRefs ??= ()=>syncRings();
         const pointer = publisher.publish(object, interfaces, id);
         guest.setPtr(out, pointer);
         return pointer === 0 ? E_INVALIDARG : S_OK;

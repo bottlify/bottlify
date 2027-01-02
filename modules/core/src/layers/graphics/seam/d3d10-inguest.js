@@ -22,7 +22,8 @@
  * answers for every call it can carry, with no state to check first; what
  * it leaves to the host is a ring with no room, a device with no ring, the
  * host's flag raised, an array past what a record holds, and a pointer to
- * an array that is not there.
+ * an array that is not there. A getter answers from what a setter's routine
+ * kept in the block (`AREAS10`), and is the host's where none did.
  *
  * A record is the method's slot, its length in bytes, its arguments, and the
  * arrays it names copied after them (`commands.js` reads it). The device's
@@ -56,6 +57,13 @@ const HELD = 5488;
 const LEFT_HELD = 5524;
 const LEFT_HOST = 5944;
 const HELD_WAITED = 5948;
+/** `AREAS10`: the viewports the block keeps for their getter, and of which version's numbers. */
+const AREAS_SETS = 288;
+const AREAS_KEPT = 292;
+const AREAS_COUNT = 296;
+const AREAS = 300;
+const AREAS_WHOLE = 1;
+const AREAS_FLOATS = 2;
 /** `FLAG_SLOW_PATH`, `HELD_GUEST`, `HELD_HOST` and `HELD_TRIES`. */
 const FLAG_SLOW_PATH = 1;
 const HELD_GUEST = 1;
@@ -88,6 +96,7 @@ const GS_SET_SAMPLERS = 23;
 const OM_SET_RENDER_TARGETS = 24;
 const OM_SET_BLEND_STATE = 25;
 const OM_SET_DEPTH_STENCIL_STATE = 26;
+const SO_SET_TARGETS = 27;
 const RS_SET_STATE = 29;
 const RS_SET_VIEWPORTS = 30;
 const RS_SET_SCISSOR_RECTS = 31;
@@ -124,6 +133,9 @@ const WRITE_NO_OVERWRITE = 5;
  * the shader resources a program binds at once.
  */
 const MOST = 16;
+
+/** The most stream-output buffers a record copies: every slot there is. */
+const MOST_STREAMED = 4;
 
 /**
  * The most shader resources a record copies: every input resource slot of a
@@ -826,8 +838,8 @@ export function OMSetDepthStencilState({ u32, setU32, compareExchange, host, poi
 export function RSSetViewports({ u32, setU32, compareExchange, host, pointerBytes }, self, count,
     viewports)
 {
-    if (counted({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_VIEWPORTS, count,
-        viewports, 6)
+    if (setAreas({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_VIEWPORTS, count,
+        viewports, AREAS_WHOLE)
         !== 0)
     {
         return host();
@@ -847,8 +859,8 @@ export function ContextRSSetViewports({ u32, setU32, compareExchange, host, poin
     count,
     viewports)
 {
-    if (counted({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_VIEWPORTS11, count,
-        viewports, 6)
+    if (setAreas({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_VIEWPORTS11, count,
+        viewports, AREAS_FLOATS)
         !== 0)
     {
         return host();
@@ -857,36 +869,161 @@ export function ContextRSSetViewports({ u32, setU32, compareExchange, host, poin
 }
 
 /**
- * A record of how many items, then the items, `words` dwords each, copied:
- * 0 once written, 1 where the host has to make the call.
+ * A record of the viewports, kept in the device's block too: 0, or 1 where the call is the host's.
+ * The word of what is kept is zero while it is written over, and another for each set after.
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
- * @param {ptr} self @param {u32} slot @param {u32} count @param {ptr} items
- * @param {u32} words
+ * @param {ptr} self @param {u32} slot @param {u32} count @param {ptr} items @param {u32} kind
  * @returns {u32}
  */
-export function counted({ u32, setU32, compareExchange, pointerBytes }, self, slot, count, items,
-    words)
+export function setAreas({ u32, setU32, compareExchange, pointerBytes }, self, slot, count, items,
+    kind)
 {
-    const copied = Math.imul(count, words);
+    const copied = Math.imul(count, 6);
     if (count > MOST || (items === 0 && count !== 0)
         || touch({ u32 }, items, (copied * 4) >>> 0) !== 0)
     {
         return 1;
     }
     const length = (ARGS + 4 + copied * 4) >>> 0;
-    const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), length);
+    const block = u32(self + pointerBytes);
+    const record = reserve({ u32, compareExchange }, block, length);
     if (record === 0)
     {
         return 1;
     }
+    const sets = (u32(block + AREAS_SETS) + 1) >>> 0;
+    compareExchange(block + AREAS_KEPT, u32(block + AREAS_KEPT), 0);
+    setU32(block + AREAS_SETS, sets);
+    setU32(block + AREAS_COUNT, count);
     setU32(record + ARGS, count);
     for (let index = 0; index < (copied | 0); index++)
     {
-        setU32(record + ARGS + 4 + index * 4, u32(items + index * 4));
+        const word = u32(items + index * 4);
+        setU32(record + ARGS + 4 + index * 4, word);
+        setU32(block + AREAS + index * 4, word);
     }
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record, slot, length);
+    compareExchange(block + AREAS_KEPT, 0, (sets << 2 | kind) >>> 0);
+    return publish({ setU32, compareExchange }, block, record, slot, length);
+}
+
+/**
+ * void RSGetViewports(this, UINT *count, D3D10_VIEWPORT*)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} count @param {ptr} viewports
+ * @returns {u32}
+ */
+export function RSGetViewports({ u32, setU32, compareExchange, host, pointerBytes }, self, count,
+    viewports)
+{
+    if (getAreas({ u32, setU32, compareExchange, pointerBytes }, self, count, viewports,
+        AREAS_WHOLE) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::RSGetViewports(this, UINT *count, D3D11_VIEWPORT*)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} count @param {ptr} viewports
+ * @returns {u32}
+ */
+export function ContextRSGetViewports({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    count,
+    viewports)
+{
+    if (getAreas({ u32, setU32, compareExchange, pointerBytes }, self, count, viewports,
+        AREAS_FLOATS) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * The viewports the block keeps: 0, or 1 where the answer is the host's. No lock is held, as the
+ * program's pointers may fault: the word of what is kept tells of a set meanwhile, and the count,
+ * which the host reads, is written last.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
+ * @param {ptr} self @param {ptr} count @param {ptr} out @param {u32} kind
+ * @returns {u32}
+ */
+export function getAreas({ u32, setU32, compareExchange, pointerBytes }, self, count, out, kind){
+    const block = u32(self + pointerBytes);
+    if (block === 0 || (u32(block) & FLAG_SLOW_PATH) !== 0)
+    {
+        return 1;
+    }
+    const kept = compareExchange(block + AREAS_KEPT, 0, 0);
+    if ((kept & 3) !== (kind | 0))
+    {
+        return 1;
+    }
+    let bound = u32(block + AREAS_COUNT);
+    if (out !== 0)
+    {
+        let room = u32(count);
+        if (bound > room)
+        {
+            bound = room;
+        }
+        if (room > MOST)
+        {
+            room = MOST;
+        }
+        for (let index = 0; index < (room * 6 | 0); index++)
+        {
+            setU32(out + index * 4, index < (bound * 6 | 0) ? u32(block + AREAS + index * 4) : 0);
+        }
+    }
+    if (compareExchange(block + AREAS_KEPT, kept, kept) !== kept)
+    {
+        return 1;
+    }
+    setU32(count, bound);
+    return 0;
+}
+
+/**
+ * void SOSetTargets(this, UINT count, ID3D10Buffer *const *, const UINT *offsets)
+ *
+ * The record: how many, the buffers, then the offsets.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} count @param {ptr} targets
+ * @param {ptr} offsets
+ * @returns {u32}
+ */
+export function SOSetTargets({ u32, setU32, compareExchange, host, pointerBytes }, self, count,
+    targets, offsets)
+{
+    if (count > MOST_STREAMED || ((targets === 0 || offsets === 0) && count !== 0)
+        || touch({ u32 }, targets, Math.imul(count, pointerBytes) >>> 0) !== 0
+        || touch({ u32 }, offsets, (count * 4) >>> 0) !== 0)
+    {
+        return host();
+    }
+    const length = (ARGS + 4 + count * 8) >>> 0;
+    const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), length);
+    if (record === 0)
+    {
+        return host();
+    }
+    setU32(record + ARGS, count);
+    for (let index = 0; index < (count | 0); index++)
+    {
+        setU32(record + ARGS + 4 + index * 4, u32(targets + index * pointerBytes));
+        setU32(record + ARGS + 4 + count * 4 + index * 4, u32(offsets + index * 4));
+    }
+    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record, SO_SET_TARGETS,
+        length);
 }
 
 /**
