@@ -876,7 +876,6 @@ function createDevice(options = {}){
             renderer.unmap(resource, subresource, discard, noOverwrite),
         pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
         stillRead: (resource, subresource)=>renderer.stillRead(resource, subresource),
-        readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),
         letGo: (resource, holder)=>renderer.letGo(resource, holder),

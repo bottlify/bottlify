@@ -377,7 +377,6 @@ export function createLive(module, options, eleven){
         /** @param {any} resource */
         pendingReadback: resource=>drawing.landed(numberOf(resource)),
         stillRead: ()=>false,
-        readBack: ()=>lacks('a device context opened over a texture'),
         /** @param {any} resource @param {any} holder  a view, the swap chain, or itself for the
          *     program */
         retain(resource, holder){
