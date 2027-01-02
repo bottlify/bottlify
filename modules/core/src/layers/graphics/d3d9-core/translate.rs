@@ -256,6 +256,8 @@ impl Info {
     fn registers(&self) -> usize {
         if self.version.pixel {
             224
+        } else if self.version.minor == 255 {
+            crate::stages::VS_LIMIT
         } else if self.version.major >= 2 {
             crate::stages::vertex_limit()
         } else {
@@ -775,7 +777,7 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     if info.beyond {
         // Zero past what the program ever wrote, and wherever the hardware processes vertices:
         // the draw says where they end (`vertex_constants`).
-        writeln!(t, "struct High {{ c:array<vec4f,{}>, }}", crate::stages::vertex_limit() - LOW)?;
+        writeln!(t, "struct High {{ c:array<vec4f,{}>, }}", info.registers().max(LOW + 1) - LOW)?;
         writeln!(t, "@group({}) @binding(1) var<uniform> high:High;", if post { 2 } else { 0 })?;
         writeln!(t, "fn highC(n:i32)->vec4f{{if(n<i32(bank.c[{}].w)){{return high.c[n-{LOW}];}}\nreturn vec4f(0.0);}}",
             info.highest + 1)?;
@@ -1724,7 +1726,8 @@ fn translate(
 ) -> Result {
     let mut decoder = Decoder::new(words)?;
     let v = decoder.version;
-    if !(matches!((v.major, v.minor), (2, 0 | 1) | (3, 0))
+    // 255 is a version of software processing (vs_2_sw, ps_3_sw).
+    if !(matches!((v.major, v.minor), (2, 0 | 1 | 255) | (3, 0 | 255))
         || v.major == 1
             && v.minor <= if v.pixel { 4 } else { 1 })
     {
