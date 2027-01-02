@@ -176,7 +176,7 @@ function watched(options){
         } };
 }
 
-/** @param {{ features: string[], unclips: boolean, samples?: number,
+/** @param {{ features: string[], unclips: boolean, samples?: number, blocks?: boolean,
  *     eleven?: boolean, live?: any }} can
  *     `samples`: what the GPU answers for every draw counted */
 export function inJavaScript(can){
@@ -195,7 +195,7 @@ export function inJavaScript(can){
     const out = {};
     const options = { ...deviceRooms(), backend, guest, depthClipControl: can.unclips,
         live: can.live, gpuDevice: gpu.device,
-        compressedTextures: true,
+        compressedTextures: can.blocks !== false,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
             void said.push(detail) };
@@ -445,8 +445,14 @@ export function inRust(can){
     const said = [];
     const device = Object.assign(gpu.device, { queue: gpu.queue,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-    const say = (/** @type {string} */ detail, /** @type {number} */ what)=>
-        void said.push(what === SAID.LOST ? `lost: ${detail}` : detail);
+    const say = (/** @type {string} */ detail, /** @type {number} */ what)=>{
+        if (what === SAID.LACKS)
+        {
+            // A program of a gate asks for nothing the core has not.
+            throw new Error(`the core has not: ${detail}`);
+        }
+        said.push(what === SAID.LOST ? `lost: ${detail}` : detail);
+    };
     const { store, held, storage: guest } = guestMemory();
     let shown = '';
     const show = (/** @type {any} */ texture)=>{
