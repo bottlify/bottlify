@@ -400,6 +400,11 @@ export const prologue = (slow = 'slow', flags = FLAG_SLOW_PATH, width = I386)=>[
  */
 export const countLeft = (base, word)=>[0xf0, 0xff, 0x80 | base, ...imm32(word)];
 
+/** An instruction's first bytes and the word they end in. @param {number[]} first
+ * @param {number} value */
+// cold: once a routine built.
+const withWord = (first, value)=>[...first, ...imm32(value)];
+
 /** Each `takeHeld` its own label. */
 let heldSites = 0;
 
@@ -414,28 +419,28 @@ let heldSites = 0;
  */
 export const takeHeld = (base, busy)=>{
     const site = heldSites++;
-    const [got, held, look, again, host, out] = ['got', 'held', 'look', 'again', 'host', 'out']
-        .map(name=>`${name} ${site}`);
-    const exchange = [
-        [0xb8, ...imm32(HELD_GUEST)],                        // mov eax, HELD_GUEST
-        [0x87, 0x80 | base, ...imm32(SHADOW.HELD)],          // xchg [base+HELD], eax
+    const got = `got ${site}`, held = `held ${site}`, look = `look ${site}`;
+    const again = `again ${site}`, host = `host ${site}`, out = `out ${site}`;
+    const taking = [
+        withWord([0xb8], HELD_GUEST),                        // mov eax, HELD_GUEST
+        withWord([0x87, 0x80 | base], SHADOW.HELD),          // xchg [base+HELD], eax
         [0x85, 0xc0],                                        // test eax, eax
     ];
     return [
-        [0x83, 0xb8 | base, ...imm32(SHADOW.HELD), 0x00],    // cmp dword [base+HELD], 0
+        withWord([0x83, 0xb8 | base], SHADOW.HELD).concat(0), // cmp dword [base+HELD], 0
         { jcc: 0x75, to: held },                             // jne held
-        ...exchange,
+        taking[0], taking[1], taking[2],
         { jcc: 0x74, to: got },                              // jz got
         { label: held },
         saveOf([EDI]),                                       // push edi
-        [0xbf, ...imm32(HELD_TRIES)],                        // mov edi, HELD_TRIES
+        withWord([0xbf], HELD_TRIES),                        // mov edi, HELD_TRIES
         { label: look },
-        [0x8b, 0x80 | base, ...imm32(SHADOW.HELD)],          // mov eax, [base+HELD]
+        withWord([0x8b, 0x80 | base], SHADOW.HELD),          // mov eax, [base+HELD]
         [0x83, 0xf8, HELD_HOST],                             // cmp eax, HELD_HOST
         { jcc: 0x74, to: host },                             // je host
         [0x85, 0xc0],                                        // test eax, eax
         { jcc: 0x75, to: again },                            // jnz again
-        ...exchange,
+        taking[0], taking[1], taking[2],
         { jcc: 0x75, to: again },                            // jnz again
         countLeft(base, SHADOW.HELD_WAITED),                 // lock inc dword [base+WAITED]
         restoreOf([EDI]),                                    // pop edi
