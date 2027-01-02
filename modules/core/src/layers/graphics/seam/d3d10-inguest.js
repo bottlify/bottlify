@@ -60,7 +60,7 @@ const HELD_WAITED = 5948;
 const FLAG_SLOW_PATH = 1;
 const HELD_GUEST = 1;
 const HELD_HOST = 2;
-const HELD_TRIES = 1000;
+const HELD_TRIES = 100000;
 /** Where a record's arguments begin. */
 const ARGS = 8;
 
@@ -159,8 +159,8 @@ export function touch({ u32 }, array, bytes){
 }
 
 /**
- * Takes the device's lock: 1, or 0 where the host holds it, at once, or a routine on another
- * executor still does after `HELD_TRIES` looks, as `takeHeld` of Direct3D 8 and 9 does
+ * Takes the device's lock: 1, or 0 where the host or a routine on another executor holds it yet
+ * after `HELD_TRIES` looks, as `takeHeld` of Direct3D 8 and 9 does
  * (`routines/assemble.js`). Read before it is exchanged again, so that who waits does not write
  * over the word of who holds it.
  *
@@ -174,7 +174,7 @@ export function take({ u32, compareExchange }, device){
     {
         return 1;
     }
-    for (let tries = HELD_TRIES; tries > 0 && held !== HELD_HOST; tries--)
+    for (let tries = HELD_TRIES; tries > 0; tries--)
     {
         held = u32(device + HELD);
         if (held === 0)
