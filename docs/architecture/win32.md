@@ -247,14 +247,185 @@ sequenceDiagram
   keeps a word for the device in the program's memory (`dinput/device-rows.js`), which goes to 0
   before anything is told of an input, and as the device is let go of or another window is
   activated. A count that is not on the caller's own stack is the host's.
-  A class that may be aggregated (DirectShow's filters and clocks) is made inside the program's
+  A class that may be aggregated (DirectShow's graphs, filters and clocks) is made inside the program's
   controlling unknown when CoCreateInstance is given one: the program gets the object's own
   IUnknown, which counts the object alone, and every other interface it hands out answers
   QueryInterface, AddRef and Release through the controlling unknown, as COM's aggregation
   rules have it. Any other class answers CLASS_E_NOAGGREGATION.
   quartz's own filters (File Source, the WAVE Parser, the AVI Splitter, the AVI Decompressor
   over msvfw32, the ACM Wrapper over msacm32, the Color Space Converter, the renderers) are one base, `quartz/filter.js`: pins, media type
-  negotiation, allocators. Each is registered as DllRegisterServer registers it, its moniker's
+  negotiation, allocators. If `IEnumPins::Skip` asks for more pins than remain, it returns
+  `S_FALSE` and leaves the cursor in place for a retry.
+  IEnumFilters holds the graph and returns referenced filters, newest first.
+  Both graph classes delegate their public interfaces to the controlling unknown
+  when aggregated. The enumerator retains the inner graph until its own release.
+  After the graph changes, Next and Skip give VFW_E_ENUM_OUT_OF_SYNC until
+  Reset. A clone shares the graph but has its own cursor.
+  AddFilter uses the supplied name or the filter's own name. The graph assigns
+  a numeric suffix to resolve duplicates and a number to an unnamed filter.
+  FindFilterByName reads the live names and returns one filter reference.
+  The graph holds its site until replacement, clearing or final release.
+  GetSite queries that object or returns E_NOINTERFACE if it has no site.
+  ConnectDirect calls the output pin once. Connect also tries free pins on
+  transforms already in the graph, newest first. It preserves the direct
+  result on success. A leading tilde in a pin name excludes it from automatic
+  selection. If a route fails, the graph disconnects both ends of each link
+  it made on that route. After exhausting joined filters, it gives each
+  offered type to the mapper and tries registered transforms by merit.
+  Failed candidates leave the graph before the next attempt.
+  The graph follows connected pins to pause, run and stop downstream filters
+  first. A producer can send a segment and samples before Pause returns.
+  Stopping a running graph pauses all its filters before stopping any of
+  them. A failed pause cannot prevent Stop. Repeating Stop does nothing.
+  GetState writes the requested graph state and checks each filter's state.
+  A filter still paused on the way to Run or Stop means the transition is
+  pending. A source that cannot cue takes precedence over that status.
+  A conflicting final state fails the query.
+  If there is no memory for that ordering, Pause and Run fail. Stop still
+  reaches every filter in list order, including during rollback and release.
+  Both passes of Run stay on the calling thread. Before pausing its filters
+  the graph selects a connected filter's reference clock or the system clock.
+  The system clock refreshes guest time on each read because timeGetTime
+  can cross a millisecond before the next scheduler turn.
+  An explicit SetSyncSource(NULL) disables that choice until SetDefaultSyncSource.
+  The graph and each filter hold their own references. Run gives every filter
+  the same 64-bit start time, 50 ms ahead of the selected clock on first run.
+  Pause freezes stream time, so resuming advances the start by the pause duration.
+  IMediaFilter::Run can supply its own nonzero origin instead.
+  A graph without a clock passes zero.
+  For graphs assembled by the program, IMediaSeeking asks the filters for
+  duration and stop position separately. Each is the latest time reported
+  by any stream. If none can answer, the graph returns E_NOTIMPL.
+  IMediaPosition expresses the same limits in seconds.
+  The graph advertises the seeking capabilities shared by all responding
+  streams. CheckCapabilities leaves the supported part of the request in
+  the caller's mask and returns S_FALSE for a partial match.
+  The current position follows the graph clock from the start passed to Run.
+  It stays at zero during the startup lead and freezes on Pause. After
+  completion it reports the stream's stop position. SetPositions pauses
+  running filters for a seek and resumes them afterward. Each filter gets
+  two writable times. Only requested return times go back to the caller.
+  An accepted seek starts a new segment. Stop resets elapsed time to that
+  segment's start.
+  A film the graph itself shows goes back to its start only: its file is opened
+  again, and a running one plays on. Any other place answers E_NOTIMPL.
+  The graph waits for all renderers before reporting EC_COMPLETE, even
+  when the first renderer finishes before Run returns.
+  IAMFilterMiscFlags takes precedence over a filter's pin layout. A program
+  that cancels default handling receives each completion with its original
+  result and renderer pointer until it restores default handling.
+  An audio renderer calls the sample on the thread that entered Receive
+  or ReceiveMultiple, even after waiting for Run or an earlier sample.
+  The AVI Splitter uses the stream header's sample size. Its buffer hint affects
+  allocation only. For 32-bit RGB it offers ARGB32 first, then RGB32.
+  AVI and WAVE pins share seek limits in media time. Each pin converts at its own
+  rate. A video pin can use frame numbers. A seek past the end keeps the requested
+  positions and delivers no packets. Neither parser provides a preroll interval.
+  IPersistPropertyBag on the DirectSound renderer reads DSGuid. The default
+  playback and voice aliases and the installed device use the same output.
+  A capture endpoint cannot be selected for playback.
+  The graph and audio renderers expose IBasicAudio. Volume spans -10000 to 0 and
+  balance spans -10000 to 10000 in hundredths of a decibel. Positive balance
+  attenuates the left channel. The graph adjusts decoded PCM in place. The
+  DirectSound and waveOut renderers propose audio with an unspecified subtype.
+  A WAVEFORMATEX can supply the encoding. They feed PCM or float samples into the
+  mixer's ring and apply the levels on its track. They narrow 64-bit floats to
+  the mixer's 32-bit precision in that ring. A flush discards queued sound.
+  If the browser suspends the device, Receive waits for ring space until playback
+  resumes, the stream stops or flushes, or the device goes away. A missing output
+  gives VFW_E_NO_AUDIO_HARDWARE.
+  An audio sample marked as preroll satisfies a pending pause. It returns
+  without waiting for Run and never reaches the output. Flushing a held frame
+  leaves the paused renderer waiting for another. A completed preroll survives
+  the flush. Run reports S_FALSE if its initial pause is pending.
+  The video renderer commits its input pool on leaving Stop and
+  decommits it on return. A new Pause needs a fresh presentation
+  sample or the end of the stream. Run keeps a pending transition
+  until that sample arrives. Stopped or flushing video rejects
+  Receive with E_FAIL, and video after EndOfStream with E_UNEXPECTED.
+  Empty video samples leave the last picture in place. A nonempty
+  sample shorter than the negotiated picture counts as one dropped
+  frame. Both return S_OK so the source can deliver the next picture.
+  EndOfStream closes the renderer to new samples until a stop or flush. An
+  unconnected renderer reports completion each time the graph enters Run.
+  With a reference clock, a renderer waits for the final sample's stop
+  time before raising EC_COMPLETE. Pause suspends that deadline. Stop
+  and flush discard it. GetEvent and WaitForCompletion take the next
+  queued event or wait up to the caller's timeout, with zero for a poll
+  and INFINITE for no deadline.
+  IMediaEvent and IMediaEventEx share one pointer and the IMediaEvent dispatch
+  type. Event handles and parameters follow the process width. The event code
+  stays 32 bits. IBasicAudio and IBasicVideo also publish dispatch
+  types through oleaut32. Name lookup and Invoke use the same description as the returned
+  ITypeInfo, which holds a reference to its containing library until Release.
+  The graph and the video renderer share IBasicVideo and IBasicVideo2.
+  The renderer reads size, frame time and bit rates from the connected
+  VIDEOINFOHEADER. The bitmap depth determines the stride even if the
+  subtype disagrees. I420 frames include both chroma planes.
+  Until connection, the renderer returns VFW_E_NOT_CONNECTED for stream
+  properties. An indexed DIB yields PALETTEENTRY colors in caller memory.
+  A default destination follows the client area on resize. An explicit
+  destination keeps its dimensions even if it originally filled that area.
+  GetCurrentImage can report the DIB size before Pause.
+  It writes the header and pixels directly to the caller's buffer only
+  while Receive holds a paused frame. Run, Stop and flushing release it.
+  The video input pin exposes the renderer's USER32 window through IOverlay.
+  Closing it hides the window, releases a paused Receive and sends EC_USERABORT.
+  Stop clears the abort. The renderer destroys the window on its last release.
+  GetVideoPosition uses the same rectangles as IBasicVideo. The software renderer
+  has no hardware overlay key, palette, clip list or change notifications.
+  For the built-in player the graph retains its own caption, cursor
+  flag, border colour and background palette setting. It accepts and
+  reports requests that need a separate video window, including focus
+  changes and forwarded owner messages.
+  IVideoWindow uses the renderer's window for placement, visibility and
+  captions. A renderer needs a connected input before it can control the
+  window. AutoShow shows it on entering Pause or Run. The graph's built-in clip
+  uses the same placement rules, with no separate caption window.
+  The Color Space Converter can infer an omitted bit depth from an RGB subtype.
+  It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
+  It reads the palette in place. Its own RGB8 table combines ten system colors
+  with a six-level color cube. A matching output palette uses the cube formula.
+  For other palettes the connection indexes candidates by RGB region in guest memory.
+  Each pixel still selects the nearest color, breaking ties in palette order.
+  The converter's input allocator reserves a downstream
+  sample when it hands out an input buffer. It checks the format again on delivery
+  and releases an unused reservation on the input sample's last Release. A paired
+  input reports whether its downstream receiver can block. An input or output sample
+  can change its pin's format. The pin keeps the type returned by GetMediaType until
+  another type replaces it or the connection closes. A rejected type is freed at once.
+  The AVI Decompressor checks the input subtype against the bitmap header. Its output pin
+  proposes CLJR, UYVY, YUY2 and RGB formats before the codec's current choice. The codec
+  decides which proposals it accepts. An output pin tries the receiver's preferred types
+  first. The AVI allocator uses the negotiated sample size for fixed-size samples only.
+  For a crop or a scale, the decompressor passes source and target rectangles through
+  the extended codec calls. Preroll updates the decoder without displaying a frame.
+  If the codec refuses to start a new output format, the filter restarts the
+  previous format before decoding again. It reports a damaged frame as a loss,
+  keeps the stream running and waits for a key frame as after any other gap.
+  Allocation errors and downstream failures still reach the source.
+  During ReceiveConnection the output pin reports its proposed peer and type.
+  Any successful HRESULT from the receiving pin accepts the proposal. A refusal
+  releases the peer and clears the proposal before the next attempt, even if
+  the receiver ran out of memory. A failure to allocate the proposal locally
+  stops negotiation.
+  A type is partial if the major type or format type is GUID_NULL. A null subtype
+  alone leaves the type complete. File Source accepts a parser's concrete subtype
+  even if it differs from the one inferred from the file. An aligned read starting
+  at or beyond EOF sets the actual length to zero. An asynchronous request for
+  bytes there fails with ERROR_HANDLE_EOF and leaves no completion to collect.
+  A request that crosses EOF completes with the remaining bytes and their count.
+  When a decoder cannot open a film, AddSourceFilter loads File Source and joins
+  it to the graph so the caller can connect a parser to its byte stream.
+  A pin that exhausts the choices for a partial type
+  returns `VFW_E_NO_ACCEPTABLE_TYPES`. A rejected complete type gives `VFW_E_TYPE_NOT_ACCEPTED`.
+  A filter commits its output allocators before streaming. If one fails, the filter
+  returns its error, decommits the previous outputs and stays stopped. If Pause or Run
+  fails, the graph stops its filters and returns the first failure.
+  Allocator calls stay on the thread that requested the state change, even when
+  Stop has to wait for a delivery on the streaming thread. Disconnecting an
+  output decommits its allocator before dropping the reference.
+  Each filter is registered as DllRegisterServer registers it, its moniker's
   property bag answering the FilterData a program reads (`devenum.js`); the devices devenum
   lists itself (the audio renderers, each installed video compressor) are `@device:cm:` monikers
   whose bags answer what their keys hold (`registrations.js`). A filter pushes its

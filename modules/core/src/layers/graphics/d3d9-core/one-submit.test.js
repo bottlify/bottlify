@@ -142,9 +142,9 @@ test('a buffer with storages to spare has the GPU\'s memory for those in use, an
         assert.equal(probe.replay(words.byteLength, objects), calls.length);
     };
     probe.createVertexBuffer(BUFFER, LENGTH, 0x200, POSITION_COLOUR, 0);
-    probe.addStorage(BUFFER, STORAGES[0], true);
-    probe.addStorage(BUFFER, STORAGES[1]);
-    probe.addStorage(BUFFER, STORAGES[2]);
+    probe.storage(BUFFER, STORAGES[0], 3);
+    probe.storage(BUFFER, STORAGES[1]);
+    probe.storage(BUFFER, STORAGES[2]);
     play([BUFFER], record('SetFVF', POSITION_COLOUR), record('SetStreamSource', 0, 0, 0, 16));
     // Past the frames one nobody asks for is kept.
     for (let frame = 0; frame < 70; frame++)
@@ -193,8 +193,8 @@ for (const left of ['discarded', 'let go of'])
         probe.lock(BUFFER, 0, 960, 0).fill(1);
         probe.unlock(BUFFER);
         probe.createIndexBuffer(INDICES, LENGTH, 0x200, INDEX16, 0);
-        probe.addStorage(INDICES, STORAGES[0], true);
-        probe.addStorage(INDICES, STORAGES[1]);
+        probe.storage(INDICES, STORAGES[0], 3);
+        probe.storage(INDICES, STORAGES[1]);
         indices(whole(0), STORAGES[0]);
         const drawn = record('DrawIndexedPrimitive', TRIANGLES, 0, 0, 3, 0, 1);
         play([BUFFER, INDICES], record('SetFVF', POSITION_COLOUR),

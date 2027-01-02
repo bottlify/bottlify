@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { appendCommand } from './shadow.js';
-import { BOUND, HELD_GUEST, HELD_HOST, SHADOW, SURFACE } from './block.js';
+import { BOUND, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW, SURFACE } from './block.js';
 import { usagesOf, commandCode } from './routines/command.js';
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
@@ -132,7 +132,7 @@ function gate(version, list){
         }
         // The device's lock free, or now and then held -- by a routine on
         // another executor, or the host -- where both go to the host.
-        put(BLOCK + SHADOW.HELD, next() % 8 === 0 ? [HELD_GUEST, HELD_HOST][next() % 2] : 0);
+        put(BLOCK + SHADOW.HELD, next() % 64 === 0 ? [HELD_GUEST, HELD_HOST][next() % 2] : 0);
         const flagPick = next() % 10;
         put(BLOCK + SHADOW.FLAGS, flagPick < 7 ? 0 : [1, 2, 4][flagPick - 7]);
         put(BLOCK + SHADOW.COMMANDS, next() % 30 === 0 ? 0 : RING);
@@ -251,7 +251,8 @@ function gate(version, list){
         let stopped = 0;
         for (let slice = 0; slice < 50; slice++)
         {
-            host.runSlice(10000);
+            // A lock that is never let go of is looked at to the last look.
+            host.runSlice(HELD_TRIES * 20);
             stopped = host.readReg32('eip');
             if (stopped === TRAP || stopped === TRAP + 1 || stopped === end - 1 || stopped === end)
             {

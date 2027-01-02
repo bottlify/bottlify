@@ -5,36 +5,23 @@
  */
 
 /**
- * The one base every DirectShow filter here is built on: IBaseFilter with its
- * state, clock and graph, pins with IPin, IEnumPins and IEnumMediaTypes, a
- * connection made by media type negotiation, and IMemInputPin over the
- * memory allocator for the samples that cross it.
- *
- * What a filter is to a program is documented and is the same for every
- * filter, so it is written once: a class describes only what is its own -- its
- * pins, the media types each offers and accepts, what an input pin does with a
- * sample, the interfaces beside IBaseFilter -- and this file is the rest. The
- * rules kept are the DirectShow documentation's: a pin connects only while its
- * filter is stopped, an output pin proposes its own types and then the peer's
- * until the peer accepts one, a connection's type is what both ends hold, an
- * input pin refuses samples while its filter is stopped or flushing, and a
- * pin's name, id and direction never change.
- *
- * A media type travels as an AM_MEDIA_TYPE in the program's memory; here it is
- * a record with its format block as bytes, read from that memory when a pin is
- * offered one and written out, in task memory, when a pin hands one over.
+ * Pins connect only while stopped so a streaming thread sees a settled type.
+ * The output tries the input's preferences first, then its own offers.
+ * An input refuses an unsupported type or a peer that is not an output.
  */
 
 import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
+import { createMemoryAllocator } from './allocator.js';
 import { createComObject } from '../ole32/objects.js';
-import { mediaTypes } from '../common/media-type.js';
+import { AM_MEDIA_TYPE, mediaTypes } from '../common/media-type.js';
 import { describe, handlersOf } from '../common/com-interface.js';
 import {
-    IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER, IID_IMEM_ALLOCATOR,
-    IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
-    MAX_NAME, PIN_INFO, VTABLE,
+    CLSID_MEMORY_ALLOCATOR, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
+    IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
+    FILTER_INFO, MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
+import { pointerWidth } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /**
@@ -74,6 +61,14 @@ export function wakeFilter(waiting){
     waiting.length = 0;
 }
 
+const IID_IPERSIST_PROPERTY_BAG = '{37D84F60-42CB-11CE-8135-00AA004BB851}';
+const IPERSIST_PROPERTY_BAG_SLOTS = [
+    'HRESULT GetClassID(CLSID *pClassID)',
+    'HRESULT InitNew(void)',
+    'HRESULT Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)',
+    'HRESULT Save(IPropertyBag *pPropBag, BOOL fClearDirty, BOOL fSaveAllProperties)',
+];
+
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -88,13 +83,15 @@ const VFW_E_INVALID_DIRECTION = 0x80040208 | 0;
 const VFW_E_NOT_CONNECTED = 0x80040209 | 0;
 const VFW_E_NO_ALLOCATOR = 0x8004020a | 0;
 const VFW_E_NOT_FOUND = 0x80040216 | 0;
-const VFW_E_CANNOT_CONNECT = 0x80040217 | 0;
+const VFW_E_NO_ACCEPTABLE_TYPES = 0x80040207 | 0;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a | 0;
 const VFW_E_NOT_STOPPED = 0x80040224 | 0;
 const VFW_E_WRONG_STATE = 0x80040227 | 0;
 const VFW_E_NO_TRANSPORT = 0x80040266 | 0;
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
+export const IID_IENUM_FILTERS = '{56A86893-0AD4-11CE-B03A-0020AF0BA770}';
+const VFW_E_ENUM_OUT_OF_SYNC = 0x80040203 | 0;
 const IID_IENUM_PINS = '{56A86892-0AD4-11CE-B03A-0020AF0BA770}';
 const IID_IENUM_MEDIA_TYPES = '{89C31040-846B-11CE-97D3-00AA0055595A}';
 const IID_IQUALITY_CONTROL = '{56A868A5-0AD4-11CE-B03A-0020AF0BA770}';
@@ -108,7 +105,7 @@ const IMEM_INPUT_PIN_SLOTS = [
     'HRESULT ReceiveMultiple(IMediaSample **pSamples, long nSamples, long *nSamplesProcessed)',
     'HRESULT ReceiveCanBlock(void)',
 ];
-/** IEnumPins and IEnumMediaTypes share their shape. */
+/** Filter, pin and media type enumerators have the same slots. */
 const IENUM_SLOTS = [
     'HRESULT Next(ULONG celt, IUnknown **rgelt, ULONG *pceltFetched)',
     'HRESULT Skip(ULONG celt)',
@@ -140,9 +137,6 @@ const PINDIR_OUTPUT = 1;
 
 const NAME_BYTES = MAX_NAME * 2;
 
-/** IPin's slots this calls on a peer, IUnknown's three counted. */
-const PIN = { QueryDirection: 9, EnumMediaTypes: 12 };
-
 /** ALLOCATOR_PROPERTIES: four LONGs. */
 const PROPERTIES_BYTES = 16;
 
@@ -155,6 +149,7 @@ const SAMPLE = {
 };
 /** IMemInputPin::Receive's, and IPin's that travel downstream. */
 const RECEIVE = 6;
+const RECEIVE_CAN_BLOCK = 8;
 const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 17 };
 
 /**
@@ -163,6 +158,7 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @typedef {Object} Outgoing
  * @property {(address: number, length: number) => number | Promise<number>} [write]
  *           Fill the allocator's sample directly. Only S_OK delivers it.
+ * @property {import('./allocator.js').Buffer} [inputBuffer]  May hold a reserved output sample.
  * @property {number} [length]  Required capacity for a direct write.
  * @property {(type: MediaType) => number | Promise<number>} [retype]  Told the type the
  *           allocator gave the sample, where the peer changes the connection's on the way: it
@@ -179,16 +175,43 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  *           number, a byte offset), as the sample it was made from carried them.
  */
 
-/** @typedef {import('../common/media-type.js').MediaType} MediaType */
+const EMPTY_FORMAT = new Uint8Array(0);
+
+/**
+ * A generated proposal fills its caller's format block directly.
+ * @typedef {import('../common/media-type.js').MediaType & {
+ *     generate?: { bytes: number, write: (at: number) => void,
+ *         view?: Pick<DataView, 'getUint16' | 'getUint32' | 'getInt32'> }
+ * }} MediaType
+ */
+
+/**
+ * @typedef {{SysAllocStringLen: {handler: (args: number[]) => number},
+ *     SysFreeString: {handler: (args: number[]) => void}}} Strings
+ */
+
+/**
+ * @typedef {Object} Windows
+ * @property {Pick<import('../user32/controls.js').ControlHost,
+ *     'popup' | 'show' | 'destroy' | 'defWindowProc'> & Partial<Pick<
+ *     import('../user32/controls.js').ControlHost, 'move' | 'place' | 'live' | 'send' | 'post'
+ *     | 'shown'>>} controls
+ * @property {(name: string, args: number[]) => number | Promise<number>} [user]
+ * @property {(definition: { name: string,
+ *     procedure: import('../user32/controls.js').ControlProcedure }) => void} register
+ */
 
 /**
  * @typedef {Object} FilterHost
+ * @property {() => Windows | null} [windows]
+ * @property {() => Strings | Promise<Strings>} [strings]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, CoTaskMemFree's.
  * @property {(address: number) => void} free
  * @property {(entry: number, args: any[], thread: any) => Promise<number>} callGuest
  *           Its arguments numbers, or a quadword by value a bigint in a 64-bit process.
  * @property {() => any} currentThread
+ * @property {<T>(thread: any, step: () => T) => T} [answering]  a step as a thread's own
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
  * @property {(clsid: string, iid: string) => number | Promise<number>} createInstance
  *           A class of this process made for an interface, one reference held; 0 refused.
@@ -197,8 +220,31 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  *           The graph's streaming thread: a sample pushed downstream, an end of
  *           stream, is a call made from it, in order, never from the thread
  *           of the call that started the streaming.
+ * @property {() => import('../oleaut32/objects.js').Dispatch
+ *     | Promise<import('../oleaut32/objects.js').Dispatch>} [automation]
+ * @property {(at: number) => number | Promise<number>} [clearVariant]
+ * @property {(api: string, reason: string, severity: 'loss') => void} [divergence]
+ * @property {() => Output | null} [openOutput]
+ * @property {() => Output | null} [output]  The device with a reader, even while suspended.
  * @property {IcmHost} [icm]  The installable compressors, for the AVI Decompressor.
  * @property {AcmHost} [acm]  The audio compression manager, for the ACM Wrapper.
+ */
+
+/** @typedef {(from: number, bytes: number, into: Uint8Array, at: number) => void} CopyInto */
+
+/**
+ * @typedef {Object} AudioTrack
+ * @property {number[]} balance
+ * @property {boolean} paused
+ * @property {number} slot
+ * @property {() => number} room
+ * @property {(bytes: number, copy: CopyInto, at: number) => void} writeMade
+ * @property {() => void} reset
+ * @property {() => void} close
+ */
+
+/** @typedef {{ open: (format: { sampleRate: number, channels: number,
+ *     bitsPerSample: number, float: boolean }) => AudioTrack }} Output
  */
 
 /**
@@ -229,7 +275,9 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {string} name
  * @property {string} [id]         QueryId's answer; the name where absent.
  * @property {'input' | 'output'} direction
- * @property {(pin: Pin) => MediaType[]} [types]  What the pin offers, in its order.
+ * @property {boolean} [managesAllocator]  Commit and decommit the input pool with the filter.
+ * @property {number} [unavailable]  Receive while stopped or flushing.
+ * @property {(pin: Pin) => MediaType[] | Promise<MediaType[]>} [types]  In preference order.
  * @property {(pin: Pin, type: MediaType) => boolean | Promise<boolean>} [accepts]
  *           Whether a connection of this type would be taken; every type where
  *           absent. A filter that asks something else (a codec) answers later.
@@ -237,7 +285,7 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  *           Told once a connection is made, before Connect or ReceiveConnection
  *           returns; an error undoes it.
  * @property {(pin: Pin) => void | Promise<void>} [disconnected]
- * @property {(pin: Pin, sample: number) => number | Promise<number>} [receive]
+ * @property {(pin: Pin, sample: number, thread: any) => number | Promise<number>} [receive]
  *           An input pin's sample, the program's IMediaSample, one reference lent.
  * @property {(pin: Pin) => number | Promise<number>} [endOfStream]
  * @property {(pin: Pin, begin: boolean) => number | Promise<number>} [flush]
@@ -248,6 +296,7 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  *     | ((pin: Pin) => { buffers: number, size: number, align: number, prefix: number })}
  *     [allocator]  An output pin's buffers, asked of the allocator it connects with;
  *     an output pin with no allocator hands none (a pull pin, as File Source's).
+ * @property {(pin: Pin) => import('./allocator.js').Partner} [partner]
  * @property {boolean} [pull]     An input pin that pulls its data through the
  *           peer's IAsyncReader, as a parser's does: it has no IMemInputPin.
  * @property {import('../ole32/objects.js').ComInterfaceDescriptor[]} [interfaces]
@@ -261,6 +310,7 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {import('../ole32/objects.js').ComObject | null} object
  * @property {number} peer         The connected pin, one reference held; 0 unconnected.
  * @property {MediaType | null} type
+ * @property {number} dynamic  The last sample-supplied AM_MEDIA_TYPE held by the pin.
  * @property {number} memInput     An output pin's peer's IMemInputPin, one reference held.
  * @property {number} allocator    The connection's allocator, one reference held.
  * @property {boolean} flushing
@@ -299,14 +349,6 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {boolean} [aggregatable]
  */
 
-/** @param {string} text @param {number} units the buffer's, terminator included */
-const wideInline = (text, units)=>{
-    const bytes = new Uint8Array(units * 2);
-    const view = new DataView(bytes.buffer);
-    [...text.slice(0, units - 1)].forEach((ch, at)=>view.setUint16(at * 2, ch.charCodeAt(0), true));
-    return bytes;
-};
-
 /**
  * A media type with every field given, the rest defaulted.
  *
@@ -315,7 +357,33 @@ const wideInline = (text, units)=>{
  */
 export function mediaType(fields){
     return { fixed: true, temporal: false, sampleSize: 1, formatType: GUID_NULL,
-        format: new Uint8Array(0), ...fields };
+        format: EMPTY_FORMAT, ...fields };
+}
+
+/**
+ * A transform uses one delivery record per pin. Keep simultaneous calls
+ * from overwriting the record while the downstream filter has the sample.
+ * @param {(sample: number, thread: any) => Promise<number>} receive
+ */
+export function serialReceiver(receive){
+    /** @type {Promise<number> | null} */
+    let active = null;
+    /** @param {Pin} _pin @param {number} sample @param {any} thread */
+    return async(_pin, sample, thread)=>{
+        for (let pending = active; pending; pending = active)
+        {
+            await pending;
+        }
+        active = receive(sample, thread);
+        try
+        {
+            return await active;
+        }
+        finally
+        {
+            active = null;
+        }
+    };
 }
 
 /**
@@ -327,25 +395,38 @@ export function createFilterBase(host){
     const { guest } = host;
 
     /**
-     * A method of one of the program's objects, on the thread the program is in.
-     *
      * @param {number} self @param {number} slot @param {(number | bigint)[]} [args]
+     * @param {any} [thread] The caller before a wait that can switch threads.
      */
-    const call = async(self, slot, args = [])=>(await host.callGuest(guest.method(self, slot),
-        [self, ...args], host.currentThread())) >>> 0;
+    const call = async(self, slot, args, thread = host.currentThread())=>
+        (await host.callGuest(guest.method(self, slot), args ? [self, ...args] : [self],
+            thread)) >>> 0;
 
     /** @param {number} result */
     const failed = result=>(result | 0) < 0;
 
-    /** @param {number} self @param {string} iid @returns {Promise<number>} */
-    const queryInterface = async(self, iid)=>{
+    /**
+     * @param {number} self @param {string} iid @param {boolean} [streaming]
+     * @returns {Promise<number>}
+     */
+    const queryInterface = async(self, iid, streaming = false)=>{
         const scratch = host.allocate(16 + guest.pointerSize);
-        guest.setGuid(scratch, iid);
-        guest.setPtr(scratch + 16, 0);
-        const result = await call(self, VTABLE.QueryInterface, [scratch, scratch + 16]);
-        const pointer = guest.ptr(scratch + 16);
-        host.free(scratch);
-        return failed(result) ? 0 : pointer;
+        if (!scratch)
+        {
+            return 0;
+        }
+        try
+        {
+            guest.setGuid(scratch, iid);
+            guest.setPtr(scratch + 16, 0);
+            const invoke = streaming ? callStreaming : call;
+            const result = await invoke(self, VTABLE.QueryInterface, [scratch, scratch + 16]);
+            return failed(result) ? 0 : guest.ptr(scratch + 16);
+        }
+        finally
+        {
+            host.free(scratch);
+        }
     };
 
     /** @param {number} pointer */
@@ -372,14 +453,7 @@ export function createFilterBase(host){
             answer=>resolve(answer >>> 0), tag));
     };
 
-    /**
-     * Eight bytes by value as a method's arguments: the two words an i386 stack takes, or the
-     * one quadword of x86-64.
-     *
-     * @param {bigint} bits @returns {(number | bigint)[]}
-     */
-    const quad = bits=>(guest.pointerSize === 8 ? [BigInt.asUintN(64, bits)]
-        : [Number(BigInt.asUintN(32, bits)), Number(BigInt.asUintN(32, bits >> 32n))]);
+    const quad = pointerWidth(guest.pointerSize).quadword;
 
     /**
      * How a delivery is called: from the streaming thread, for a filter that
@@ -392,6 +466,114 @@ export function createFilterBase(host){
      */
     const caller = (pin, direct)=>(direct ? call
         : (self, slot, args = [])=>callStreaming(self, slot, args, pin.filter));
+
+    /**
+     * GetMediaType gives the caller an owned block. Keep it as the pin's
+     * type until replacement or disconnection, including a split format.
+     * @param {Pin} pin @param {number} sample @param {number[]} pointer
+     * @param {ReturnType<typeof caller>} invoke
+     * @param {NonNullable<Outgoing['retype']>} retype
+     */
+    const checkType = async(pin, sample, pointer, invoke, retype)=>{
+        const scratch = pointer[0];
+        guest.setPtr(scratch, 0);
+        const answer = await invoke(sample, SAMPLE.GetMediaType, pointer);
+        if (failed(answer))
+        {
+            return answer;
+        }
+        const at = answer === S_OK ? guest.ptr(scratch) : 0;
+        if (!at)
+        {
+            return S_OK;
+        }
+        let dispose = at;
+        try
+        {
+            /** @type {MediaType} */
+            const type = media.read(at, false);
+            const bytes = guest.u32(at + layout.cbFormat);
+            const block = guest.ptr(at + layout.pbFormat);
+            if (bytes && block)
+            {
+                type.generate = {
+                    bytes,
+                    write: target=>guest.copy(target, block, bytes),
+                    view: {
+                        getUint16: offset=>guest.u16(block + offset),
+                        getUint32: offset=>guest.u32(block + offset),
+                        getInt32: offset=>guest.i32(block + offset),
+                    },
+                };
+            }
+            const result = await retype(type);
+            if (!failed(result))
+            {
+                dispose = pin.dynamic;
+                pin.dynamic = at;
+                pin.type = type;
+            }
+            return result;
+        }
+        finally
+        {
+            if (dispose)
+            {
+                deleteMediaType(dispose);
+            }
+        }
+    };
+
+    /**
+     * The downstream allocator can change the format as it hands out a sample.
+     * On success the caller owns the sample written to scratch.
+     * @param {Pin} pin @param {number} scratch @param {number} flags
+     * @param {ReturnType<typeof caller>} invoke @param {Outgoing['retype']} retype
+     * @param {Outgoing['inputBuffer']} [input]
+     */
+    const acquire = async(pin, scratch, flags, invoke, retype, input)=>{
+        let media = input?.reserved ?? 0;
+        if (input && media)
+        {
+            input.reserved = 0;
+        }
+        else
+        {
+            guest.setPtr(scratch, 0);
+            const got = await invoke(pin.allocator, ALLOCATOR.GetBuffer, [scratch, 0, 0, flags]);
+            if (failed(got))
+            {
+                return got;
+            }
+            media = guest.ptr(scratch);
+            if (!media)
+            {
+                return E_UNEXPECTED;
+            }
+        }
+        let accepted = false;
+        try
+        {
+            if (retype)
+            {
+                const result = await checkType(pin, media, [scratch], invoke, retype);
+                if (failed(result))
+                {
+                    return result;
+                }
+            }
+            guest.setPtr(scratch, media);
+            accepted = true;
+            return S_OK;
+        }
+        finally
+        {
+            if (!accepted)
+            {
+                await invoke(media, VTABLE.Release);
+            }
+        }
+    };
 
     /**
      * Pushes one sample out of an output pin, as the base classes' output pin
@@ -418,34 +600,12 @@ export function createFilterBase(host){
         let media = 0;
         try
         {
-            guest.setPtr(scratch, 0);
-            const got = await invoke(pin.allocator, ALLOCATOR.GetBuffer, [scratch, 0, 0, 0]);
+            const got = await acquire(pin, scratch, 0, invoke, sample.retype, sample.inputBuffer);
             if (failed(got))
             {
                 return got;
             }
             media = guest.ptr(scratch);
-            if (!media)
-            {
-                return E_UNEXPECTED;
-            }
-            if (sample.retype)
-            {
-                guest.setPtr(scratch, 0);
-                const given = await invoke(media, SAMPLE.GetMediaType, [scratch]);
-                const type = given === S_OK ? guest.ptr(scratch) : 0;
-                if (type)
-                {
-                    const changed = readMediaType(type);
-                    deleteMediaType(type);
-                    const taken = await sample.retype(changed);
-                    if (failed(taken))
-                    {
-                        return taken;
-                    }
-                    pin.type = changed;
-                }
-            }
             guest.setPtr(scratch + 4, 0);
             const pointer = await invoke(media, SAMPLE.GetPointer, [scratch + 4]);
             if (failed(pointer))
@@ -508,7 +668,7 @@ export function createFilterBase(host){
             host.free(scratch);
             if (media)
             {
-                await invoke(media, VTABLE.Release, []);
+                await invoke(media, VTABLE.Release);
             }
         }
     };
@@ -550,6 +710,7 @@ export function createFilterBase(host){
         : caller(pin, direct)(pin.peer, begin ? PIN_STREAM.BeginFlush : PIN_STREAM.EndFlush));
 
     const media = mediaTypes(guest, host);
+    const layout = AM_MEDIA_TYPE.at(guest.pointerSize);
     const readMediaType = media.read;
     /**
      * Writes a media type into an AM_MEDIA_TYPE the caller has, its format block
@@ -558,14 +719,48 @@ export function createFilterBase(host){
      * @param {number} address @param {MediaType} type
      */
     const writeMediaType = (address, type)=>{
-        media.write(address, type);
+        if (!media.write(address, type))
+        {
+            return false;
+        }
+        if (type.generate)
+        {
+            if (!media.reserve(address, type.generate.bytes))
+            {
+                return false;
+            }
+            try
+            {
+                type.generate.write(guest.ptr(address + layout.pbFormat));
+            }
+            catch (e){
+                media.freeFormat(address);
+                throw e;
+            }
+        }
+        return true;
     };
 
     /** A media type in a block of task memory of its own, as CreateMediaType makes one. @param {MediaType} type */
     const createMediaType = type=>{
         const at = host.allocate(media.SIZE);
-        writeMediaType(at, type);
-        return at;
+        if (!at)
+        {
+            return 0;
+        }
+        let written = false;
+        try
+        {
+            written = writeMediaType(at, type);
+            return written ? at : 0;
+        }
+        finally
+        {
+            if (!written)
+            {
+                host.free(at);
+            }
+        }
     };
 
     /** @param {number} address the AM_MEDIA_TYPE, freed with its block */
@@ -585,32 +780,35 @@ export function createFilterBase(host){
         && (given.formatType === GUID_NULL || given.formatType === offered.formatType);
 
     /** @param {MediaType} type */
-    const partial = type=>type.major === GUID_NULL || type.sub === GUID_NULL
-        || type.formatType === GUID_NULL;
+    const partial = type=>type.major === GUID_NULL || type.formatType === GUID_NULL;
 
     /** @param {Pin} pin @param {MediaType} type */
-    const pinAccepts = (pin, type)=>(pin.spec.accepts ? pin.spec.accepts(pin, type)
-        : (pin.spec.types?.(pin) ?? []).some(offered=>fits(type, offered)));
+    const pinAccepts = async(pin, type)=>(pin.spec.accepts ? pin.spec.accepts(pin, type)
+        : (await pin.spec.types?.(pin) ?? []).some(offered=>fits(type, offered)));
 
+    /** @typedef {{ length: number, at: (index: number) => any, version?: number }} Items */
     /**
-     * IEnumPins or IEnumMediaTypes over a list taken when it is made, handing
-     * out each item with `give`.
+     * The owner keeps the list alive. A graph can change underneath it,
+     * so its enumerators must check the version before touching an entry.
      *
-     * @param {string} iid @param {() => any[]} source @param {(item: any) => number} give
+     * @param {string} iid @param {() => Items | Promise<Items>} source
+     * @param {(item: any) => number | Promise<number>} give @param {Items} items
      * @param {number} [position]
-     * @param {Filter} [owner]  A filter whose pins are listed: the enumerator holds it.
-     * @param {any[]} [items]  What it lists until it is reset; the source's now where absent.
+     * @param {import('../ole32/objects.js').ComObject | null} [owner]
      * @returns {number}
      */
-    const enumerator = (iid, source, give, position = 0, owner, items = source())=>{
-        const state = { position, items };
-        if (owner)
-        {
-            void /** @type {any} */ (owner.object)?.addRef(IID_IBASE_FILTER);
-        }
-        /** @type {Record<string, (s: typeof state, args: number[]) => number>} */
+    const enumerator = (iid, source, give, items, position = 0, owner)=>{
+        const state = { position, items, version: items.version };
+        // The list releases its owner directly, so it holds the inner unknown
+        // even when an outer object controls the public interfaces.
+        void owner?.addRef();
+        /** @type {Record<string, (s: typeof state, args: number[]) => number | Promise<number>>} */
         const methods = {
-            Next: (s, [count, out, fetched])=>{
+            Next: async(s, [count, out, fetched])=>{
+                if (s.version !== s.items.version)
+                {
+                    return VFW_E_ENUM_OUT_OF_SYNC;
+                }
                 if (out === 0)
                 {
                     return E_POINTER;
@@ -623,7 +821,17 @@ export function createFilterBase(host){
                 let given = 0;
                 while (given < (count >>> 0) && s.position < s.items.length)
                 {
-                    guest.setPtr(out + given * guest.pointerSize, give(s.items[s.position++]));
+                    const item = await give(s.items.at(s.position));
+                    if (!item)
+                    {
+                        if (fetched)
+                        {
+                            guest.set32(fetched, given);
+                        }
+                        return E_OUTOFMEMORY;
+                    }
+                    guest.setPtr(out + given * guest.pointerSize, item);
+                    s.position++;
                     given++;
                 }
                 if (fetched !== 0)
@@ -633,13 +841,31 @@ export function createFilterBase(host){
                 return given === (count >>> 0) ? S_OK : S_FALSE;
             },
             Skip: (s, [count])=>{
-                const left = s.items.length - s.position;
-                s.position = Math.min(s.items.length, s.position + (count >>> 0));
-                return (count >>> 0) <= left ? S_OK : S_FALSE;
+                if (s.version !== s.items.version)
+                {
+                    return VFW_E_ENUM_OUT_OF_SYNC;
+                }
+                if (iid === IID_IENUM_FILTERS && s.position === s.items.length)
+                {
+                    return E_INVALIDARG;
+                }
+                const next = s.position + (count >>> 0);
+                if (next > s.items.length)
+                {
+                    // IEnumPins lets the caller retry with a smaller count.
+                    if (iid !== IID_IENUM_PINS)
+                    {
+                        s.position = s.items.length;
+                    }
+                    return S_FALSE;
+                }
+                s.position = next;
+                return S_OK;
             },
-            Reset: s=>{
+            Reset: async s=>{
+                s.items = await source();
+                s.version = s.items.version;
                 s.position = 0;
-                s.items = source();
                 return S_OK;
             },
             Clone: (s, [out])=>{
@@ -647,15 +873,17 @@ export function createFilterBase(host){
                 {
                     return E_POINTER;
                 }
-                guest.setPtr(out, enumerator(iid, source, give, s.position, owner, [...s.items]));
+                if (s.version !== s.items.version)
+                {
+                    return VFW_E_ENUM_OUT_OF_SYNC;
+                }
+                guest.setPtr(out, enumerator(iid, source, give, s.items, s.position, owner));
                 return S_OK;
             },
         };
         return host.publish(createComObject(iid, {
             state, interfaces: [describe(iid, IENUM_SLOTS, methods)],
-            destroy: ()=>{
-                /** @type {any} */ (owner?.object)?.release();
-            },
+            destroy: ()=>{ owner?.release(); },
         }), iid);
     };
 
@@ -706,7 +934,7 @@ export function createFilterBase(host){
         }
         if (allocator === 0)
         {
-            allocator = await host.createInstance('{1E651CC0-B199-11D0-8212-00C04FC32C45}',
+            allocator = await host.createInstance(CLSID_MEMORY_ALLOCATOR,
                 IID_IMEM_ALLOCATOR);
         }
         host.free(slot);
@@ -739,6 +967,15 @@ export function createFilterBase(host){
         pin.memInput = 0;
         pin.allocator = 0;
         pin.type = null;
+        if (pin.dynamic)
+        {
+            deleteMediaType(pin.dynamic);
+            pin.dynamic = 0;
+        }
+        if (allocator && pin.spec.direction === 'output')
+        {
+            await call(allocator, ALLOCATOR.Decommit);
+        }
         for (const pointer of [allocator, memInput, peer])
         {
             if (pointer !== 0)
@@ -750,42 +987,90 @@ export function createFilterBase(host){
     };
 
     /**
-     * An output pin tries one type on the peer.
-     *
+     * ReceiveConnection can ask the connector for its peer and proposed type.
      * @param {Pin} pin @param {number} peer @param {MediaType} type
-     * @returns {Promise<boolean>}
+     * @param {number} given  The caller's complete type, or zero for an offer.
      */
-    const tryType = async(pin, peer, type)=>{
+    const tryType = async(pin, peer, type, given)=>{
         if (!await pinAccepts(pin, type))
         {
-            return false;
+            return VFW_E_TYPE_NOT_ACCEPTED;
         }
-        const at = createMediaType(type);
-        const answer = await call(peer, VTABLE.PinReceiveConnection, [pinPointer(pin), at]);
-        deleteMediaType(at);
-        return !failed(answer);
+        const at = given || createMediaType(type);
+        if (!at)
+        {
+            return E_OUTOFMEMORY;
+        }
+        let accepted = false;
+        try
+        {
+            await addRef(peer);
+            pin.peer = peer;
+            pin.type = type;
+            const answer = await call(peer, VTABLE.PinReceiveConnection, [pinPointer(pin), at]);
+            // The peer can refuse this type for lack of memory and accept the next.
+            accepted = !failed(answer);
+            return accepted ? S_OK : VFW_E_TYPE_NOT_ACCEPTED;
+        }
+        finally
+        {
+            if (!given)
+            {
+                deleteMediaType(at);
+            }
+            if (!accepted && pin.peer === peer && pin.type === type)
+            {
+                pin.peer = 0;
+                pin.type = null;
+                await release(peer);
+            }
+        }
     };
 
-    /** @param {number} peer @returns {Promise<MediaType[]>} the peer's offered types */
+    /** @param {number} peer @returns {Promise<MediaType[] | null>} null if scratch was refused */
     const peerTypes = async peer=>{
         const { pointerSize } = guest;
         const slot = host.allocate(pointerSize * 2);
-        guest.setPtr(slot, 0);
+        if (!slot)
+        {
+            return null;
+        }
         /** @type {MediaType[]} */
         const types = [];
-        if (!failed(await call(peer, PIN.EnumMediaTypes, [slot])) && guest.ptr(slot) !== 0)
+        let enumTypes = 0;
+        try
         {
-            const enumTypes = guest.ptr(slot);
+            guest.setPtr(slot, 0);
+            if (!failed(await call(peer, VTABLE.PinEnumMediaTypes, [slot])))
+            {
+                enumTypes = guest.ptr(slot);
+            }
+            if (!enumTypes)
+            {
+                return types;
+            }
             while (await call(enumTypes, 3, [1, slot + pointerSize, 0]) === S_OK)
             {
                 const at = guest.ptr(slot + pointerSize);
-                types.push(readMediaType(at));
-                deleteMediaType(at);
+                try
+                {
+                    types.push(readMediaType(at));
+                }
+                finally
+                {
+                    deleteMediaType(at);
+                }
             }
-            await release(enumTypes);
+            return types;
         }
-        host.free(slot);
-        return types;
+        finally
+        {
+            host.free(slot);
+            if (enumTypes)
+            {
+                await release(enumTypes);
+            }
+        }
     };
 
     /** @type {Record<string, (pin: Pin, args: number[]) => number | Promise<number>>} */
@@ -809,19 +1094,31 @@ export function createFilterBase(host){
                 return VFW_E_NOT_STOPPED;
             }
             const wanted = given === 0 ? null : readMediaType(given);
-            /** @type {MediaType[]} */
-            const candidates = wanted && !partial(wanted) ? [wanted]
-                : [...pin.spec.types?.(pin) ?? [], ...await peerTypes(peer)]
-                    .filter(type=>!wanted || fits(wanted, type));
+            const complete = wanted !== null && !partial(wanted);
+            const candidates = complete ? [wanted] : await peerTypes(peer);
+            if (!candidates)
+            {
+                return E_OUTOFMEMORY;
+            }
+            if (!complete)
+            {
+                candidates.push(...await pin.spec.types?.(pin) ?? []);
+            }
             for (const type of candidates)
             {
-                if (!await tryType(pin, peer, type))
+                if (wanted && !complete && !fits(wanted, type))
                 {
                     continue;
                 }
-                await addRef(peer);
-                pin.peer = peer;
-                pin.type = type;
+                const answer = await tryType(pin, peer, type, complete ? given : 0);
+                if (answer === E_OUTOFMEMORY)
+                {
+                    return answer;
+                }
+                if (answer !== S_OK)
+                {
+                    continue;
+                }
                 if (pin.spec.allocator)
                 {
                     pin.memInput = await queryInterface(peer, IID_IMEM_INPUT_PIN);
@@ -843,7 +1140,7 @@ export function createFilterBase(host){
                 }
                 return S_OK;
             }
-            return wanted && !partial(wanted) ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_CANNOT_CONNECT;
+            return complete ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_NO_ACCEPTABLE_TYPES;
         },
         /** HRESULT ReceiveConnection(IPin *pConnector, const AM_MEDIA_TYPE *pmt) */
         ReceiveConnection: async(pin, [peer, given])=>{
@@ -869,7 +1166,7 @@ export function createFilterBase(host){
                 return VFW_E_TYPE_NOT_ACCEPTED;
             }
             const slot = host.allocate(4);
-            await call(peer, PIN.QueryDirection, [slot]);
+            await call(peer, VTABLE.PinQueryDirection, [slot]);
             const direction = guest.u32(slot);
             host.free(slot);
             if (direction !== PINDIR_OUTPUT)
@@ -924,8 +1221,7 @@ export function createFilterBase(host){
                 guest.fill(out, 0, media.SIZE);
                 return VFW_E_NOT_CONNECTED;
             }
-            writeMediaType(out, pin.type);
-            return S_OK;
+            return writeMediaType(out, pin.type) ? S_OK : E_OUTOFMEMORY;
         },
         /** HRESULT QueryPinInfo(PIN_INFO *pInfo) */
         QueryPinInfo: (pin, [out])=>{
@@ -937,7 +1233,8 @@ export function createFilterBase(host){
             guest.setPtr(out + info.pFilter, handFilter(pin.filter));
             guest.set32(out + info.dir,
                 pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT);
-            guest.setBytes(out + info.achName, wideInline(pin.spec.name, MAX_NAME));
+            guest.fill(out + info.achName, 0, NAME_BYTES);
+            guest.writeWide(out + info.achName, pin.spec.name, MAX_NAME);
             return S_OK;
         },
         /** HRESULT QueryDirection(PIN_DIRECTION *pPinDir) */
@@ -974,13 +1271,14 @@ export function createFilterBase(host){
             return await pinAccepts(pin, readMediaType(given)) ? S_OK : S_FALSE;
         },
         /** HRESULT EnumMediaTypes(IEnumMediaTypes **ppEnum) */
-        EnumMediaTypes: (pin, [out])=>{
+        EnumMediaTypes: async(pin, [out])=>{
             if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.setPtr(out, enumerator(IID_IENUM_MEDIA_TYPES,
-                ()=>pin.spec.types?.(pin) ?? [], createMediaType));
+            const source = ()=>pin.spec.types?.(pin) ?? [];
+            guest.setPtr(out, enumerator(IID_IENUM_MEDIA_TYPES, source, createMediaType,
+                await source()));
             return S_OK;
         },
         QueryInternalConnections: ()=>E_NOTIMPL,
@@ -1030,6 +1328,27 @@ export function createFilterBase(host){
         },
     };
 
+    /**
+     * Run can wake a paused Receive on the graph's thread. Every sample
+     * method still belongs to the thread that entered the pin.
+     * @param {Pin} pin @param {number} sample @param {any} thread
+     */
+    const receive = (pin, sample, thread)=>{
+        if (sample === 0)
+        {
+            return E_POINTER;
+        }
+        if (pin.filter.state === STATE_STOPPED)
+        {
+            return pin.spec.unavailable ?? VFW_E_WRONG_STATE;
+        }
+        if (pin.flushing)
+        {
+            return pin.spec.unavailable ?? S_FALSE;
+        }
+        return pin.spec.receive?.(pin, sample, thread) ?? S_OK;
+    };
+
     /** @type {Record<string, (pin: Pin, args: number[]) => number | Promise<number>>} */
     const memInputMethods = {
         /** HRESULT GetAllocator(IMemAllocator **ppAllocator) */
@@ -1040,8 +1359,17 @@ export function createFilterBase(host){
             }
             if (pin.allocator === 0)
             {
-                pin.allocator = await host.createInstance(
-                    '{1E651CC0-B199-11D0-8212-00C04FC32C45}', IID_IMEM_ALLOCATOR);
+                if (pin.spec.partner)
+                {
+                    const define = createMemoryAllocator(host, pin.spec.partner(pin));
+                    pin.allocator = host.publish(createComObject(CLSID_MEMORY_ALLOCATOR,
+                        define()), IID_IMEM_ALLOCATOR);
+                }
+                else
+                {
+                    pin.allocator = await host.createInstance(CLSID_MEMORY_ALLOCATOR,
+                        IID_IMEM_ALLOCATOR);
+                }
             }
             guest.setPtr(out, pin.allocator);
             if (pin.allocator === 0)
@@ -1070,29 +1398,15 @@ export function createFilterBase(host){
         },
         GetAllocatorRequirements: ()=>E_NOTIMPL,
         /** HRESULT Receive(IMediaSample *pSample) */
-        Receive: async(pin, [sample])=>{
-            if (sample === 0)
-            {
-                return E_POINTER;
-            }
-            if (pin.filter.state === STATE_STOPPED)
-            {
-                return VFW_E_WRONG_STATE;
-            }
-            if (pin.flushing)
-            {
-                return S_FALSE;
-            }
-            return await pin.spec.receive?.(pin, sample) ?? S_OK;
-        },
+        Receive: (pin, [sample])=>receive(pin, sample, host.currentThread()),
         /** HRESULT ReceiveMultiple(IMediaSample **pSamples, long nSamples, long *nSamplesProcessed) */
         ReceiveMultiple: async(pin, [samples, count, processed])=>{
+            const thread = host.currentThread();
             let done = 0;
             let answer = S_OK;
             for (; done < (count | 0); done++)
             {
-                answer = await memInputMethods.Receive(pin,
-                    [guest.ptr(samples + done * guest.pointerSize)]);
+                answer = await receive(pin, guest.ptr(samples + done * guest.pointerSize), thread);
                 if (answer !== S_OK)
                 {
                     break;
@@ -1104,7 +1418,21 @@ export function createFilterBase(host){
             }
             return answer;
         },
-        ReceiveCanBlock: ()=>S_OK,
+        ReceiveCanBlock: async pin=>{
+            // A transform with a reserved output can wait only at its receiver.
+            if (pin.spec.partner)
+            {
+                for (const out of pin.filter.pins)
+                {
+                    if (out.memInput && await call(out.memInput, RECEIVE_CAN_BLOCK) !== S_FALSE)
+                    {
+                        return S_OK;
+                    }
+                }
+                return S_FALSE;
+            }
+            return S_OK;
+        },
     };
 
     /** @type {Record<string, (filter: Filter, args: number[], object: any) => number | Promise<number>>} */
@@ -1174,9 +1502,9 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            guest.setPtr(out, enumerator(IID_IENUM_PINS,
-                ()=>[...filter.pins],
-                handPin, 0, filter));
+            const source = ()=>[...filter.pins];
+            guest.setPtr(out, enumerator(IID_IENUM_PINS, source, handPin, source(), 0,
+                filter.object));
             return S_OK;
         },
         /** HRESULT FindPin(LPCWSTR Id, IPin **ppPin) */
@@ -1196,10 +1524,10 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            // The name comes first, so the graph's pointer is at the same
-            // offset at either width.
-            guest.setBytes(out, wideInline(filter.name, MAX_NAME));
-            guest.setPtr(out + NAME_BYTES, filter.graph);
+            const info = FILTER_INFO.at(guest.pointerSize);
+            guest.fill(out + info.achName, 0, NAME_BYTES);
+            guest.writeWide(out + info.achName, filter.name, MAX_NAME);
+            guest.setPtr(out + info.pGraph, filter.graph);
             if (filter.graph !== 0)
             {
                 await addRef(filter.graph);
@@ -1216,47 +1544,79 @@ export function createFilterBase(host){
         QueryVendorInfo: ()=>E_NOTIMPL,
     };
 
+    /** @param {Pin} pin */
+    const managesPool = pin=>pin.allocator && (pin.spec.direction === 'output'
+        || pin.spec.managesAllocator);
+
+    /** @param {Filter} filter @param {number} count @param {any} thread */
+    const decommit = async(filter, count, thread)=>{
+        for (let i = 0; i < count; i++)
+        {
+            const pin = filter.pins[i];
+            if (managesPool(pin))
+            {
+                await call(pin.allocator, ALLOCATOR.Decommit, undefined, thread);
+            }
+        }
+    };
+
     /**
-     * Moves a filter's state: the class is told first and can refuse; a pin's
-     * end of stream and flushing are cleared on the way to stopped.
-     *
+     * A filter can start pushing samples as soon as it leaves stopped. Its
+     * output allocators must all be ready before it starts.
      * @param {Filter} filter @param {number} to
      */
     async function changeState(filter, to){
         const from = filter.state;
-        const answer = await filterClass.get(filter.clsid)?.changed?.(filter, from, to) ?? S_OK;
-        if (failed(answer))
+        // Stop may wait for a delivery to return on a different guest stack.
+        const thread = host.currentThread();
+        let ready = 0;
+        try
         {
+            if (from === STATE_STOPPED && to !== STATE_STOPPED)
+            {
+                for (; ready < filter.pins.length; ready++)
+                {
+                    const pin = filter.pins[ready];
+                    if (managesPool(pin))
+                    {
+                        const result = await call(pin.allocator, ALLOCATOR.Commit,
+                            undefined, thread);
+                        if (failed(result))
+                        {
+                            return result;
+                        }
+                    }
+                }
+            }
+            const spec = filterClass.get(filter.clsid);
+            const answer = await spec?.changed?.(filter, from, to) ?? S_OK;
+            if (failed(answer))
+            {
+                return answer;
+            }
+            ready = 0;
+            filter.state = to;
+            if (to === STATE_STOPPED)
+            {
+                for (const pin of filter.pins)
+                {
+                    pin.ended = false;
+                    pin.flushing = false;
+                }
+                if (from !== STATE_STOPPED)
+                {
+                    await decommit(filter, filter.pins.length, thread);
+                }
+            }
             return answer;
         }
-        // An output pin's allocator is committed while its filter streams, as
-        // the base classes' pin does on its way out of stopped, and decommitted
-        // on its way back: a sample asked of a stopped filter's pin is refused.
-        if (from === STATE_STOPPED && to !== STATE_STOPPED)
+        finally
         {
-            for (const pin of filter.pins)
+            if (ready)
             {
-                if (pin.spec.direction === 'output' && pin.allocator !== 0)
-                {
-                    await call(pin.allocator, ALLOCATOR.Commit);
-                }
+                await decommit(filter, ready, thread);
             }
         }
-        filter.state = to;
-        if (to === STATE_STOPPED)
-        {
-            for (const pin of filter.pins)
-            {
-                pin.ended = false;
-                pin.flushing = false;
-                if (from !== STATE_STOPPED && pin.spec.direction === 'output'
-                    && pin.allocator !== 0)
-                {
-                    await call(pin.allocator, ALLOCATOR.Decommit);
-                }
-            }
-        }
-        return answer;
     }
 
     /** @type {Map<string, FilterSpec>} */
@@ -1274,7 +1634,8 @@ export function createFilterBase(host){
      */
     const makePin = (filter, spec)=>{
         /** @type {Pin} */
-        const pin = { filter, spec, object: null, peer: 0, type: null, memInput: 0, allocator: 0,
+        const pin = { filter, spec, object: null, peer: 0, type: null, dynamic: 0,
+            memInput: 0, allocator: 0,
             flushing: false, ended: false, state: null };
         // A pin is part of its filter: its references are the filter's, as
         // DirectShow's pins count on their filter, and it lives as long as the
@@ -1391,10 +1752,20 @@ export function createFilterBase(host){
         return [name, keeping];
     }));
 
+    /** @param {import('../common/com-interface.js').Method<Filter>} [load] */
+    const persistBag = load=>describe(IID_IPERSIST_PROPERTY_BAG, IPERSIST_PROPERTY_BAG_SLOTS, {
+        GetClassID: filterMethods.GetClassID,
+        InitNew: ()=>S_OK,
+        Load: load ?? (()=>E_NOTIMPL),
+        Save: ()=>E_NOTIMPL,
+    });
+
     return {
-        defineFilter, makePin, mediaType, readMediaType, writeMediaType, createMediaType,
+        defineFilter, enumerator, makePin, persistBag, mediaType, readMediaType, writeMediaType,
+        createMediaType,
         deleteMediaType, call, queryInterface, addRef, release, qualityControl,
-        changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, deliver,
+        changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, checkType, acquire,
+        deliver,
         dropConnection, quad, deliverEndOfStream, deliverNewSegment, deliverFlush,
     };
 }

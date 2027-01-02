@@ -121,7 +121,7 @@ function deferred(){
         assert.equal(core.create_vertex_buffer(id, size, 0, 0, 0), 0);
     }
     assert.equal(core.create_index_buffer(44, 12, 0, 101, 0), 0);
-    for (const id of [41, 42, 43, 44]) assert.equal(core.add_storage(id, id*256, 1), 0);
+    for (const id of [41, 42, 43, 44]) assert.equal(core.storage(id, id*256, 3), 0);
     const d = Uint32Array.of(0, 2, 1, 0xa0004, 2, 0x50001);
     new Uint32Array(core.memory.buffer, core.decl_input(), d.length).set(d);
     assert.equal(core.create_declaration(45, d.byteLength), 0);
