@@ -32,6 +32,8 @@ const SHADERS = 'JavaScript, its shaders by Rust';
 const RUNS = [
     [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
     [glslProgram, undefined, 'Rust'],
+    // And answered by it.
+    [FIXED, 'opengl-whole', 'Rust'], [glslProgram, 'opengl-whole', 'Rust'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
     [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
     [eleven(64, false), 'direct3d10', 'Rust', 'd3d10'],
@@ -86,6 +88,7 @@ for (const [executable, rust, by, api = 'opengl'] of RUNS)
     test(`a report says ${api} is drawn in ${by}, asked ${rust}, and what the GPU holds for it`,
         { timeout: 120000 }, ()=>reported(executable(), rust, true, told=>{
             assert.equal(told.drawnBy, `${api} in ${by}: 1`);
+            assert.equal(told.openglAnswered, rust === 'opengl-whole' ? 1 : 0);
             assert.match(told.gpuWork,
                 /^\d+ frames shown, \d+ passes, .*frame's end: .*in Rust: none/);
             assert.match(told.gpuHeld, /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
