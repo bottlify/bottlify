@@ -19,15 +19,13 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 /// A clock's words (`write-clock.js` lays out the same): the place of the newest snapshot, how
-/// many pages are not settled, each executor's count now, a look's pages in and out, their ticks
-/// out, snapshots.
+/// many pages are not settled, each executor's count now, a look's pages in and out, snapshots.
 const NEWEST: u32 = 0;
 const WAITING: u32 = 1;
 const COUNTS: u32 = 2;
 const EXECUTORS: u32 = 32;
 const PAGES: u32 = COUNTS + EXECUTORS;
-const PAGE_TICKS: u32 = PAGES + BLOCK_PAGES;
-const SNAPSHOTS: u32 = PAGE_TICKS + BLOCK_PAGES;
+const SNAPSHOTS: u32 = PAGES + BLOCK_PAGES;
 const SNAPSHOTS_KEPT: i32 = 64;
 
 /// A block's words: the latest of its ticks, how many of its pages are not settled, a tick a page;
@@ -124,10 +122,12 @@ pub unsafe extern "C" fn written(block: u32, tick: i32) {
 
 /// A look at the block's pages `from` to `to`: the `count` the engine found written, their numbers
 /// in `PAGES`, and those unsettled still, are written at `tick`. Then `PAGES` has those last
-/// written after tick `since`, and `PAGE_TICKS` when; how many is answered.
+/// written after tick `since`, how many is answered; with `seen` not 0, a word a page from the
+/// block's first on, those written after the tick there, which is `tick` from then on.
 #[no_mangle]
 pub unsafe extern "C" fn look(
     clock: u32, block: u32, from: u32, to: u32, count: u32, tick: i32, during: i32, since: i32,
+    seen: u32,
 ) -> u32 {
     let pages = clock + PAGES;
     for k in 0..count {
@@ -157,11 +157,17 @@ pub unsafe extern "C" fn look(
     let mut found = 0;
     for index in from..=to {
         let last = get(block + TICKS + index);
-        if last > since {
-            set(pages + found, index as i32);
-            set(clock + PAGE_TICKS + found, last);
-            found += 1;
+        if last <= since {
+            continue;
         }
+        if seen != 0 {
+            if last <= get(seen + index) {
+                continue;
+            }
+            set(seen + index, tick);
+        }
+        set(pages + found, index as i32);
+        found += 1;
     }
     found
 }

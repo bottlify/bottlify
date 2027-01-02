@@ -272,6 +272,22 @@ test('a buffer mapped between two draws is read by each as it was, and the pass 
         [op, bufferOffset, size]), [['writeBuffer', 0, PAGE], ['writeBuffer', PAGE * 2, PAGE]]);
 });
 
+test('of a buffer written in many places no page between them is read', async()=>{
+    // One that was not written may be on a disk, and read as zeros.
+    const [PAGE, PLACES, place] = [4096, 40, 0x10000];
+    const side = ready();
+    side.mapped(MAPPED, PAGE * PLACES * 2, 1, [place]);
+    side.store(place, new Uint8Array(PAGE * PLACES * 2).fill(1));
+    play(side, record('Buffer.Unmap', MAPPED, place, 4));
+    await side.frame();
+    const before = side.gpu.calls.length;
+    const pages = Array.from({ length: PLACES }, (_, at)=>at * 2 * PAGE);
+    pages.forEach(at=>side.store(place + at, vertices(at)));
+    play(side, record('Buffer.Unmap', MAPPED, place, 5));
+    assert.deepEqual(side.gpu.calls.slice(before).map(({ op, bufferOffset, size })=>
+        [op, bufferOffset, size]), pages.map(at=>['writeBuffer', at, PAGE]));
+});
+
 test('a depth image of another size than the targets is left out where nothing tests it',
     async()=>{
         const sides = [inJavaScript(PLAIN), inRust(PLAIN)];
@@ -516,8 +532,9 @@ const counted = (length, from = 1)=>Uint8Array.from({ length }, (_, at)=>(at * 7
 /** @param {number} left @param {number} top @param {number} right @param {number} bottom */
 const boxOf = (left, top, right, bottom)=>({ left, top, front: 0, right, bottom, back: 1 });
 /** Two sides with one world, each told what the first answered. */
-function pair(){
-    const sides = [inJavaScript(PLAIN), inRust(PLAIN)];
+/** @param {any} [can] */
+function pair(can = PLAIN){
+    const sides = [inJavaScript(can), inRust(can)];
     return { sides,
         /** @param {number} number @param {any} desc @param {string} [name] */
         placed(number, desc, name){
@@ -1086,27 +1103,32 @@ test('nothing lands in memory the program was given back', async()=>{
 });
 
 test('a texture the program maps is read as it was last unmapped', async()=>{
-    const { sides, placed } = pair();
-    sides.forEach(scene);
-    // A page of the memory ends inside a row.
-    const RGBA = described(DXGI_FORMAT.R8G8B8A8_UNORM, 8, 60);
-    const place = placed(OTHER, RGBA, 'mapped');
-    const seen = [];
-    for (const side of sides)
+    // A page of the memory ends inside a row: of the rest of it nothing is read.
+    for (const [format, size, bytes] of [[DXGI_FORMAT.R8G8B8A8_UNORM, 60, 60 * 60 * 4],
+        [DXGI_FORMAT.R16G16B16A16_FLOAT, 60, 60 * 60 * 8],
+        [DXGI_FORMAT.BC1_UNORM, 240, 60 * 60 * 8]])
     {
-        side.view(VIEW, { of: OTHER, desc: null, whole: RGBA });
-        side.shader(SLICES, texelPixelShader(), true);
-        play(side, record('PSSetShader', SLICES), record('PSSetShaderResources', 0, 1, VIEW));
-        // Of two pages and more, the first time; then some of the second page, between two draws.
-        side.rewritten(OTHER, place, 0, counted(60 * 60 * 4));
-        play(side, TRIANGLE);
-        side.rewritten(OTHER, place, 5000, counted(300, 77));
-        play(side, TRIANGLE);
-        seen.push(await side.frame());
-        assert.deepEqual(side.gpu.errors, []);
+        const desc = described(format, 8, size);
+        const { sides, placed } = pair({ ...PLAIN, features: ['texture-compression-bc'] });
+        sides.forEach(scene);
+        const place = placed(OTHER, desc, 'mapped');
+        const seen = [];
+        for (const side of sides)
+        {
+            side.view(VIEW, { of: OTHER, desc: null, whole: desc });
+            side.shader(SLICES, texelPixelShader(), true);
+            play(side, record('PSSetShader', SLICES), record('PSSetShaderResources', 0, 1, VIEW));
+            // Of pages and more, the first time; then some of the second, between two draws.
+            side.rewritten(OTHER, place, 0, counted(bytes));
+            play(side, TRIANGLE);
+            side.rewritten(OTHER, place, 5000, counted(300, 77));
+            play(side, TRIANGLE);
+            seen.push(await side.frame());
+            assert.deepEqual(side.gpu.errors, []);
+        }
+        assert.deepEqual(seen[1], seen[0]);
+        assert.notDeepEqual(seen[1][0].groups, seen[1][1].groups);
     }
-    assert.deepEqual(seen[1], seen[0]);
-    assert.notDeepEqual(seen[1][0].groups, seen[1][1].groups);
 });
 
 test('what the core cannot draw stops it, by name', ()=>{

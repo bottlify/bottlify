@@ -18,10 +18,11 @@ import { D3D10_SRV_DIMENSION, D3D11_RESOURCE_MISC, DXGI_FORMAT } from '../d3d10/
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
     add, assemble, atomicIadd, cb, colouredVertexShader, dclConstantBuffer, dclGlobalFlags,
-    dclInput, dclInputPs, dclInputSiv, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
+    dclGsInputPrimitive, dclGsOutputTopology, dclInput, dclInputPs, dclInputSiv,
+    dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
     dclResourceStructured, dclTemps, dclThreadGroup, dclUavRaw, dclUavStructured,
-    dclUavTyped, immAtomicAlloc, ld, ldRaw, ldStructured, ldUavTyped, lu, mov, o, r, ret, storeRaw,
-    storeStructured, storeUavTyped, t, u, utof, v, vThreadID,
+    dclUavTyped, emit, immAtomicAlloc, ld, ldRaw, ldStructured, ldUavTyped, lu, mov, o, r, ret,
+    storeRaw, storeStructured, storeUavTyped, t, u, utof, v, vThreadID, vgs,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { clearsAsSeen } from './drawn.fixture.js';
@@ -138,6 +139,7 @@ const SLOTS = [{ reads: [[], []], writes: [[WRITTEN_BUFFERS + 2], [], []] },
     { reads: [[], []], writes: [[0], [7], [8]], always: [0, 1, 2] }];
 
 const POSITION = { name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 };
+const COLOR = { name: 'COLOR', register: 1 };
 /** What draws write, past the one target: bytes, one appended, a texel, an atomic and a packed one;
  * and the views of each, by the slots from 1 on. */
 const DRAWN = [
@@ -183,8 +185,21 @@ instructions: [dclInputSiv(v(0, 'x'), SYSTEM_VALUE.VERTEX_ID), dclInput(v(1)), d
 const STEPPED = ELEMENTS.map((one, at)=>({ ...one, InputSlot: at, AlignedByteOffset: 0,
     InputSlotClass: at, InstanceDataStepRate: at }));
 
-const came = { indirect: 0, drawn: 0, early: 0, blind: 0, words: 0, runs: 0, clears: 0, draws: 0,
-    texels: 0, counts: 0, found: 0 };
+/** Geometry shaders that hand on points, lines and triangles, and the topologies of each. */
+const THROUGH = [{ taken: 1, primitive: 1, made: 1, topologies: [1] },
+    { taken: 2, primitive: 2, made: 3, topologies: [2, 3] },
+    { taken: 3, primitive: 3, made: 5, topologies: [4, 5] }].map(
+    ({ taken, primitive, made, topologies })=>({ topologies,
+        code: assemble({ kind: SHADER_KIND.GEOMETRY, inputs: [POSITION, COLOR],
+            outputs: [POSITION, COLOR], instructions: [dclGsInputPrimitive(primitive),
+                dclGsOutputTopology(made), dclMaxOutputVertexCount(taken),
+                dclInputSiv(vgs(taken, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(taken, 1)),
+                dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
+                ...Array.from({ length: taken }, (_, at)=>[
+                    mov(o(0), vgs(at, 0)), mov(o(1), vgs(at, 1)), emit()]).flat(), ret()] }) }));
+
+const came = { through: 0, indirect: 0, drawn: 0, early: 0, blind: 0, words: 0, runs: 0, clears: 0,
+    draws: 0, texels: 0, counts: 0, found: 0 };
 
 /** The objects of a program, made alike on both sides.
  * @param {ReturnType<typeof diceOf>} dice @param {readonly Side[]} sides
@@ -231,6 +246,8 @@ function worldOf(dice, sides, numbered){
     /** The program's own, small ones. */
     const counts = new Uint8Array(Uint32Array.from({ length: 32 }, ()=>dice.roll(4)).buffer);
     const known = both((side, at)=>side.buffer(at, counts, 0, { ...BUFFERS[COUNTS].misc }));
+    /** Of draws whose count, and some of whose instances, are how much a view has appended. */
+    const gathered = new Uint8Array(Uint32Array.from({ length: 5 }, ()=>1 + dice.roll(3)).buffer);
     const indices = new Uint8Array(Uint16Array.from({ length: 64 }, ()=>dice.roll(6)).buffer);
     const depth = both((side, at)=>side.texture(at, 'depth', DEPTH));
     const staged = [{ of: buffers, desc: { ByteWidth: BYTES, BindFlags: 0 }, bytes: BYTES },
@@ -253,6 +270,8 @@ function worldOf(dice, sides, numbered){
         layout: both((side, at)=>side.layout(at, ELEMENTS, colouredVertexShader())),
         constants: both((side, at)=>side.buffer(at, constants, 4)), known,
         indices: both((side, at)=>side.buffer(at, indices, 2)),
+        gathered: both((side, at)=>side.buffer(at, gathered, 0, { ...BUFFERS[COUNTS].misc })),
+        through: THROUGH.map(({ code })=>both((side, at)=>side.geometry(at, code))),
         // One that reads what draw it is of, and a stream by instance.
         counting: both((side, at)=>side.shader(at, COUNTING, false)),
         stepped: both((side, at)=>side.layout(at, STEPPED, COUNTING)),
@@ -386,6 +405,30 @@ function callsOf({ roll, once, pick }, world, both){
             both(side=>side.drawIndirect(indexed, from, at));
             play(record('VSSetShader', world.vertex), record('IASetInputLayout', world.layout));
         }),
+        ()=>{
+            // Through a geometry shader, which is sized by the most there may be.
+            const at = roll(THROUGH.length);
+            const appended = world.written.filter(one=>'counts' in one && one.counts);
+            const [view, other, twice] = [pick(appended), pick(appended), once(4)];
+            both(side=>side.copyCount(world.gathered, 0, view.number));
+            twice && both(side=>side.copyCount(world.gathered, 4, other.number));
+            play(record('OMSetRenderTargets', 1, 0, world.targets[0]),
+                record('PSSetShaderResources', 0, 1, 0), record('PSSetShader', world.pixel[0]),
+                record('GSSetShader', world.through[at]),
+                record('IASetPrimitiveTopology', pick(THROUGH[at].topologies)),
+                record('IASetIndexBuffer', world.indices, F.R16_UINT, 0),
+                record('IASetVertexBuffers', 0, 1, world.buffers[3], 32, 0));
+            const indexed = once(2);
+            once(3) && play(record('Draw', 6, 0));
+            both(side=>side.drawIndirect(indexed, world.gathered, 0));
+            play(record('GSSetShader', 0), record('IASetPrimitiveTopology', 4));
+            came.through++;
+        },
+        ()=>{
+            const at = 4 * (2 + roll(3));
+            const word = new Uint8Array(Uint32Array.of(1 + roll(3)).buffer);
+            both(side=>side.update(world.gathered, at, word));
+        },
         ()=>{
             const at = 4 * roll(16);
             const counts = new Uint8Array(Uint32Array.of(3, 1, 0, 0).buffer);
@@ -642,4 +685,32 @@ test('what a draw wrote is read by the next in another pass, and written on in t
     assert.deepEqual(order, ['beginRenderPass', 'draw', 'draw', 'beginRenderPass', 'draw']);
     assert.deepEqual(gpu.errors, []);
     assert.equal(said.length, 1, said.join());
+});
+
+test('a draw through a geometry shader by words no shader wrote is sized by them', async()=>{
+    const { context, made, runs, gpu, said } = alone();
+    const counts = made('CreateBuffer', { ByteWidth: 16, Usage: 0, BindFlags: BOTH,
+        CPUAccessFlags: 0, MiscFlags: 0, ...BUFFERS[COUNTS].misc },
+    [{ pSysMem: new Uint8Array(Uint32Array.of(600, 2, 0, 0).buffer) }]);
+    const stream = made('CreateBuffer', { ByteWidth: 96, Usage: 0, BindFlags: VERTICES,
+        CPUAccessFlags: 0, MiscFlags: 0 }, null);
+    const out = /** @type {any} */ ({});
+    context.GetDevice(out);
+    out.device.CreateInputLayout(ELEMENTS, colouredVertexShader(), out);
+    context.IASetInputLayout(out.layout);
+    context.IASetPrimitiveTopology(4);
+    context.IASetVertexBuffers(0, [stream], [32], [0]);
+    context.VSSetShader(made('CreateVertexShader', colouredVertexShader()));
+    context.GSSetShader(made('CreateGeometryShader', THROUGH[2].code));
+    context.RSSetViewports([{ TopLeftX: 0, TopLeftY: 0, Width: SIDE, Height: SIDE, MinDepth: 0,
+        MaxDepth: 1 }]);
+    context.OMSetRenderTargets([made('CreateRenderTargetView', made('CreateTexture2D',
+        TEXTURES[1].desc, null), null)], null);
+    context.PSSetShader(made('CreatePixelShader', PIXEL[0]));
+    context.DrawInstancedIndirect(counts, 0);
+    await runs();
+    // 1200 vertices, and 400 triangles, by 64.
+    assert.deepEqual(gpu.calls.filter((/** @type {any} */ { op })=>op === 'dispatchWorkgroups')
+        .map((/** @type {any} */ { grid })=>grid[0]), [19, 7, 1, 7]);
+    assert.deepEqual([gpu.errors, said], [[], []]);
 });

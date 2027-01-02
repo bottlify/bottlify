@@ -86,7 +86,6 @@ or wholly the other way:
   format a GPU neither stores nor has here as words (B8G8R8A8); through a geometry shader a strip of
   triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
   passes, each said as lost;
-- through a geometry shader a draw whose counts only the GPU has;
 - a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
@@ -104,6 +103,9 @@ or wholly the other way:
   the JavaScript leaves out the whole run;
 - a clear through a view in another format than the texture's own: the JavaScript stores the values as
   the texture's;
+- an indirect draw through a geometry shader whose count no shader wrote: it is sized by the
+  program's own word, where the JavaScript makes room for 16384 primitives an instance, and by
+  that word again once the program writes over a count it copied there;
 - a resource a draw wrote through a view and the next reads: each has a pass of its own, where the
   JavaScript has both in one and the GPU refuses it (`writes.itest.js`);
 - a clear that waits, of a texture the vertex shader reads ahead of a geometry shader: it is made
