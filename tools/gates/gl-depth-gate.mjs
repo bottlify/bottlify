@@ -206,7 +206,7 @@ function pageRunner(){
 async function main(){
     const all = cases();
     let failed = 0;
-    // Answered by the context that draws, and by one of its own (`graphics.rust`'s whole).
+    // Answered by the context that draws, and by one of its own, as a program is.
     for (const whole of [false, true])
     {
         await onGatePage([pageRunner], async call=>{

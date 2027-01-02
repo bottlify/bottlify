@@ -19,7 +19,7 @@ import { ringPlay } from './seam/ring-tally.js';
 import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
-import { answersInRust, drawnInRust } from './remote/apis.js';
+import { drawnInRust } from './remote/apis.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { createPresentedWindow } from './seam/present-window.js';
@@ -490,7 +490,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
-             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean, answered: number,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
              *     blockCompression: any,
@@ -506,8 +506,6 @@ export function createGraphicsModule(){
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
-                /** The contexts of OpenGL answered in Rust (`parts/opengl-model.js`). */
-                answered: 0,
                 backend: null,
                 factories: null,
                 created: [],
@@ -725,12 +723,9 @@ export function createGraphicsModule(){
             const here = new Set();
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
-            const glInRust = drawnInRust(config?.rust, 'opengl');
-            /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
-             * is here: where the memory is the run's, which that reads, and the Rust loaded. */
+            /** Whether by a GPU at all: known once its core is here (`bringGl`), which lies in a
+             * run's memory. The processor draws otherwise, as it does a context on a bitmap. */
             let playsGl = false;
-            /** Whether by the core that draws it: with a run's memory to lie in alone. */
-            const answersGl = answersInRust(config?.rust) && Boolean(config?.run);
             /**
              * Has a library's part of the drawing APIs here, and what plays its devices
              * loaded in the graphics worker, before the program calls it: one that waits
@@ -762,28 +757,21 @@ export function createGraphicsModule(){
                 return state.glHere;
             };
             /** What makes the contexts a program's calls are answered by. @param {any} factory */
-            const answering = factory=>(answersGl && config?.run
-                ? apiCode.get('openglModel').openglModel(config.run, factory, state) : factory);
-            /** What draws OpenGL on this thread, loaded before a program calls it. */
-            const drawnHere = async()=>{
-                if (glInRust && config?.run && memory.shared() && memory.framesAt() >= 0)
+            const answering = factory=>
+                apiCode.get('openglModel').openglModel(config?.run, factory);
+            /** OpenGL's core, before a program calls it: what answers, and here what draws.
+             * Nothing stands in for one that does not load: the program stops, and why is said. */
+            const bringGl = async()=>{
+                if (!config?.run || (drawsGl && !(memory.shared() && memory.framesAt() >= 0)))
                 {
-                    try
-                    {
-                        // cold: once a process.
-                        await apiCode.load('openglHere');
-                        // cold: as above
-                        await apiCode.get('openglHere').bringPlayer();
-                        playsGl = true;
-                        return;
-                    }
-                    catch (e){
-                        config?.divergence?.('OpenGL', 'drawn in JavaScript: its renderer in Rust'
-                            + ` did not load: ${e instanceof Error ? e.message : String(e)}`);
-                    }
+                    return;
                 }
                 // cold: once a process.
-                await apiCode.load('openglDrawn');
+                await Promise.all([apiCode.load('openglModel'),
+                    drawsGl ? apiCode.load('openglHere') : null]);
+                // cold: as above
+                drawsGl && await apiCode.get('openglHere').bringPlayer();
+                playsGl = true;
             };
             /**
              * What a library lacks here and in the graphics worker, on its way. Apart from the
@@ -794,8 +782,7 @@ export function createGraphicsModule(){
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
                     here.has(code) ? null : Promise.all([apiCode.load(code),
-                        code === 'opengl' && drawsGl ? drawnHere() : null,
-                        code === 'opengl' && answersGl ? apiCode.load('openglModel') : null])
+                        code === 'opengl' && (drawsGl || remote) ? bringGl() : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -1139,12 +1126,10 @@ export function createGraphicsModule(){
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.
-                    backend: device ? ()=>api.backend() : undefined,
-                    createSampler: device
+                    backend: device && playsGl ? ()=>api.backend() : undefined,
+                    createSampler: device && playsGl
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
-                    createRenderer: drawsGl && !playsGl
-                        ? apiCode.get('openglDrawn').createGpuRenderer : undefined,
                     // The answer the other APIs get, and ASTC for DXT1 where the
                     // device has no BC.
                     compressedTextures: blocksFor(options).on,
@@ -1212,13 +1197,11 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
-                    keepsVertices: ()=>!glInRust,
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
-                    remote: remote
-                        ? (/** @type {any} */ factory, /** @type {any} */ rootServices)=>
-                            remote.root('opengl', answering(factory), rootServices, cache)
-                        : playsGl ? playedHere : undefined,
+                    remote: !playsGl ? undefined : !remote ? playedHere
+                        : (/** @type {any} */ factory, /** @type {any} */ rootServices)=>
+                            remote.root('opengl', answering(factory), rootServices, cache),
                     ...options,
                 }),
                 // Direct3D 10's entry points (`d3d10/root.js`), with the GPU
@@ -2293,8 +2276,6 @@ export function createGraphicsModule(){
                         d3d9Held: seam?.device?.held ?? null,
                         // And what the backend keeps beside it, which nobody is owed.
                         d3d9Shadows: seam?.device?.shadows ?? null,
-                        // How many of its contexts answer the program in Rust (`graphics.rust`).
-                        openglAnswered: instance.answered,
                         // OpenGL's levels kept beside the device's copy; null where it drew none.
                         openglLevels: levelsLine(seam?.openglLevels),
                         // The texels a device keeps past the call that gave them.

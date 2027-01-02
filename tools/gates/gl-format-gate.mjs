@@ -348,7 +348,7 @@ async function main(){
     const all = [...kept, ...seen];
     let failed = 0;
     // A device that has all it may, and one that has the least there is; answered by the context
-    // that draws, and by one of its own (`graphics.rust`'s whole).
+    // that draws, and by one of its own, as a program is.
     for (const [able, apart] of [[true, false], [false, false], [true, true], [false, true]])
     {
         await onGatePage([pageRunner], async call=>{

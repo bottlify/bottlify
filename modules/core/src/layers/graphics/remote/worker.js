@@ -285,6 +285,8 @@ export function serveGraphics(scope, deps){
     let rust;
     /** The APIs whose Rust did not load. @type {Record<string, boolean>} */
     const unloadable = {};
+    /** Those with nothing else to draw them, said already. @type {Record<string, boolean>} */
+    const failed = {};
     /** The page's switches of the Direct3D 7 to 9 renderer, as it set them (`debug`).
      * @type {{ digits?: number, srgb?: boolean }} */
     const switched = {};
@@ -305,7 +307,7 @@ export function serveGraphics(scope, deps){
     };
     /**
      * Loads what plays an API's roots: the Rust where it is asked for, and the JavaScript where it
-     * is not or where the Rust did not load.
+     * is not or where the Rust did not load. OpenGL has no JavaScript: it is refused then.
      *
      * @param {any} api  one of `PLAYED_APIS`, else refused
      * @returns {Promise<import('./apis.js').PlayedPart>}
@@ -320,9 +322,18 @@ export function serveGraphics(scope, deps){
                 return inRust.get(rustPartOf(rust, api));
             }
             catch (e){
+                const drawn = Object.hasOwn(PLAYED_APIS, api);
+                const why = `did not load: ${e instanceof Error ? e.message : String(e)}`;
+                // Once, where it is not tried again.
+                failed[api] || tellDisplay('unloaded', [drawn
+                    ? `${api} is drawn in JavaScript: its renderer in Rust ${why}`
+                    : `${api} is not drawn: its renderer ${why}`]);
+                if (!drawn)
+                {
+                    failed[api] = true;
+                    throw e;
+                }
                 unloadable[api] = true;
-                tellDisplay('unloaded', [`${api} is drawn in JavaScript: its renderer in Rust`
-                    + ` did not load: ${e instanceof Error ? e.message : String(e)}`]);
             }
         }
         // cold: once a library or a root.
@@ -1691,7 +1702,7 @@ export function serveGraphics(scope, deps){
                 // texels OpenGL was handed as read here, to set beside the recording's
                 // (`compressedTextures`, `imageDigests`).
                 const { compressedDigest, compressedDigests, pixelDigests, imageDigests }
-                    = { ...NO_TEXELS, ...apis.has('opengl') ? apis.get('opengl') : {} };
+                    = { ...NO_TEXELS, ...inRust.has('opengl') ? inRust.get('opengl') : {} };
                 return { devices: [...liveDump.devices]
                     .map(figures=>figures()),
                 compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`

@@ -27,17 +27,14 @@ import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.
 import { bytesOfHex } from '../../../tools/fixtures/gl-program.mjs';
 import { OUT, glslProgram } from '../../../tools/fixtures/gl-glsl-program.mjs';
 
-for (const rust of [false, undefined])
-{
-    test(`a program draws with GLSL into a framebuffer object and samples it in the window, in ${
-        rust === false ? 'JavaScript' : 'Rust'}`, { timeout: 120000 }, async t=>{
+test('a program draws with GLSL into a framebuffer object and samples it in the window',
+    { timeout: 120000 }, async t=>{
         const gpu = createFakeDevice();
         const gpuDevice = /** @type {any} */ (gpu.device);
         gpuDevice.features = new Set();
         gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             descriptor });
         const app = await createApp({ executable: glslProgram(),
-            ...rust === undefined ? {} : { graphics: { rust } },
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                 canvas: gpu.canvas,
                 adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
@@ -64,10 +61,9 @@ for (const rust of [false, undefined])
         {
             await new Promise(done=>setTimeout(done, 20));
         }
-        // The window is the canvas's as JavaScript has it, and Rust's own shown by a copy.
-        const window = rust === false ? 'bgra8unorm' : 'rgba8unorm';
+        // The window's is shown by a copy.
         assert.deepEqual(ours().map((/** @type {any} */ d)=>d.fragment.targets[0].format).sort(),
-            [window, window, 'rgba8unorm', 'rgba8unorm'],
+            new Array(4).fill('rgba8unorm'),
             'the program draws twice into the texture and the window, before a clear and after');
         const reading = gpu.of('beginRenderPass').filter((/** @type {any} */ p)=>
             p.descriptor.depthStencilAttachment?.depthReadOnly);
@@ -86,4 +82,3 @@ for (const rust of [false, undefined])
             sampled.includes(p.descriptor.colorAttachments[0]?.view?.texture)),
         'a pass draws into the texture that another samples');
     });
-}

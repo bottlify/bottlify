@@ -238,7 +238,7 @@ for (const [apiName, programOf] of Object.entries(PROGRAMS))
             await program.draw(texture);
             // OpenGL in Rust makes room for the levels that may come, and cuts it some frames
             // later (`fit_some`).
-            const chain = apiName === 'OpenGL' && where === 'graphics worker'
+            const chain = apiName === 'OpenGL'
                 ? Math.ceil(BC1_BYTES * 4 / 3) + 16 : BC1_BYTES;
             const own = held.bytes() - before;
             assert.ok(own >= BC1_BYTES && own <= chain, `${own} held while the program holds it`);
@@ -455,7 +455,7 @@ for (const [where, what] of PLACES.flatMap(place=>Object.keys(RESHAPED)
             /** OpenGL in Rust cuts a texture's room for levels that did not come some frames on
              * (`fit_some`): all it has are looked at in so many. */
             const settled = async()=>{
-                for (let frame = 0; frame < (where === 'graphics worker' ? 200 : 2); frame++)
+                for (let frame = 0; frame < 200; frame++)
                 {
                     await shown();
                 }

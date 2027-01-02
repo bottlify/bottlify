@@ -588,14 +588,15 @@ unsafe fn next_serial(s: &State) -> u32 {
     })
 }
 
+/// Whether it linked.
 #[no_mangle]
-pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) {
+pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) -> bool {
     if id != 0 && id == s[CURRENT] && buffer::feedback_running(s) {
         // Transform feedback captures what it runs (section 2.15).
         fail(s, OP);
-        return;
+        return false;
     }
-    let Some(program) = lookup(s, id, PR) else { return };
+    let Some(program) = lookup(s, id, PR) else { return false };
     reset_choices(s);
     program.valid = false;
     program.linked = false;
@@ -603,7 +604,7 @@ pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) {
         Ok(made) => made,
         Err(log) => {
             program.log = log;
-            return;
+            return false;
         }
     };
     let exe = Executable::of(made, next_serial(s));
@@ -613,6 +614,7 @@ pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) {
     *running.exe.get() = Some(exe);
     program.linked = true;
     program.log = String::new();
+    true
 }
 
 impl Object {

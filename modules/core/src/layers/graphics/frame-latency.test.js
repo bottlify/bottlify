@@ -24,6 +24,7 @@ import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
+import { runOn } from './gpu-programs.fixture.js';
 import { createFrameLatency } from './webgpu/internal/latency.js';
 
 await bringDrawingApis();
@@ -202,8 +203,9 @@ test('Direct3D 9: the device and a swap chain beside it count against one bound'
     await graphicsModule.dispose();
 });
 
-test('OpenGL: SwapBuffers, from GDI or from WGL, waits the same way', async()=>{
-    const { gpu, api } = await build();
+test('OpenGL: SwapBuffers, from GDI or from WGL, waits the same way', async t=>{
+    const { gpu, process } = await runOn(t, 'engine thread', { workDone: true });
+    const { api } = await process();
     const gl = api.opengl();
     const hdc = 0x900d;
     const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
@@ -233,7 +235,6 @@ test('OpenGL: SwapBuffers, from GDI or from WGL, waits the same way', async()=>{
     gpu.finish(1);
     await drain();
     assert.deepEqual(fourth, { settled: true, value: 1 });
-    await graphicsModule.dispose();
 });
 
 test('a device without a way to say when work is done holds nothing', async()=>{

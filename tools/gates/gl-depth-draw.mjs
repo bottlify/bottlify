@@ -6,8 +6,8 @@
 
 /**
  * OPENGL32's own calls, by name, drawn by the Rust renderer on the page's GPU, and the window read
- * back: answered by the context that draws, or as a program with `graphics.rust: 'opengl-whole'`
- * has it, by one that draws nothing, each call recorded and played (`remote/here.js`). A page loads
+ * back: answered by the context that draws, or as a program has it, by
+ * one that draws nothing, each call recorded and played (`remote/here.js`). A page loads
  * this file (`gl-depth-gate.mjs`).
  */
 
@@ -66,7 +66,7 @@ export async function openGl(device, size, whole = false){
             const all = { ...services, backend: ()=>backend };
             if (whole)
             {
-                return openglHere(openglModel(own, factory, { answered: 0 }), all, {
+                return openglHere(openglModel(own, factory), all, {
                     run: own, device, ram: new Uint8Array(own.memory.buffer), pointerSize: 4,
                     table: { frames: -1, frameCount: 0, base: 0, entryBytes: 4 },
                     holdPages: ()=>({ lend: -1 }) });

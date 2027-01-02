@@ -2104,7 +2104,7 @@ export function createRustRoot(given, module, createDevice, local){
                 noteLog(id, 1, 0x8b81);
             },
             glLinkProgram(/** @type {number} */ id){
-                deep(wasm.glsl_link, state, id);
+                deep(wasm.glsl_link, state, id) && given.linked?.();
                 noteLog(id, 2, 0x8b82);
             },
             glValidateProgram: (/** @type {any} */ id)=>wasm.glsl_validate(state, id),
