@@ -1929,6 +1929,8 @@ function describe(result, context, calls, symbols){
             say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
             say(`      the ring's walk: ${graphics.ringWalk ?? 'not measured'}`);
             say(`      the objects its records name: ${graphics.ringNames ?? 'not measured'}`);
+            graphics.ringReads && say(`      rings the worker reads too: ${graphics.ringReads}`);
+            graphics.ringCheck && say(`      and compared there: ${graphics.ringCheck}`);
             graphics.bufferRules && say(`      ${graphics.bufferRules}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
