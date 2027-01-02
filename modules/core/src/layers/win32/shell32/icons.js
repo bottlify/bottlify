@@ -49,7 +49,6 @@ const MAX_ICON_ENTRIES = 0x100;
 /** The PE signature, and the one a 16-bit image carries in its place. */
 const PE_SIGNATURE = 0x00004550;
 const NE_SIGNATURE = 0x454e;
-const PE32_PLUS = 0x20b;
 
 /**
  * @typedef {Object} IconVolume
@@ -168,16 +167,12 @@ function* imageSteps(read, head, size, index, side){
         return u16Of(headers, peOffset) === NE_SIGNATURE
             ? { ...NONE, unread: 'a 16-bit image' } : NONE;
     }
-    if (u16Of(headers, peOffset + 24) === PE32_PLUS)
-    {
-        return { ...NONE, unread: 'a 64-bit image' };
-    }
     const end = peOffset + 24 + u16Of(headers, peOffset + 20) + u16Of(headers, peOffset + 6) * 40;
     if (end > headers.length && headers.length < size)
     {
         headers = yield read(0, end);
     }
-    const image = parsePe(headers);
+    const image = parsePe(headers, { wide: true });
     const directory = image.directories[DIR_RESOURCE];
     if (!directory || directory.size === 0)
     {
@@ -339,7 +334,7 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 export function programIcon(bytes){
     try
     {
-        const image = parsePe(bytes);
+        const image = parsePe(bytes, { wide: true });
         const group = listResources(bytes, image).find(resource=>resource.type === RT_GROUP_ICON);
         if (!group)
         {

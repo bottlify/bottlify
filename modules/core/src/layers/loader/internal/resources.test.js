@@ -133,29 +133,32 @@ export function buildResources(types){
 }
 
 /**
- * A PE32 image whose only section is the resource blob.
+ * A PE32 image, or a PE32+ one, whose only section is the resource blob.
  *
- * @param {Uint8Array} rsrc
+ * @param {Uint8Array} rsrc @param {32 | 64} [bits]
  */
-export function buildImage(rsrc){
-    const SECTION_TABLE = 0x178;
+export function buildImage(rsrc, bits = 32){
+    // PE32+ has four sizes of eight bytes before its directories.
+    const tail = bits === 64 ? 16 : 0;
+    const DIRECTORIES = 0x98 + 96 + tail;
+    const SECTION_TABLE = 0x178 + tail;
     const bytes = new Uint8Array(RSRC_FILE + rsrc.length);
     const view = new DataView(bytes.buffer);
 
     view.setUint16(0, 0x5a4d, true); //         "MZ"
     view.setUint32(0x3c, 0x80, true); //        e_lfanew
     view.setUint32(0x80, 0x00004550, true); //  "PE\0\0"
-    view.setUint16(0x84, 0x014c, true); //      i386
+    view.setUint16(0x84, bits === 64 ? 0x8664 : 0x014c, true);
     view.setUint16(0x86, 1, true); //           one section
-    view.setUint16(0x94, 224, true); //         optional header size
-    view.setUint16(0x98, 0x010b, true); //      PE32
-    view.setUint32(0x98 + 28, 0x00400000, true); // ImageBase
+    view.setUint16(0x94, 224 + tail, true); //         optional header size
+    view.setUint16(0x98, bits === 64 ? 0x020b : 0x010b, true);
+    view.setUint32(0x98 + (bits === 64 ? 24 : 28), 0x00400000, true); // ImageBase
     view.setUint32(0x98 + 32, 0x1000, true); //     SectionAlignment
     view.setUint32(0x98 + 56, 0x2000, true); //     SizeOfImage
     view.setUint32(0x98 + 60, RSRC_FILE, true); //  SizeOfHeaders
-    view.setUint32(0x98 + 92, 16, true); //         NumberOfRvaAndSizes
-    view.setUint32(0x98 + 96 + 2 * 8, RSRC_RVA, true); //     directory[2].rva
-    view.setUint32(0x98 + 96 + 2 * 8 + 4, rsrc.length, true); // directory[2].size
+    view.setUint32(DIRECTORIES - 4, 16, true); //         NumberOfRvaAndSizes
+    view.setUint32(DIRECTORIES + 2 * 8, RSRC_RVA, true); //     directory[2].rva
+    view.setUint32(DIRECTORIES + 2 * 8 + 4, rsrc.length, true); // directory[2].size
 
     bytes.set(new TextEncoder().encode('.rsrc'), SECTION_TABLE);
     view.setUint32(SECTION_TABLE + 8, rsrc.length, true); //  VirtualSize
@@ -164,7 +167,7 @@ export function buildImage(rsrc){
     view.setUint32(SECTION_TABLE + 20, RSRC_FILE, true); //   PointerToRawData
 
     bytes.set(rsrc, RSRC_FILE);
-    return { bytes, image: parsePe(bytes) };
+    return { bytes, image: parsePe(bytes, { wide: true }) };
 }
 
 /**

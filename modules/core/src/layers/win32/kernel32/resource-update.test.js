@@ -42,10 +42,13 @@ const DATA = 0x40000040;
  *
  * @param {Section[]} sections
  * @param {{ checksum?: number, overlay?: number[], directories?: Record<number, number>,
- *     resources?: number }} [extra]
+ *     resources?: number, bits?: 32 | 64 }} [extra]
  */
 function image(sections, extra = {}){
-    const { checksum = 0, overlay = [], directories = {}, resources = 3 * PAGE } = extra;
+    const { checksum = 0, overlay = [], directories = {}, resources = 3 * PAGE,
+        bits = 32 } = extra;
+    // PE32+ has four sizes of eight bytes before its directories.
+    const tail = bits === 64 ? 16 : 0;
     const size = Math.max(PAGE, ...sections.map(section=>section.raw + section.rawSize));
     const bytes = new Uint8Array(size + overlay.length);
     bytes.set(overlay, size);
@@ -53,13 +56,13 @@ function image(sections, extra = {}){
     view.setUint16(0, 0x5a4d, true);
     view.setUint32(0x3c, 0x40, true);
     view.setUint32(0x40, 0x4550, true);
-    view.setUint16(0x44, 0x14c, true);
+    view.setUint16(0x44, bits === 64 ? 0x8664 : 0x14c, true);
     view.setUint16(0x46, sections.length, true);
     view.setUint16(0x54, 0xe0, true);
     view.setUint16(0x56, 0x2102, true);
     const optional = 0x58;
-    view.setUint16(optional, 0x10b, true);
-    view.setUint32(optional + 28, 0x10000000, true);
+    view.setUint16(optional, bits === 64 ? 0x20b : 0x10b, true);
+    view.setUint32(optional + (bits === 64 ? 24 : 28), 0x10000000, true);
     view.setUint32(optional + 32, PAGE, true);
     view.setUint32(optional + 36, PAGE, true);
     view.setUint32(optional + 56, Math.max(PAGE, ...sections.map(section=>
@@ -197,7 +200,7 @@ function setup(full = false, absent = ''){
     /** The image on the disk, read the way the loader reads one. */
     const onDisk = ()=>{
         const bytes = /** @type {Uint8Array} */ (disk.get(PATH));
-        return { bytes, pe: parsePe(bytes), view: new DataView(bytes.buffer) };
+        return { bytes, pe: parsePe(bytes, { wide: true }), view: new DataView(bytes.buffer) };
     };
     return { fns, disk, errors, ansi, put, NAME, PATH, onDisk, memory, heap };
 }
@@ -280,6 +283,30 @@ test('a section after the resource one moves down by what it grew, and its direc
         'its bytes moved with it');
     assert.equal(pe.directories[5].address, 6 * PAGE + 0x10);
     assert.equal(pe.sizeOfImage, 7 * PAGE);
+});
+
+test('a 64-bit image is updated as a 32-bit one is, its directories where PE32+ has them', ()=>{
+    const { fns, disk, PATH, NAME, put, onDisk } = setup();
+    disk.set(PATH, image([section('.rsrc', 3 * PAGE, 1), section('.reloc', 4 * PAGE, 1)],
+        { bits: 64, directories: { 5: 4 * PAGE + 0x10 }, checksum: 0x1234 }));
+    const handle = fns.BeginUpdateResourceA.handler([NAME, 1]);
+    assert.notEqual(handle, 0);
+    fns.UpdateResourceA.handler([handle, 10, 1, 0x409, put(0x10000, new Array(0x1800).fill(7)),
+        0x1800]);
+    assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 1);
+    const grown = onDisk();
+    assert.equal(findResource(grown.bytes, grown.pe, 10, 1, 0x409)?.size, 0x1800);
+    assert.equal(grown.pe.directories[5].address, 5 * PAGE + 0x10, 'the section after it moved');
+    assert.equal(grown.view.getUint32(0x98, true), peChecksum(grown.bytes, 0x98));
+
+    const bare = image([section('.text', PAGE, 1)], { bits: 64, resources: 0 });
+    disk.set(PATH, bare);
+    const added = fns.BeginUpdateResourceA.handler([NAME, 0]);
+    fns.UpdateResourceA.handler([added, 24, 1, 0, put(0x400, [0x3c, 0x3f]), 2]);
+    assert.equal(fns.EndUpdateResourceA.handler([added, 0]), 1);
+    const { bytes, pe } = onDisk();
+    assert.equal(pe.sections[1].name, '.rsrc');
+    assert.equal(findResource(bytes, pe, 24, 1, 0)?.size, 2);
 });
 
 test('named resources come first, kept in upper case, and are found by name', ()=>{
