@@ -11,7 +11,7 @@ import { createGunzip } from 'node:zlib';
 import { CAPTURE, captureRecords } from '../../modules/core/src/layers/graphics/remote/capture.js';
 import { OP, createReader } from '../../modules/core/src/layers/graphics/remote/wire.js';
 import { COMMANDS, commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
-import { coreAlone } from '../lib/d3d9-core-alone.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 if (!process.argv[2])
 {

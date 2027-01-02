@@ -13,7 +13,7 @@ import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/command
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { splitBiasScenes } from './d3d9-split-bias-scenes.mjs';
-import { coreAlone } from '../lib/d3d9-core-alone.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));

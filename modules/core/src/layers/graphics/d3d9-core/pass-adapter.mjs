@@ -4,6 +4,9 @@
  * See LICENSE for details
  */
 
+/** Where each is in the words set last. */
+const VIEW = 0, BOX = 6, COLOUR = 10, STENCIL = 11;
+
 /** Suppress identical WebGPU state changes within one series of draws.
  * Compare GPU objects, never the reusable integer handles. A pipeline switch
  * preserves bound groups. Dynamic offsets are values in a shared scratch array.
@@ -16,24 +19,28 @@ export function passState(stats){
     /** @type {any} */
     let pipeline;
     /** @type {any} */
-    let stencil;
-    /** @type {any} */
     let index;
     /** @type {any} */
     let format;
     /** @type {any} */
     let start;
-    /** @type {any} */
-    let x;
-    /** @type {any} */
-    let y;
-    /** @type {any} */
-    let w;
-    /** @type {any} */
-    let h;
-    // What was set, as the words it came by: a fraction kept as a number is made anew each time.
-    const view = new Int32Array(6), colour = new Int32Array(1);
-    let viewed = false, coloured = false;
+    // What was set last, as the words it came by: a fraction kept as a number is made anew each
+    // time. A bit says that the pass has it.
+    const last = new Int32Array(12);
+    let known = 0;
+    /** Whether the pass has these words at a place of `last` already; it has them from now on.
+     * @param {number} place @param {Int32Array} words @param {number} at @param {number} count */
+    const has = (place, words, at, count)=>{
+        let same = (known & 1 << place) !== 0;
+        for (let k = 0; k < count; k++)
+        {
+            same &&= last[place + k] === words[at + k];
+            last[place + k] = words[at + k];
+        }
+        known |= 1 << place;
+        stats[same ? 'gpuSkipped' : 'gpuSets']++;
+        return same;
+    };
     const blend = { r: 0, g: 0, b: 0, a: 0 };
     const groups = [null, null, null];
     const uniform = new Uint32Array(3), second = new Uint32Array(3);
@@ -45,8 +52,8 @@ export function passState(stats){
         /** @param {any} next */
         begin(next){
             pass = next;
-            pipeline = stencil = index = x = undefined;
-            viewed = coloured = false;
+            pipeline = index = undefined;
+            known = 0;
             groups[0] = groups[1] = groups[2] = null;
             while (used)
             {
@@ -65,68 +72,34 @@ export function passState(stats){
             stats.gpuSets++;
         },
         /** Whether the pass was given a stencil reference that a new one has not. */
-        referenced: ()=>!!stencil,
-        /** @param {number} value */
-        setStencilReference(value){
-            if (stencil === value)
-            {
-                stats.gpuSkipped++;
-                return;
-            }
-            pass.setStencilReference(value);
-            stencil = value;
-            stats.gpuSets++;
+        referenced: ()=>(known & 1 << STENCIL) !== 0 && last[STENCIL] !== 0,
+        /** @param {Int32Array} words @param {number} at */
+        setStencilReference(words, at){
+            has(STENCIL, words, at, 1) || pass.setStencilReference(words[at]);
         },
         /**
          * @param {Int32Array} words  the box, then the depths as the same words of `floats`
          * @param {Float32Array} floats @param {number} at
          */
         setViewport(words, floats, at){
-            if (viewed && view[0] === words[at] && view[1] === words[at + 1]
-                && view[2] === words[at + 2] && view[3] === words[at + 3]
-                && view[4] === words[at + 4] && view[5] === words[at + 5])
-            {
-                stats.gpuSkipped++;
-                return;
-            }
-            pass.setViewport(words[at], words[at + 1], words[at + 2], words[at + 3],
-                floats[at + 4], floats[at + 5]);
-            for (let k = 0; k < 6; k++)
-            {
-                view[k] = words[at + k];
-            }
-            viewed = true;
-            stats.gpuSets++;
+            has(VIEW, words, at, 6) || pass.setViewport(words[at], words[at + 1], words[at + 2],
+                words[at + 3], floats[at + 4], floats[at + 5]);
+        },
+        /** @param {Int32Array} words @param {number} at */
+        setScissorRect(words, at){
+            has(BOX, words, at, 4) || pass.setScissorRect(words[at], words[at + 1], words[at + 2],
+                words[at + 3]);
         },
         /** @param {Int32Array} words @param {number} at  where a D3DCOLOR is */
         setBlendColour(words, at){
-            if (coloured && colour[0] === words[at])
+            if (!has(COLOUR, words, at, 1))
             {
-                stats.gpuSkipped++;
-                return;
+                blend.r = (words[at] >> 16 & 255) / 255;
+                blend.g = (words[at] >> 8 & 255) / 255;
+                blend.b = (words[at] & 255) / 255;
+                blend.a = (words[at] >>> 24) / 255;
+                pass.setBlendConstant(blend);
             }
-            const value = colour[0] = words[at];
-            blend.r = (value >> 16 & 255) / 255;
-            blend.g = (value >> 8 & 255) / 255;
-            blend.b = (value & 255) / 255;
-            blend.a = (value >>> 24) / 255;
-            pass.setBlendConstant(blend);
-            coloured = true;
-            stats.gpuSets++;
-        },
-        /** @param {number} a @param {number} b @param {number} c @param {number} d */
-        setScissorRect(a, b, c, d){
-            if (x === a && y === b && w === c && h === d)
-            {
-                stats.gpuSkipped++;
-                return;
-            }
-            pass.setScissorRect(a, b, c, d);
-            x = a;
-            y = b;
-            w = c;
-            h = d;
-            stats.gpuSets++;
         },
         /**
          * @param {number} slot @param {any} group @param {Uint32Array} [dynamic]

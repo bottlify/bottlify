@@ -208,22 +208,22 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     // What `write` says of each part, filled again: read at the call, or copied by a kept one.
     /** @type {{ texture: any, mipLevel: number, origin: number[] }} */
     const to = { texture: null, mipLevel: 0, origin: [0, 0, 0] };
-    const layoutOf = { offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
-    const sizeOf = [0, 0, 1];
-    /**
-     * @param {any} t @param {Uint8Array} source @param {number} offset @param {number} pitch
-     * @param {number} rowsPerImage @param {number} w @param {number} h @param {number} layers
-     * @param {number} rowBytes @param {number} rows
-     */
-    function putPart(t, source, offset, pitch, rowsPerImage, w, h, layers, rowBytes, rows){
-        layoutOf.offset = offset;
-        layoutOf.bytesPerRow = pitch;
-        layoutOf.rowsPerImage = rowsPerImage;
-        sizeOf[0] = w;
-        sizeOf[1] = h;
-        sizeOf[2] = layers;
-        put(t, to, source, layoutOf, sizeOf, rowBytes, rows);
-    }
+    const shape = { offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
+    const extents = [0, 0, 1];
+    /** @param {number} offset @param {number} pitch @param {number} rows */
+    const layoutOf = (offset, pitch, rows)=>{
+        shape.offset = offset;
+        shape.bytesPerRow = pitch;
+        shape.rowsPerImage = rows;
+        return shape;
+    };
+    /** @param {number[]} out @param {number} x @param {number} y @param {number} z */
+    const three = (out, x, y, z)=>{
+        out[0] = x;
+        out[1] = y;
+        out[2] = z;
+        return out;
+    };
     /** @param {number} id @param {number} level @param {any} bytes @param {number} pitch */
     function write(id, level, bytes, pitch, face = 0, slicePitch = 0, t = get(id),
         left = 0, top = 0, width = 0, height = 0, slice = -1)
@@ -247,13 +247,11 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         to.texture = t.gpu;
         to.mipLevel = level - t.base;
-        to.origin[0] = left;
-        to.origin[1] = top;
-        to.origin[2] = slice < 0 ? face : slice;
+        three(to.origin, left, top, slice < 0 ? face : slice);
         if (!t.convert && slicePitch % pitch === 0)
         {
-            putPart(t, bytes, 0, pitch, slicePitch / pitch, cols * t.block, rows * t.block, layers,
-                row, rows);
+            put(t, to, bytes, layoutOf(0, pitch, slicePitch / pitch),
+                three(extents, cols * t.block, rows * t.block, layers), row, rows);
         }
         else
         {
@@ -278,13 +276,13 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                         const at = checked(core.convert_texels(t.convert, cols, count, pitch));
                         const wide = cols * t.block * t.outputUnit;
                         const high = Math.min(h - y * t.block, count * t.block);
-                        putPart(t, new Uint8Array(core.memory.buffer), at, wide, high, w, high, 1,
-                            wide, high);
+                        put(t, to, new Uint8Array(core.memory.buffer), layoutOf(at, wide, high),
+                            three(extents, w, high, 1), wide, high);
                     }
                     else
                     {
-                        putPart(t, src, 0, pitch, count, cols * t.block, count * t.block, 1,
-                            row, count);
+                        put(t, to, src, layoutOf(0, pitch, count),
+                            three(extents, cols * t.block, count * t.block, 1), row, count);
                     }
                 }
             }

@@ -21,7 +21,8 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
     const pass = Object.fromEntries([...Object.keys(cache), 'setBlendConstant']
         .map(k=>[k, ()=>log.push(k)]));
     const a = {}, b = {};
-    const words = Int32Array.of(0, 0, 16, 16, 0, 0, 0x01020304);
+    const words = Int32Array.of(0, 0, 16, 16, 0, 0, 0x01020304, 1, 0, 16, 16,
+        7);
     const floats = new Float32Array(words.buffer);
     floats[5] = 1;
     const offset = Uint32Array.of(256);
@@ -30,8 +31,8 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
         floats[5] = 1;
         cache.setViewport(words, floats, 0);
         cache.setBlendColour(words, 6);
-        cache.setScissorRect(0, 0, 16, 16);
-        cache.setStencilReference(0);
+        cache.setScissorRect(words, 0);
+        cache.setStencilReference(words, 0);
         cache.setIndexBuffer(a, 'uint16', 0);
         cache.setBindGroup(0, a, offset, 0, 1);
         cache.setBindGroup(1, b, offset, 0, 1);
@@ -52,8 +53,8 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
     cache.setViewport(words, floats, 0);
     words[6]++;
     cache.setBlendColour(words, 6);
-    cache.setScissorRect(1, 0, 16, 16);
-    cache.setStencilReference(7);
+    cache.setScissorRect(words, 7);
+    cache.setStencilReference(words, 11);
     cache.setIndexBuffer(a, 'uint32', 0);
     cache.setIndexBuffer(a, 'uint32', 4);
     cache.setBindGroup(1, a, offset, 0, 1);

@@ -14,7 +14,7 @@ import { bindings } from '../../modules/core/src/layers/graphics/d3d9-core/live/
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { storageReads } from '../../modules/core/src/layers/graphics/d3d9-core/live/memory.mjs';
 import { declaration } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
-import { coreAlone } from '../lib/d3d9-core-alone.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 /** @param {string} file */
 function source(file){

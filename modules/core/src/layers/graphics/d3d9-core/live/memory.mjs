@@ -172,6 +172,20 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
         tookIn?.(address, length);
         return updated.end === 0 ? null : updated;
     }
+    /** What was gathered, into a buffer's mirror.
+     * @param {any} probe @param {number} id @param {number} address @param {number} count */
+    function bring(probe, id, address, count){
+        const { start, end } = updated;
+        const at = probe.lockedAt(id, start, end - start, address);
+        try
+        {
+            copy(address, wholeOf(probe.memory), at - start, count);
+        }
+        finally
+        {
+            probe.unlock(id, address);
+        }
+    }
     /** @param {any} probe @param {any} owner @param {number} id */
     function attach(probe, owner, id){
         let offset = 0, size = 0;
@@ -193,10 +207,7 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
             const count = gather(id, address, owner.length, offset, size, offset, offset+size);
             if (count)
             {
-                const { start, end } = updated;
-                const at = probe.lockedAt(id, start, end-start, address);
-                copy(address, wholeOf(probe.memory), at - start, count);
-                probe.unlock(id, address);
+                bring(probe, id, address, count);
             }
             size = 0;
         };
@@ -217,16 +228,7 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
         {
             return false;
         }
-        const { start, end } = updated;
-        const at = probe.lockedAt(id, start, end-start, address);
-        try
-        {
-            copy(address, wholeOf(probe.memory), at - start, count);
-        }
-        finally
-        {
-            probe.unlock(id, address);
-        }
+        bring(probe, id, address, count);
         return true;
     }
     return { add, attach, release, readBuffer, processed };

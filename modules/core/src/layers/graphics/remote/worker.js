@@ -272,6 +272,7 @@ export function serveGraphics(scope, deps){
     const partOf = part=>(part === 0 ? featuresOf : `${featuresOf} and ${part}`);
     /** Takes the last run's, a part after another, then begins. @param {import('../../cache/module.js').CacheSpace} space @param {number} part */
     const takePart = (space, part)=>{
+        // cold: once a part of the last run's, as a device opens.
         space.with(partOf(part), body=>{
             if (ready?.take(body, part))
             {

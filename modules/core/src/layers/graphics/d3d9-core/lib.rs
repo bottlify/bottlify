@@ -46,7 +46,24 @@ extern "C" {
         stencil: u32,
         bindings: *const Bindings,
     );
-    fn draw(words: *const DrawWords);
+    fn draw(
+        words: *const DrawWords,
+        stride: u32,
+        vertex: usize,
+        index: usize,
+        format: u32,
+        count: usize,
+        uniform: usize,
+        high: usize,
+        vs: u32,
+        ps: u32,
+        bindings: *const Bindings,
+        pixel_uniform: usize,
+        vb: usize,
+        ib: usize,
+        first: u32,
+        base: i32,
+    );
     fn stretch(
         src: u32,
         dst: u32,
@@ -74,26 +91,11 @@ extern "C" {
     fn submit();
 }
 
-/// A draw as `adapter.mjs` reads it in place: as arguments its fractions, and what is past 2^30,
-/// were each an object of the collector's. Words alone, in the order of its `DRAW_WORDS`.
+/// What of a draw is no small integer, read in place by `adapter.mjs` (`DRAW_WORDS`): as arguments
+/// a fraction, and a word past 2^30, were each an object of the collector's.
 #[repr(C)]
 struct DrawWords {
     key: u32,
-    stride: u32,
-    vertex: usize,
-    index: usize,
-    format: u32,
-    count: usize,
-    uniform: usize,
-    high: usize,
-    vs: u32,
-    ps: u32,
-    bindings: *const Bindings,
-    pixel_uniform: usize,
-    vb: usize,
-    ib: usize,
-    first: u32,
-    base: i32,
     view: [u32; 4],
     near: f32,
     far: f32,
@@ -585,8 +587,14 @@ impl Op {
                 let near = f32::from_bits(n);
                 let far = f32::from_bits(f);
                 let far = if far > near { far } else { (near as f64 + 0.001) as f32 };
-                draw(&DrawWords {
-                    key,
+                draw(
+                    &DrawWords {
+                        key,
+                        view: [vx, vy, vw, vh],
+                        near: near.clamp(0., 1.),
+                        far: far.clamp(0., 1.),
+                        scissor: [x, y, r - x, b - y],
+                    },
                     stride,
                     vertex,
                     index,
@@ -602,11 +610,7 @@ impl Op {
                     ib,
                     first,
                     base,
-                    view: [vx, vy, vw, vh],
-                    near: near.clamp(0., 1.),
-                    far: far.clamp(0., 1.),
-                    scissor: [x, y, r - x, b - y],
-                });
+                );
             }
         }
     }

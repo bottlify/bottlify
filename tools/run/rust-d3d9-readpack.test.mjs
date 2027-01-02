@@ -20,7 +20,7 @@ function setup(){
 }
 
 import { pixelsWritten, writePixels } from '../../modules/core/src/layers/graphics/d3d9/resources.js';
-import { coreAlone } from '../lib/d3d9-core-alone.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 /** @param {import('node:test').TestContext} t */
 function compare(t){

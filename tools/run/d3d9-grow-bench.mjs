@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isMain } from '../lib/common.mjs';
-import { coreAlone } from '../lib/d3d9-core-alone.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const path = new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url);
 export const PAGE = 65536;

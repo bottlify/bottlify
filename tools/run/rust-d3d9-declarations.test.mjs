@@ -11,7 +11,7 @@ import { declaration } from '../../modules/core/src/layers/graphics/d3d9-core/li
 import { declarationEnd, elementsOfFvf, validateElements }
     from '../../modules/core/src/layers/graphics/d3d9/declaration.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
-import { coreAlone } from '../lib/d3d9-core-alone.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));

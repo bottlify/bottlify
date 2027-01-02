@@ -12,7 +12,7 @@ import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/dev
 import { bindings } from '../../modules/core/src/layers/graphics/d3d9-core/live/bindings.mjs';
 import { commandSlot, runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DFMT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
-import { coreAlone } from '../lib/d3d9-core-alone.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));

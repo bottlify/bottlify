@@ -88,13 +88,9 @@ export class RenamedBuffers {
     out(at){
         const { free, freedAt } = this;
         const buffer = free[at];
-        const last = --this.freeCount;
-        for (let k = at; k < last; k++)
-        {
-            free[k] = free[k + 1];
-            freedAt[k] = freedAt[k + 1];
-        }
-        free[last] = null;
+        free.copyWithin(at, at + 1, this.freeCount);
+        freedAt.copyWithin(at, at + 1, this.freeCount);
+        free[--this.freeCount] = null;
         this.freeBytes -= buffer.size;
         return buffer;
     }

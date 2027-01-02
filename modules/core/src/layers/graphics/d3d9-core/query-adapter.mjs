@@ -14,45 +14,24 @@ const SLOTS = 4096, LATELY = 60, KEPT = 4;
 const BUILDING = Object.freeze({ state: 'building' });
 const NONE = Object.freeze({ state: 'none' });
 
-/** One measurement of a query: what it counted so far, and the stretches whose counts are to come. */
-class Count {
-    /** @type {Promise<number | null> | null} */
-    promise = null;
-    state = 'building';
-    /** @type {number | null} */
-    value = null;
-    sum = 0;
-    /** Stretches of it that are not in. */
-    left = 0;
-    block = -1;
-    measurement = 0;
-    /** The submit that counts the last of it. @type {any} */
-    room = null;
-    /** Whether its query has a later one: it is free once it is known. */
-    passed = false;
-    /** The free one after this. @type {Count | null} */
-    next = null;
+/** A measurement of a query that begins. `sum` is what it counted so far and `left` the stretches
+ * whose counts are to come, the last by the submit of `room`; `passed`: its query has a later one;
+ * `next` is the free one after it. */
+const BEGUN = Object.freeze({ state: 'building', value: null, sum: 0, left: 0, block: -1,
+    measurement: 0, room: null, passed: false, promise: null, next: null });
 
-    begin(){
-        this.promise = null;
-        this.state = 'building';
-        this.value = null;
-        this.sum = 0;
-        this.left = 0;
-        this.block = -1;
-        this.measurement = 0;
-        this.room = null;
-        this.passed = false;
+/** @typedef {any} Count */
+class Counted {
+    constructor(){
+        Object.assign(/** @type {Count} */ (this), BEGUN);
     }
 
     /** Resolved with the count, for a program that waits for it. */
     get settled(){
         // cold: a program that polls never asks
-        return this.promise ??= this.state === 'done' ? Promise.resolve(this.value)
-            : new Promise((resolve, reject)=>{
-                this.resolve = resolve;
-                this.reject = reject;
-            });
+        const count = /** @type {Count} */ (this);
+        return count.promise ??= count.state === 'done' ? Promise.resolve(count.value)
+            : new Promise((resolve, reject)=>void Object.assign(count, { resolve, reject }));
     }
 }
 
@@ -69,36 +48,27 @@ export function queryAdapter(device, options){
     /** The records of the queries that count now. @type {any[]} */
     const open = [];
     let opens = 0;
-    /** Those that ended with nothing drawn: known once the caller is done. @type {Count[]} */
-    const empty = [];
-    let empties = 0;
     /** @type {any[]} */
     const pool = [];
     /** The first of the records nobody reads any more. @type {Count | null} */
     let free = null;
-    /** @param {Count} count */
-    function giveBack(count){
-        count.next = free;
-        free = count;
-    }
-    /** A query's record before the last. Who waits for it holds its promise, not it.
-     * @param {Count | null} count */
-    function outlived(count){
-        if (count)
+    /** A record is free once it is known and its query has a later one. Who waits for it holds its
+     * promise, not it. @param {Count} count */
+    function spare(count, passed = count.passed){
+        count.passed = passed;
+        if (passed && count.state === 'done')
         {
-            count.passed = true;
-            count.state === 'done' && giveBack(count);
+            count.next = free;
+            free = count;
         }
     }
-    let disposed = false, since = LATELY, slot = -1, counts = false, telling = false;
+    let disposed = false, since = LATELY, slot = -1, counts = false;
     /** What this submit counts in, null while nothing has. @type {any} */
     let room = null;
     function fresh(){
-        const count = free ?? new Count();
+        const count = free ?? new Counted();
         free = count.next;
-        count.next = null;
-        count.begin();
-        return count;
+        return Object.assign(count, BEGUN);
     }
     /** A record all of whose stretches are in. @param {Count} count */
     function settle(count){
@@ -113,7 +83,7 @@ export function queryAdapter(device, options){
         count.room = null;
         options.occlusionCounted?.();
         count.promise && count.resolve?.(value);
-        count.passed && giveBack(count);
+        spare(count);
     }
     /** @param {any} own  its counts, which are mapped */
     function add(own){
@@ -122,19 +92,11 @@ export function queryAdapter(device, options){
         const { parts, slots } = own;
         for (let k = 0; k < own.held; k++)
         {
-            const at = slots[k];
             const count = parts[k];
-            count.sum += at < 0 ? 1 : words[2 * at];
-            count.left--;
+            count.sum += slots[k] < 0 ? 1 : words[2 * slots[k]];
+            --count.left === 0 && count.state === 'pending' && settle(count);
         }
         own.read.unmap();
-        for (let k = 0; k < own.held; k++)
-        {
-            const count = parts[k];
-            parts[k] = null;
-            count.left === 0 && count.state === 'pending' && settle(count);
-        }
-        own.held = 0;
     }
     function made(){
         // cold: once a submit that finds none free
@@ -158,9 +120,7 @@ export function queryAdapter(device, options){
                 for (let k = 0; k < own.held; k++)
                 {
                     own.parts[k].promise && own.parts[k].reject?.(e);
-                    own.parts[k] = null;
                 }
-                own.held = 0;
                 over(own);
             },
         };
@@ -170,7 +130,7 @@ export function queryAdapter(device, options){
         if (!room)
         {
             room = pool.pop() ?? made();
-            room.used = 0;
+            room.used = room.held = 0;
         }
         return room;
     }
@@ -214,13 +174,9 @@ export function queryAdapter(device, options){
             }
         }
     }
-    function tellEmpty(){
-        telling = false;
-        while (empties > 0)
-        {
-            const count = empty[--empties];
-            count.state === 'pending' && count.left === 0 && settle(count);
-        }
+    /** One that ended with nothing drawn. @param {Count} count */
+    function tellEmpty(count){
+        count.state === 'pending' && count.left === 0 && settle(count);
     }
     return {
         start(){
@@ -295,14 +251,11 @@ export function queryAdapter(device, options){
                 count.room = room;
                 query.open = null;
                 query.block = -1;
-                outlived(query.latest);
+                const before = query.latest;
                 query.latest = count;
-                if (count.left === 0)
-                {
-                    empty[empties++] = count;
-                    telling || queueMicrotask(tellEmpty);
-                    telling = true;
-                }
+                before && spare(before, true);
+                // Known once the caller is done.
+                count.left === 0 && Promise.resolve(count).then(tellEmpty);
             },
             /** @param {any} query */
             occlusionResult(query){

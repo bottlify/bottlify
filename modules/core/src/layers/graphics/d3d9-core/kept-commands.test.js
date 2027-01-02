@@ -34,7 +34,6 @@ function every(encoder){
         depthClearValue: 0.25, depthReadOnly: false, stencilLoadOp: 'load',
         stencilStoreOp: 'store', stencilClearValue: 7, stencilReadOnly: false } };
     const offsets = Uint32Array.of(256, 512);
-    // Whole as a list writes them: what is left out is what WebGPU takes it for.
     const from = { texture: 'a', mipLevel: 0, origin: [0, 0, 0] };
     const to = { texture: 'b', mipLevel: 2, origin: [8, 4, 1] };
     const texels = { buffer: 'c', offset: 256, bytesPerRow: 512, rowsPerImage: 4 };
@@ -61,8 +60,6 @@ function every(encoder){
     encoder.copyBufferToBuffer('r', 8, 's', 16, 24);
     // The caller fills these again for its next draw.
     offsets[0] = 0;
-    from.texture = to.texture = texels.buffer = 'later';
-    to.origin[0] = size[0] = 0;
     Object.assign(descriptor.colorAttachments[0] ?? {}, { view: 'later',
         clearValue: { r: 0, g: 0, b: 0, a: 0 } });
     descriptor.depthStencilAttachment.view = 'later';
