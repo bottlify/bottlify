@@ -5,31 +5,28 @@
  */
 
 /**
- * Frames through the whole seam, as a gate: whatever a program does in a
- * frame, the GPU is given what it would be given with every call a trap.
+ * Frames through the whole seam, as a gate: whatever a program does in a frame, the GPU is
+ * given what it would be given with every call a trap.
  *
- * The program runs on two machines side by side -- the real processor, the
- * bridge's tables and the seam's own handlers, one with the guest code off
- * and one with it on, each device recording for the core in Rust, which draws
- * over a recording GPU as it does in every run -- and is drawn from a seed out of what a frame of a real program is
- * made of, so that every part of the guest code is in it at once: buffer
- * locks of every kind (locks), texture uploads through the texture and
- * through its level (levels), references taken and given back (counts),
- * bindings, states, transforms and draws in the command ring (ring), and the
- * state read back (getters). Two vertex buffers of different formats are
- * switched between, an index buffer is read from a base vertex, and runs of
- * the ring are as long as a frame makes them. The program also draws into a
- * texture and samples it, copies into it and out of it, and polls an event
- * query.
+ * The program runs on two machines side by side -- the real processor, the bridge's tables and
+ * the seam's own handlers, one with the guest code off and one with it on, each device
+ * recording for the core in Rust, which draws over a recording GPU as it does in every run --
+ * and is drawn from a seed out of what a frame of a real program is made of, so that every
+ * part of the guest code is in it at once: buffer locks of every kind (locks), texture uploads
+ * through the texture and through its level (levels), references taken and given back
+ * (counts), bindings, states, transforms and draws in the command ring (ring), and the state
+ * read back (getters). Two vertex buffers of different formats are switched between, an index
+ * buffer is read from a base vertex, and runs of the ring are as long as a frame makes them.
+ * The program also draws into a texture and samples it, copies into it and out of it, and
+ * polls an event query.
  *
- * What is compared: every call's answer, what a getter wrote and what the
- * program read back of a surface; and every draw the GPU is given, as it
- * would read it -- the indices, the vertices they name in every buffer bound
- * and the texels of the textures its shader reads -- taken at each submit in
- * queue order. Not the constants: the core sends of them what a draw's shader
- * reads, and behind them in the range bound lies what other draws were sent. The guest code must have taken each
- * part of the program in the guest, and each copy, target and query must have
- * been made, or the gate would compare nothing.
+ * What is compared: every call's answer, what a getter wrote and what the program read back of
+ * a surface; and every draw the GPU is given, as it would read it -- the indices, the vertices
+ * they name in every buffer bound and the texels of the textures its shader reads -- taken at
+ * each submit in queue order. Not the constants: the core sends of them what a draw's shader
+ * reads, and behind them in the range bound lies what other draws were sent. The guest code
+ * must have taken each part of the program in the guest, and each copy, target and query must
+ * have been made, or the gate would compare nothing.
  */
 
 import { test } from 'node:test';
@@ -1724,7 +1721,7 @@ async function partings(version, gate, steps, played = new Map(), bits = 32){
         const a = /** @type {Played} */ (played.get(one));
         const b = /** @type {Played} */ (played.get(other));
         const found = parting([one, a.gpu.map(unconstant)],
-                            [other, b.gpu.map(unconstant)], 'GPU draw');
+            [other, b.gpu.map(unconstant)], 'GPU draw');
         if (found)
         {
             wrong.push(found);
@@ -1784,7 +1781,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
                 for (const [name, guestCode, drained = false] of gate.arms)
                 {
                     const run = await play(version, guestCode, steps, true, bits, drained,
-            coreOf(version));
+                        coreOf(version));
                     if (guestCode)
                     {
                         run.guestSlots.forEach(method=>asCode.add(method));
@@ -2012,7 +2009,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
                 for (const [name, guestCode, drained = false] of gate.arms)
                 {
                     const run = await play(version, guestCode, steps, true, bits, drained,
-            coreOf(version));
+                        coreOf(version));
                     played.set(name, run);
                     streamDrains += run.drains;
                     if (guestCode && !drained)
