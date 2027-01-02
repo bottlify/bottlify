@@ -9,7 +9,7 @@
 // attributes, what passes from stage to stage, built-in variables, and the textures' slots. A
 // stage the program has not is the renderer's own.
 use crate::glsl::{Executable, Kept, WRITTEN};
-use crate::shader_language::link::fixed_location;
+use crate::shader_language::link::{fixed_location, slots};
 use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
 use crate::shader_language::wgsl::{Look, Passed, StageText};
@@ -424,6 +424,12 @@ impl<'a> Shader<'a> {
     /// An attribute of any type from the vec4s of its locations, a column each. The program's `own`
     /// has without an array the value glVertexAttrib gave it, and no colour or normal.
     fn attribute(&mut self, to: &str, ty: &Type, at: usize, own: bool) -> Option<()> {
+        if let Type::Array(made) = ty {
+            let step = slots(&made.0) as usize;
+            return (0..made.1 as usize).try_for_each(|k| {
+                self.attribute(&format!("{to}[{k}]"), &made.0, at + k * step, own)
+            });
+        }
         let (base, cols, rows) = match *ty {
             Type::Scalar(base) => (base, 1, 1),
             Type::Vector(base, rows) => (base, 1, rows as usize),

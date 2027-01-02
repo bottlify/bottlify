@@ -10,7 +10,7 @@
 //! into it and what was captured out of it, so no array or target is bound, wherever it lies.
 use super::compute::{computes, Own};
 use super::*;
-use shader_language::link::fixed_location;
+use shader_language::link::{fixed_location, slots};
 use shader_language::types::{Base, Type, FLOAT, VEC3, VEC4};
 use shader_language::wgsl::lanes;
 use shader_language::feedback::Feedback;
@@ -41,8 +41,7 @@ pub struct Written {
 /// The arrays a program's vertex shader reads, by location, and whether each is its own attribute.
 fn arrays(program: &Program) -> Vec<(usize, bool)> {
     let own = program.attributes.iter().flat_map(|one| {
-        let columns = if let Type::Matrix { cols, .. } = one.ty { cols as usize } else { 1 };
-        (0..columns).map(|c| (one.location as usize + c * one.ty.column_slots(), true))
+        (one.location..one.location + slots(&one.ty)).map(|at| (at as usize, true))
     });
     own.chain(program.builtin_attributes.iter().map(|name| (fixed_location(name) as usize, false)))
         .collect()
@@ -129,6 +128,11 @@ pub fn write(exe: &Executable, text: &StageText, through: bool) -> Option<Writte
 
 /// An attribute from the vec4s of its locations, a column each.
 fn given(body: &mut String, to: &str, ty: &Type, at: usize) -> Option<()> {
+    if let Type::Array(made) = ty {
+        let step = slots(&made.0) as usize;
+        return (0..made.1 as usize)
+            .try_for_each(|k| given(body, &format!("{to}[{k}]"), &made.0, at + k * step));
+    }
     let (base, cols, rows) = match *ty {
         Type::Scalar(base) => (base, 1, 1),
         Type::Vector(base, rows) => (base, 1, rows as usize),

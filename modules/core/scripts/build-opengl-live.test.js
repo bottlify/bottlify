@@ -7520,6 +7520,24 @@ test('an assembled colour is held from nought to one where every target has it s
     }
 });
 
+test('an attribute that is an array has a location each element, and is listed as one', async t=>{
+    const { gl, lost } = await glslPair(t);
+    const program = glslProgram(gl, `#version 330
+        in mat2 m[2]; uniform int i;
+        void main(){ gl_Position = vec4(m[0][i], m[1][i]); }`, `#version 330
+        out vec4 c; void main(){ c = vec4(1.0); }`);
+    const first = gl.glGetAttribLocation(program, 'm');
+    assert.ok(first >= 0);
+    assert.deepEqual(['m[0]', 'm[1]', 'm[2]', 'm[1][0]'].map(name=>
+        gl.glGetAttribLocation(program, name)), [first, first + 2, -1, -1]);
+    const { name, size, type } = gl.glGetActiveAttrib(program, 0);
+    assert.deepEqual([name, size, type], ['m[0]', 2, 0x8b5a]);
+    gl.glUseProgram(program);
+    gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    gl.glFinish();
+    assert.deepEqual(lost, []);
+});
+
 test('a line of whole numbers is an image as a plane of them is', async t=>{
     const { gl } = await glslPair(t);
     for (const [inside, format, type, code] of [[0x8d82, 0x8d99, GL.INT, 0],

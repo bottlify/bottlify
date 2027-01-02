@@ -2038,6 +2038,24 @@
    ]
   },
   {
+   "path": "tools/gates/gl-reference-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do programs of GLSL, desktop and ES, and of ARB's assembly come out in the renderer in Rust as in an OpenGL nobody here wrote: what the language has, each of its functions and lookups, and random assembly? Says \"not measured\" and does not pass where the machine has no Mesa.",
+   "command": "npm run cdp:reference [-- language|embedded|functions|lookups|assembled ...]",
+   "tests": [
+    "tools/gates/gl-reference-gate.test.js"
+   ],
+   "parts": [
+    "tools/gates/gl-language-programs.mjs",
+    "tools/gates/gl-language.programs.txt",
+    "tools/gates/gl-program-draw.mjs",
+    "tools/gates/gl-values-draw.mjs",
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-texel-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -3979,6 +3997,18 @@
    "command": "",
    "tests": [
     "tools/lib/cdp.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/system-gl.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Call the system's own OpenGL, Mesa's software driver, from Node: a reference nobody here wrote",
+   "command": "",
+   "tests": [],
+   "parts": [
+    "tools/lib/system-gl.py"
    ]
   },
   {

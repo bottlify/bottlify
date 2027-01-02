@@ -76,7 +76,8 @@
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
   translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
-  captured (such a program does not link); arrays of subroutine uniforms are refused. Every
+  captured (such a program does not link); arrays of subroutine uniforms, and arrays of blocks
+  passed from a stage to the next, are refused. Every
   target draws with one sample a pixel. A framebuffer whose attachments differ in size, has
   separate depth and stencil images, or a slice of a 3D texture is
   `GL_FRAMEBUFFER_UNSUPPORTED`; `glBlitFramebuffer` copies colour only. Some limits are below
