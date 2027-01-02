@@ -284,7 +284,7 @@ test('UP unbinds stream zero and unsupported declaration draws fail before GPU w
     // A tangent is shader-only, so the fixed path needs no stream one.
     assert.equal(send(core, [draw]), 1);
     assert.equal(log.filter(entry=>entry[0] === 'draw').length, 1);
-    // BLENDWEIGHT is a genuine unsupported fixed input. Preserve the
+    // The fixed stages take no NORMAL of four shorts. Preserve the
     // transactional rejection test with this declaration instead.
     elements[5] = 0x3000a;
     new Uint32Array(core.memory.buffer, core.decl_input(), elements.length).set(elements);
