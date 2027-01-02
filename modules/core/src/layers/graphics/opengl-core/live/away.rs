@@ -49,7 +49,7 @@ impl Encoder {
     }
     /// The thread that draws, or its device, writes it from here on.
     pub(super) unsafe fn leave(&mut self, id: usize) {
-        if self.models && id != 0 && id < OWN && self.stores[id].usage > RESERVED {
+        if self.models && id != 0 && !named::own(id) && self.stores[id].usage > RESERVED {
             if self.stores[id].map == 0 { release_store(self, id); }
             self.stores[id].flags |= AWAY;
             self.stores[id].ready = 1;
@@ -107,7 +107,7 @@ pub unsafe extern "C" fn stores_asked(s: &mut State, what: u32, first: u32, bits
 #[no_mangle]
 pub unsafe extern "C" fn store_version(s: &mut State, id: usize) -> u32 {
     match (s[PLAN] as *mut Encoder).as_mut() {
-        Some(e) if id < OWN => e.version(id),
+        Some(e) if !named::own(id) => e.version(id),
         _ => 0,
     }
 }
@@ -117,7 +117,7 @@ pub unsafe extern "C" fn store_version(s: &mut State, id: usize) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn take_store(s: &mut State, id: usize, bytes: u32, version: u32) -> u32 {
     let Some(e) = (s[PLAN] as *mut Encoder).as_mut() else { return 0; };
-    if id == 0 || id >= OWN || e.stores[id].usage <= RESERVED || e.logical[id] != bytes
+    if id == 0 || named::own(id) || e.stores[id].usage <= RESERVED || e.logical[id] != bytes
         || bytes == 0 || e.version(id) != version
     {
         return 0;

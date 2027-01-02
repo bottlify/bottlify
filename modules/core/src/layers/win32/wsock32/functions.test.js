@@ -1647,7 +1647,7 @@ test('getaddrinfo refuses what Windows refuses, with the code as its answer', ()
     assert.equal(fx.call('getaddrinfo', [name, 0, hinted([0, 23]), RESULT]), WSAEAFNOSUPPORT,
         'no IPv6 stack, as on an XP that did not install one');
     assert.equal(fx.call('getaddrinfo', [name, 0, hinted([0, 0, 9]), RESULT]), WSAESOCKTNOSUPPORT);
-    assert.equal(fx.call('getaddrinfo', [name, 0, hinted([0x100]), RESULT]), WSAEINVAL);
+    assert.equal(fx.call('getaddrinfo', [name, 0, hinted([0x20]), RESULT]), WSAEINVAL);
     assert.equal(fx.call('getaddrinfo', [0, cstring(fx, TEXT2, '80'), hinted([2]), RESULT]),
         WSAEINVAL, 'AI_CANONNAME with no node');
     assert.equal(fx.call('getaddrinfo', [name, 0, hinted([0, 0, 0, 0, 16]), RESULT]),
@@ -1676,6 +1676,208 @@ test('getaddrinfo asks the transport\'s resolver and lists every address it gave
 
     fx.registry.resolve = ()=>Promise.resolve([]);
     assert.equal(await fx.call('getaddrinfo', [TEXT, 0, 0, RESULT]), WSAHOST_NOT_FOUND);
+});
+
+/** @param {ReturnType<typeof fixture>} fx @param {number} at @param {string} text */
+const wideAt = (fx, at, text)=>{
+    fx.host.guest.W.write(at, text);
+    return at;
+};
+
+test('GetAddrInfoW resolves as getaddrinfo does, its texts UTF-16, and FreeAddrInfoW takes it back',
+    async()=>{
+        /** @type {number[]} */
+        const freed = [];
+        /** @type {string[]} */
+        const asked = [];
+        const fx = fixture();
+        /** @type {any} */ (fx.host.heap).free = (/** @type {number} */ at)=>freed.push(at);
+        fx.registry.resolve = (/** @type {string} */ name)=>{
+            asked.push(name);
+            return Promise.resolve([0x0a000001, 0x0a000002]);
+        };
+        fx.bytes.fill(0, HINTS, HINTS + 32);
+        fx.setDword(HINTS, 2);
+        wideAt(fx, TEXT, 'server.example');
+        wideAt(fx, TEXT2, 'http');
+        assert.equal(await fx.call('GetAddrInfoW', [TEXT, TEXT2, HINTS, RESULT]), 0);
+        assert.deepEqual(asked, ['server.example']);
+        const first = addrinfoAt(fx, fx.dword(RESULT));
+        assert.equal(fx.host.guest.W.read(first.canonname, 64), 'server.example');
+        assert.deepEqual([...fx.bytes.subarray(first.addr + 2, first.addr + 8)],
+            [0, 80, 10, 0, 0, 1]);
+        fx.call('FreeAddrInfoW', [fx.dword(RESULT)]);
+        assert.deepEqual(freed, [fx.dword(RESULT), first.next]);
+
+        fx.registry.resolve = ()=>Promise.resolve([]);
+        assert.equal(await fx.call('GetAddrInfoW', [TEXT, 0, 0, RESULT]), WSAHOST_NOT_FOUND);
+    });
+
+test('a service of no characters is no port, and an answer leaves no error', ()=>{
+    for (const name of ['getaddrinfo', 'GetAddrInfoW'])
+    {
+        const fx = fixture();
+        fx.bytes.fill(0, TEXT, TEXT + 4);
+        fx.call('WSASetLastError', [0xdead]);
+        assert.equal(fx.call(name, [TEXT, TEXT, 0, RESULT]), 0, name);
+        assert.equal(fx.call('WSAGetLastError'), 0);
+        const info = addrinfoAt(fx, fx.dword(RESULT));
+        assert.deepEqual([...fx.bytes.subarray(info.addr + 2, info.addr + 4)], [0, 0]);
+    }
+});
+
+test('the wide names of the host, of an address and of a number are the narrow ones in UTF-16',
+    ()=>{
+        const fx = fixture();
+        const { W } = fx.host.guest;
+        writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: 80 });
+        assert.equal(fx.call('GetNameInfoW', [NAME, SOCKADDR_IN_SIZE, TEXT, 9, TEXT2, 5, 0]), 0);
+        assert.deepEqual([W.read(TEXT, 64), W.read(TEXT2, 64)], ['bottlify', 'http']);
+        assert.equal(fx.call('GetNameInfoW', [NAME, SOCKADDR_IN_SIZE, TEXT, 8, 0, 0, 0]), WSAEFAULT,
+            'the room is in characters, the end one of them');
+        assert.equal(fx.call('GetHostNameW', [TEXT, 9]), 0);
+        assert.equal(W.read(TEXT, 64), 'bottlify');
+        assert.equal(fx.call('GetHostNameW', [TEXT, 8]), SOCKET_ERROR);
+
+        assert.equal(fx.call('InetPtonW', [AF_INET, wideAt(fx, TEXT, '10.0.0.1'), OUT]), 1);
+        assert.deepEqual([...fx.bytes.subarray(OUT, OUT + 4)], [10, 0, 0, 1]);
+        assert.equal(fx.call('InetPtonW', [AF_INET, wideAt(fx, TEXT, '10.0.0'), OUT]), 0);
+        assert.equal(fx.call('InetNtopW', [AF_INET, OUT, TEXT, 9]), TEXT);
+        assert.equal(W.read(TEXT, 64), '10.0.0.1');
+        assert.equal(fx.call('InetNtopW', [AF_INET, OUT, TEXT, 8]), 0);
+    });
+
+test('inet_pton takes no number with a zero before it, and the wide one says why it refuses', ()=>{
+    const fx = fixture();
+    for (const said of ['1.1.1.010', '1.1.1.00', '1.1.1.0xa', ''])
+    {
+        fx.call('WSASetLastError', [0xdead]);
+        assert.equal(fx.call('inet_pton', [AF_INET, cstring(fx, TEXT, said), OUT]), 0, said);
+        assert.equal(fx.call('WSAGetLastError'), 0xdead);
+        assert.equal(fx.call('InetPtonW', [AF_INET, wideAt(fx, TEXT, said), OUT]), 0, said);
+        assert.equal(fx.call('WSAGetLastError'), WSAEINVAL);
+    }
+    assert.equal(fx.call('inet_ntop', [AF_INET, OUT, TEXT, 4]), 0);
+    assert.equal(fx.call('WSAGetLastError'), WSAEINVAL);
+    assert.equal(fx.call('inet_addr', [0]), 0xffffffff);
+    assert.equal(fx.call('WSAGetLastError'), WSAEFAULT);
+});
+
+test('getaddrinfo takes the flags Vista brought, and AI_NUMERICSERV keeps a name from being one',
+    ()=>{
+        const fx = fixture();
+        cstring(fx, TEXT, '10.0.0.1');
+        const asked = (/** @type {number} */ flags, /** @type {string} */ service)=>{
+            fx.bytes.fill(0, HINTS, HINTS + 32);
+            fx.setDword(HINTS, flags);
+            return fx.call('getaddrinfo', [TEXT, cstring(fx, TEXT2, service), HINTS, RESULT]);
+        };
+        for (const flags of [0x8, 0x10, 0x100, 0x400, 0x800, 0xc00])
+        {
+            assert.equal(asked(flags, '80'), 0, `0x${flags.toString(16)}`);
+            assert.equal(fx.dword(fx.dword(RESULT)), 0, 'the answer has no flags');
+        }
+        assert.equal(asked(0x8, 'http'), WSAHOST_NOT_FOUND);
+        assert.equal(asked(0x20, '80'), WSAEINVAL, 'a flag there is none of');
+    });
+
+test('what a call keeps for its answer is its thread\'s own', ()=>{
+    const fx = fixture();
+    const first = fx.call('inet_ntoa', [0x04030201]);
+    fx.onThread({ name: 'other' });
+    const second = fx.call('inet_ntoa', [0x01020304]);
+    assert.notEqual(second, first);
+    assert.equal(fx.host.readCString(first, 16), '1.2.3.4');
+    assert.equal(fx.host.readCString(second, 16), '4.3.2.1');
+    assert.equal(fx.call('inet_ntoa', [0x01020304]), second);
+});
+
+/** An address, its port and scope, and the text Windows gives it and takes. */
+const ENDPOINTS = /** @type {[text: string, family: number, address: number[], port: number,
+    scope?: number][]} */ ([
+        ['0.0.0.0', AF_INET, [0, 0, 0, 0], 0],
+        ['255.255.255.255:65535', AF_INET, [255, 255, 255, 255], 65535],
+        ['::1', 23, [...new Array(15).fill(0), 1], 0],
+        ['[20ab::2001]:33274', 23, [0x20, 0xab, ...new Array(12).fill(0), 0x20, 1], 33274],
+        ['20ab::2001%4660', 23, [0x20, 0xab, ...new Array(12).fill(0), 0x20, 1], 0, 4660],
+        ['[20ab::2001%4660]:33274', 23, [0x20, 0xab, ...new Array(12).fill(0), 0x20, 1], 33274,
+            4660],
+    ]);
+
+for (const letter of /** @type {const} */ (['A', 'W']))
+{
+    test(`WSAAddressToString${letter} and WSAStringToAddress${letter} are each other's inverse`,
+        ()=>{
+            const fx = fixture();
+            const { guest } = fx.host;
+            const text = guest[letter];
+            for (const [said, family, address, port, scope = 0] of ENDPOINTS)
+            {
+                const size = family === AF_INET ? SOCKADDR_IN_SIZE : 28;
+                text.write(TEXT, said);
+                fx.bytes.fill(0xab, NAME, NAME + 40);
+                fx.setDword(OUT, size + 10);
+                assert.equal(fx.call(`WSAStringToAddress${letter}`, [TEXT, family, 0, NAME, OUT]),
+                    0, said);
+                assert.equal(fx.dword(OUT), size);
+                assert.equal(guest.u16(NAME), family);
+                assert.deepEqual([...fx.bytes.subarray(NAME + 2, NAME + 4)],
+                    [port >> 8, port & 0xff]);
+                const at = NAME + (family === AF_INET ? 4 : 8);
+                assert.deepEqual([...fx.bytes.subarray(at, at + address.length)], address);
+                assert.equal(family === AF_INET || fx.dword(NAME + 24) === scope, true);
+
+                fx.setDword(OUT, 0);
+                const back = ()=>fx.call(`WSAAddressToString${letter}`,
+                    [NAME, size, 0, TEXT2, OUT]);
+                assert.equal(back(), SOCKET_ERROR);
+                assert.equal(fx.call('WSAGetLastError'), WSAEFAULT);
+                assert.equal(fx.dword(OUT), said.length + 1, 'the room it needs');
+                assert.equal(back(), 0);
+                assert.equal(text.read(TEXT2, 64), said);
+            }
+            fx.setDword(OUT, 0);
+            text.write(TEXT, '1.1.1.1');
+            assert.equal(fx.call(`WSAStringToAddress${letter}`, [TEXT, AF_INET, 0, NAME, OUT]),
+                SOCKET_ERROR);
+            assert.deepEqual([fx.call('WSAGetLastError'), fx.dword(OUT)],
+                [WSAEFAULT, SOCKADDR_IN_SIZE]);
+        });
+}
+
+test('WSAStringToAddress reads an IPv4 address as inet_addr does, with nothing beside it', ()=>{
+    const fx = fixture();
+    const read = (/** @type {string} */ said, family = AF_INET)=>{
+        cstring(fx, TEXT, said);
+        fx.bytes.fill(0xab, NAME, NAME + 28);
+        fx.setDword(OUT, 28);
+        if (fx.call('WSAStringToAddressA', [TEXT, family, 0, NAME, OUT]) !== 0)
+        {
+            assert.equal(fx.call('WSAGetLastError'), WSAEINVAL, said);
+            assert.equal(fx.dword(NAME) & 0xffff, 0, 'no family');
+            return null;
+        }
+        const { host, port } = /** @type {any} */ (readSockaddr(fx.host.guest, NAME));
+        return [host, port];
+    };
+    for (const [said, host, port] of /** @type {[string, number, number][]} */ ([
+        ['1.1.1.0xaA', 0x010101aa, 0], ['1.1.1.010', 0x01010108, 0], ['1:1', 1, 1],
+        ['1.2', 0x01000002, 0], ['1.2.3:1', 0x01020003, 1], ['203569230:123', 0x0c22384e, 123],
+        ['0x123456789', 0x23456789, 0], ['0777:10', 0x1ff, 10], ['3.4.756', 0x030402f4, 0],
+        ['127.127.127.127:0xAbCd', 0x7f7f7f7f, 43981], ['127.127.127.127:010', 0x7f7f7f7f, 8]]))
+    {
+        assert.deepEqual(read(said), [host, port], said);
+    }
+    for (const said of ['', ' ', '127.0.0.1:', '127.0.0.1:0', '127.0.0.1:65537', '127.0.0.1:08',
+        '255.255.255.256', 'a', '1.1.1.0x', '1.1.1.08', '1.1.1.-2', '1.2.', '1..2', '756.3.4',
+        '3.4.65536', '3.4.5.6.7', ' 3.4.5.6', '3.4.5.6 ', '[0.1.2.3]', '::1'])
+    {
+        assert.equal(read(said), null, JSON.stringify(said));
+    }
+    for (const said of ['::1]:65535', '1.2.3.4', '1:2:3:', ''])
+    {
+        assert.equal(read(said, 23), null, JSON.stringify(said));
+    }
 });
 
 test('getnameinfo names the loopback and the services file\'s ports, numbers otherwise', ()=>{
@@ -1875,7 +2077,7 @@ test('inet_pton and inet_ntop read and write both families\' text', ()=>{
     assert.equal(fx.call('inet_ntop', [AF_INET, OUT, OUT2, 16]), OUT2);
     assert.equal(fx.read(OUT2, 9), '10.0.0.1\0');
     assert.equal(fx.call('inet_ntop', [AF_INET, OUT, OUT2, 8]), 0, 'no room for the terminator');
-    assert.equal(fx.call('WSAGetLastError', []), 87);
+    assert.equal(fx.call('WSAGetLastError', []), WSAEINVAL);
 });
 
 test('the catalogue holds MSAFD\'s TCP and UDP, its path unexpanded; no name space answers',

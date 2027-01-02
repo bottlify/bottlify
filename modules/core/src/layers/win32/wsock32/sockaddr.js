@@ -77,54 +77,41 @@ export function writeSockaddr(memory, pointer, address){
     memory.setBytes(pointer, bytes);
 }
 
+/** A number as an address's parts are written: hexadecimal, octal or decimal. */
+const NUMBER = /^(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)$/;
+/** @param {string} text @returns {number} the number, or NaN */
+export const numberOf = text=>(!NUMBER.test(text) ? NaN
+    : /^0[0-7]+$/.test(text) ? parseInt(text, 8) : Number(text));
+
 /**
- * Parses dotted-quad notation the way inet_addr does, which is not the way a
- * careful parser would: it accepts one, two, three or four parts, and the last
- * part fills every byte the earlier ones did not. "127.1" is 127.0.0.1, and
- * programs do rely on it.
+ * One to four numbers with dots between, the last of them every byte the others left: "127.1" is
+ * 127.0.0.1, and programs do rely on it.
+ *
+ * @param {string} text
+ * @returns {number | null} host order
+ */
+export function parseHost(text){
+    const parts = text.split('.').map(numberOf);
+    const last = /** @type {number} */ (parts.pop());
+    const room = 2 ** (8 * (4 - parts.length));
+    // A number alone is cut to 32 bits; the last of several has to fit.
+    if (parts.length > 3 || !parts.every(part=>part <= 0xff)
+        || !(parts.length === 0 ? last >= 0 : last < room))
+    {
+        return null;
+    }
+    return (parts.reduce((sum, part)=>sum * 256 + part, 0) * room + last % room) >>> 0;
+}
+
+/**
+ * An address as inet_addr reads it: what a blank parts from it is not looked at, and a blank alone
+ * is the address 0.
  *
  * @param {string} text
  * @returns {number} host order, or INADDR_NONE
  */
 export function parseAddress(text){
-    const trimmed = text.trim();
-    if (trimmed === '')
-    {
-        return INADDR_NONE;
-    }
-    const parts = trimmed.split('.');
-    if (parts.length > 4)
-    {
-        return INADDR_NONE;
-    }
-    /** @type {number[]} */
-    const numbers = [];
-    for (const part of parts)
-    {
-        if (!/^\d+$/.test(part))
-        {
-            return INADDR_NONE;
-        }
-        numbers.push(Number(part));
-    }
-    // Every part but the last is one byte; the last fills the remainder.
-    const leading = numbers.slice(0, -1);
-    const tail = numbers[numbers.length - 1];
-    if (leading.some(value=>value > 0xff))
-    {
-        return INADDR_NONE;
-    }
-    const tailBits = (4 - leading.length) * 8;
-    if (tailBits < 32 && tail >= 2 ** tailBits)
-    {
-        return INADDR_NONE;
-    }
-    let result = 0;
-    for (const value of leading)
-    {
-        result = (result << 8 | value) >>> 0;
-    }
-    return ((result * 2 ** tailBits) + tail) >>> 0;
+    return text === ' ' ? 0 : parseHost(text.split(/[ \t-\r]/, 1)[0]) ?? INADDR_NONE;
 }
 
 /** @param {number} host host order @returns {string} */
