@@ -6962,6 +6962,75 @@ test('a dispatch reads the texture of its sampler, the one drawn into before it 
     assert.deepEqual(lost, []);
 });
 
+test('patches are drawn by a tessellator alone, and its room is what the device says was asked',
+    async t=>{
+        const { js, gl, lost, fake } = await glslPair(t);
+        const PATCHES = 0x000e;
+        const made = (/** @type {any} */ ctx, /** @type {[number, string][]} */ shaders)=>{
+            const id = ctx.glCreateProgram();
+            for (const [type, source] of shaders)
+            {
+                const shader = ctx.glCreateShader(type);
+                ctx.glShaderSource(shader, [source]);
+                ctx.glCompileShader(shader);
+                ctx.glAttachShader(id, shader);
+            }
+            ctx.glLinkProgram(id);
+            assert.equal(ctx.glGetProgramiv(id, GL.LINK_STATUS)[0], 1,
+                ctx.glGetProgramInfoLog(id));
+            return id;
+        };
+        /** @type {[number, string][]} */
+        const plain = [[GL.VERTEX_SHADER, 'void main(){gl_Position=gl_Vertex;}'],
+            [GL.FRAGMENT_SHADER, 'void main(){gl_FragColor=vec4(1.0);}']];
+        /** @type {[number, string]} */
+        const evaluation = [0x8e87, `#version 400 compatibility
+            layout(quads) in; void main(){ gl_Position = gl_in[0].gl_Position; }`];
+        /** @type {number[]} */
+        const begun = [];
+        for (const ctx of [js, gl])
+        {
+            const [without, through] = [made(ctx, plain), made(ctx, [...plain, evaluation])];
+            const draws = (/** @type {number} */ program, /** @type {number} */ mode)=>{
+                ctx.glUseProgram(program);
+                ctx.glDrawArrays(mode, 0, 4);
+                return ctx.glGetError();
+            };
+            assert.equal(draws(without, PATCHES), GL.INVALID_OPERATION);
+            assert.equal(draws(through, GL.TRIANGLES), GL.INVALID_OPERATION);
+            ctx.glBegin(PATCHES);
+            begun.push(ctx.glGetError());
+            begun.at(-1) || ctx.glEnd();
+            ctx.glGetError();
+            ctx.glPatchParameteri?.(0x8e72, 4);
+            ctx === gl || assert.equal(draws(through, PATCHES), 0);
+        }
+        assert.equal(begun[1], begun[0], 'glBegin');
+        // What is read back is what the patches asked for: more than there is room for.
+        const create = fake.device.createBuffer;
+        fake.device.createBuffer = (/** @type {any} */ asked)=>{
+            const buffer = create.call(fake.device, asked);
+            if (asked.size === 8 && asked.usage === 9)
+            {
+                buffer.mapAsync = async()=>{};
+                buffer.getMappedRange = ()=>Uint32Array.of(300000, 3000000).buffer;
+            }
+            return buffer;
+        };
+        const largest = ()=>Math.max(...fake.of('createBuffer').map(({ descriptor })=>
+            descriptor.size));
+        gl.glDrawArrays(PATCHES, 0, 800);
+        gl.glFinish();
+        assert.equal(gl.glGetError(), 0);
+        assert.equal(fake.count('drawIndirect'), 1);
+        assert.ok(largest() < 2 ** 24);
+        for (let k = 0; k < 5; k++) await new Promise(done=>setTimeout(done, 1));
+        assert.match(lost.join(), /past the room the tessellator had/);
+        gl.glDrawArrays(PATCHES, 0, 800);
+        gl.glFinish();
+        assert.equal(largest(), 2 ** 24, 'room for three million indices');
+    });
+
 test('a draw through a geometry shader is four passes and a draw by what they counted', async t=>{
     const { js, gl, lost, fake } = await glslPair(t);
     const program = (/** @type {any} */ ctx, /** @type {string} */ more = '')=>{

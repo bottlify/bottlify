@@ -33,10 +33,19 @@ pub(super) unsafe fn stored(
     [word, id, offset, size]
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn dispatch(s: &mut State, x: u32, y: u32, z: u32) {
+    dispatch_compute(s, false, x, y, z);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dispatch_indirect(s: &mut State, offset: u32) {
+    dispatch_compute(s, true, offset, 0, 0);
+}
+
 // 94 names a synchronous packet: the adapter copies what is in it, or submits what refers to it,
 // before the memory can be used again.
-#[no_mangle]
-pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32, y: u32, z: u32) {
+unsafe fn dispatch_compute(s: &mut State, indirect: bool, x: u32, y: u32, z: u32) {
     if !enter(s) {
         return;
     }
