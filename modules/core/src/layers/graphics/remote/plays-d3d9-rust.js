@@ -38,7 +38,8 @@ if (utf8.decode(new Uint8Array(stamps[1])) !== stampOf(D3D7_COMMANDS)
 }
 
 /** @param {any} gpu @param {number} width @param {number} height @param {any} settings */
-const create = (gpu, width, height, settings)=>createProbeSync(gpu, core, width, height, settings);
+const create = (gpu, width, height, settings)=>
+    createProbeSync(gpu, core, width, height, { ...settings, translator: FILE });
 
 export { spentLine };
 

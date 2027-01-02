@@ -171,6 +171,18 @@
     "reason": "figures report snapshot, once per diagnostics dump"
    }
   },
+  "core/src/layers/graphics/d3d9-core/adapter.mjs": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the name of a shader's text, once as it is translated"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the same name read back, once as a recipe of another run is tried against the shaders the program has"
+   }
+  },
   "core/src/layers/graphics/d3dcompiler/compile.js": {
    "structuredClone": {
     "count": 1,
@@ -314,9 +326,9 @@
   },
   "core/src/layers/graphics/webgpu/ready-pipelines.js": {
    "JSON.stringify": {
-    "count": 3,
+    "count": 4,
     "repeating": 0,
-    "reason": "a pipeline or a layout written down once, as it is made; the file of them, a while after the last"
+    "reason": "a pipeline or a layout written down once, as it is made; the file of them, a while after the last; the list for another machine, when a tool asks"
    },
    "JSON.parse": {
     "count": 4,

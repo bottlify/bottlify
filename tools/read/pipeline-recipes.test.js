@@ -11,9 +11,12 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { readyPipelines } from '../../modules/core/src/layers/graphics/webgpu/ready-pipelines.js';
-import { recipeNumbers } from './pipeline-recipes.mjs';
+import { createHere } from '../../modules/core/src/layers/graphics/d3d9-core/live/twin.fixture.mjs';
+import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { foreignIn, recipeNumbers } from './pipeline-recipes.mjs';
 
 const TOOL = fileURLToPath(new URL('./pipeline-recipes.mjs', import.meta.url));
 
@@ -72,4 +75,67 @@ test('what is no such body is not measured', ()=>{
     assert.equal(status, 1);
     assert.equal(stdout.toString(), '');
     assert.match(stderr.toString(), /not measured/);
+});
+
+/** The list of a run that drew with shaders of its own, in the core in Rust. */
+function listOf(){
+    const gpu = createFakeDevice();
+    const ready = readyPipelines(gpu.device);
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { translator: 'a build' });
+    const record = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+        [commandSlot(name), (args.length + 2) * 4, ...args];
+    // vs_2_0: dcl_position v0; mov oPos, v0. ps_2_0: def c0, 1, 0, 0, 0; mov oC0, c0.
+    probe.createVertexShader(1, Uint32Array.of(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,
+        0x02000001, 0xc00f0000, 0x90e40000, 0xffff));
+    probe.createPixelShader(2, Uint32Array.of(0xffff0200, 0x05000051, 0xa00f0000, 0x3f800000, 0, 0,
+        0, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff));
+    probe.createVertexDeclaration(3, new Uint8Array(Uint32Array.of(0, 2).buffer));
+    probe.createVertexBuffer(4, 80, 520, 0, 0);
+    const words = Uint32Array.from([record('BeginScene'), record('SetVertexDeclaration', 3),
+        record('SetStreamSource', 0, 4, 0, 20), record('SetVertexShader', 1),
+        record('SetPixelShader', 2), record('DrawPrimitive', 4, 0, 1),
+        record('SetRenderState', 22, 1), record('DrawPrimitive', 4, 0, 1),
+        record('EndScene')].flat());
+    probe.input.set(new Uint8Array(words.buffer));
+    probe.replay(words.byteLength);
+    probe.flush();
+    probe.destroy();
+    return ready.recipes();
+}
+
+test('a list of the core\'s holds hashes, states and formats alone, and the tool says so', ()=>{
+    const file = join(mkdtempSync(join(tmpdir(), 'recipes-')), 'pipelines');
+    const list = listOf();
+    writeFileSync(file, deflateRawSync(list));
+    assert.match(execFileSync(process.execPath, [TOOL, file]).toString(), /^recipes 2,/);
+    const body = JSON.parse(new TextDecoder().decode(list));
+    assert.deepEqual(foreignIn(body), []);
+    /** @param {(recipe: any) => void} change */
+    const spoilt = change=>{
+        const recipe = JSON.parse(body.pipelines[0][0]);
+        change(recipe);
+        return { ...body, pipelines: [[JSON.stringify(recipe), 0]] };
+    };
+    for (const wrong of [{ ...body, texts: { a: ['fn main() {}', ''] } },
+        { ...body, title: 'The name of a game' },
+        spoilt(one=>{
+            one.vertex.module = 'fn main() {}';
+        }),
+        spoilt(one=>{
+            one.vertex.module = `["0123456789abcdef-1",0,[[${Array(90).fill(4294901760)}],null]]`;
+        }),
+        spoilt(one=>{
+            one.label = 'C:\\\\Game\\\\shader.fx';
+        }),
+        spoilt(one=>{
+            one.vertex.constants = { words: Array(65).fill(1) };
+        })])
+    {
+        assert.equal(foreignIn(wrong).length, 1, JSON.stringify(wrong).slice(0, 90));
+    }
+    writeFileSync(file, deflateRawSync(JSON.stringify({ ...body, title: 'The name of a game' })));
+    const { status, stderr } = spawnSync(process.execPath, [TOOL, file]);
+    assert.equal(status, 1);
+    assert.doesNotMatch(stderr.toString(), /The name/);
 });

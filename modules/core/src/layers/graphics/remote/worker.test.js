@@ -559,7 +559,7 @@ test('counting, the worker says every frame presented, without its picture', asy
  *
  * @param {ReturnType<typeof linked>} linking
  */
-async function lentKeeper(linking){
+async function lentKeeper(linking, given = /** @type {Uint8Array | undefined} */ (undefined)){
     const { Worker } = await import('node:worker_threads');
     const memory = lent.run.memory;
     const keeper = new Worker(KEEPER, { eval: true, workerData: {
@@ -571,7 +571,7 @@ async function lentKeeper(linking){
     {
         /** The next channel the keeper serves, to the worker of a run.
          * @param {ReturnType<typeof linked>} to */
-        const lend = async to=>{
+        const lend = async(to, pipelines = /** @type {Uint8Array | undefined} */ (undefined))=>{
             const { root, prefix, at, length } = await new Promise((resolve, reject)=>{
                 keeper.once('message', resolve);
                 keeper.once('error', reject);
@@ -580,10 +580,10 @@ async function lentKeeper(linking){
                 join: ()=>({ shared: { memory, root } }),
                 serve: ()=>({ channel: new Uint8Array(memory.buffer, at, length), prefix }),
                 persist: ()=>keeper.postMessage('persist'),
-            }, 'a bottle');
+            }, pipelines ? null : 'a bottle', pipelines);
             return prefix;
         };
-        const prefix = await lend(linking);
+        const prefix = await lend(linking, given);
         return {
             prefix,
             lend: (/** @type {ReturnType<typeof linked>} */ to)=>{
@@ -1944,6 +1944,65 @@ for (const killed of [false, true])
         }
     });
 }
+
+test('a list of one run\'s pipelines has another machine\'s first run make them before it draws',
+    { timeout: 60_000 }, async()=>{
+        // vs_2_0: dcl_position v0; mov oPos, v0. ps_2_0: def c0, 1, 0, 0, 0; mov oC0, c0.
+        const vertex = Uint32Array.of(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,
+            0x02000001, 0xc00f0000, 0x90e40000, 0xffff);
+        const pixel = Uint32Array.of(0xffff0200, 0x05000051, 0xa00f0000, 0x3f800000, 0, 0, 0,
+            0x02000001, 0x800f0800, 0xa0e40000, 0xffff);
+        /** A run that has no disk, and what it lists. @param {Uint8Array} [given] */
+        const played = async given=>{
+            const { gpu, scope, served, linking } = await openedWorker();
+            linking.handlers.graphics.rust(true);
+            const keeper = await lentKeeper(linking, given ?? Uint8Array.of(1, 2, 3));
+            const made = ()=>gpu.count('createRenderPipeline');
+            const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+            const { device } = deviceOn(sender);
+            /** @type {{ shader?: any }[]} */
+            const [vs, ps] = [{}, {}];
+            assert.equal(device.CreateVertexShader(vertex, vs), D3D_OK);
+            assert.equal(device.CreatePixelShader(pixel, ps), D3D_OK);
+            device.SetFVF(0x002);
+            sender.flush();
+            for (let turn = 0; turn < (given ? 300 : 0) && (served.ready()?.making !== 0
+                || gpu.count('createRenderPipelineAsync') === 0); turn++)
+            {
+                await new Promise(go=>{
+                    setTimeout(go, 10);
+                });
+            }
+            const before = made();
+            device.BeginScene();
+            assert.ok(vs.shader && ps.shader);
+            device.SetVertexShader(vs.shader);
+            device.SetPixelShader(ps.shader);
+            device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(12 * 3), 12);
+            device.EndScene();
+            device.Present();
+            sender.flush();
+            for (let turn = 0; turn < 500 && (sender.behind() > 0
+                || served.ready()?.asked === 0); turn++)
+            {
+                await settle();
+            }
+            const list = await linking.bridge.link.call('graphics', 'debug', [{ pipelines: true }]);
+            const figures = served.ready();
+            sender.close();
+            await served.leave();
+            await linking.close();
+            await keeper.close();
+            assert.deepEqual(gpu.errors, []);
+            return { list, figures, asked: made() - before };
+        };
+        const first = await played();
+        assert.ok(first.asked > 0 && first.figures?.ready === 0, JSON.stringify(first.figures));
+        assert.ok(first.list instanceof Uint8Array && first.list.length > 100);
+        const second = await played(first.list);
+        assert.deepEqual([second.asked, second.figures?.ready, second.figures?.refused],
+            [0, second.figures?.asked, 0]);
+    });
 
 test('a run\'s GPU device goes though something of it never ends', async t=>{
     const said = t.mock.method(console, 'error', ()=>{});

@@ -424,11 +424,14 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             const bytes = declaration(elements);
             resource(out.declaration, 'VertexDeclaration',
                 (/** @type {number} */ id)=>probe.createVertexDeclaration(id, bytes));
+            // At once, as a shader is known: pipelines are made for both before a draw binds them.
+            identify(out.declaration);
         });
         for (const kind of ['VertexShader', 'PixelShader'])
         {
             after(device, 'Create'+kind, (/** @type {any} */ _tokens, /** @type {any} */ out)=>{
                 const shader = out.shader;
+                probe.knowShader(shader.tokens);
                 resource(shader, kind, (/** @type {number} */ id)=>
                     probe['create'+kind](id, shader.tokens, 0));
             });

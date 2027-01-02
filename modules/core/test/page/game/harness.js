@@ -2147,7 +2147,8 @@ export function createHarness(canvas, how = {}){
             screen: request.screen ?? undefined,
             // The graphics layer's own configuration, whatever fields the run
             // names: a switch the layer defaults off is turned on per run here.
-            graphics: request.graphics ?? undefined,
+            graphics: request.pipelines ? { ...request.graphics,
+                pipelines: fromBase64(request.pipelines) } : request.graphics ?? undefined,
             // The bottle's graphics choice, as the launcher passes it.
             graphicsApi: request.graphicsApi ?? undefined,
             // Peeks every pointer argument on every call, which the launcher
@@ -2602,6 +2603,10 @@ export function createHarness(canvas, how = {}){
         // What the graphics worker answers across its link, or why it did not: a readout
         // refused there (a record its link cannot carry) is said, not the report lost.
         const played = graphicsWorker ? await app.debug.devices().catch(notAnswered) : null;
+        // The list for another's first run, for the tool to put beside the bottle.
+        const listed = graphicsWorker && request.keepPipelines
+            ? await app.debug.pipelines() : null;
+        result.pipelines = listed && toBase64(listed);
         result.graphics = {
             created: graphics.created ?? [],
             // count:bytes:hash of every compressed block handed to OpenGL.
