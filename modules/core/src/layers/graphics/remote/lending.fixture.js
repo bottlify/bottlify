@@ -181,7 +181,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         another(){
             const placed = placeLending(run, STASH_BYTES);
             return { lent: { lending: placed, identity: run.identity, ramAt: ram.byteOffset,
-                ramBytes: ram.length, base }, calls: atOnceRing(run),
+                ramBytes: ram.length, base }, calls: atOnceRing(run), run,
             borrower: createBorrower(placed, address=>ram.byteOffset + address - base,
                 over.borrowing) };
         },
@@ -207,6 +207,7 @@ export function spaceLending(run, frames, write){
     return {
         lent: { lending, identity: run.identity, frames },
         calls: atOnceRing(run),
+        run,
         borrower: createBorrower(lending, (address, length)=>placeOf(whole, frames, 0,
             address, length), openMemory(run.memory)),
         /** @type {import('./fence.js').PageHold['hold']} */

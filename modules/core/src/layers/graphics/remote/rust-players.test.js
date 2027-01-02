@@ -66,25 +66,8 @@ async function brought(rust, api, { fails = false } = {}){
     }
 }
 
-test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, 'direct3d']))
-    {
-        for (const api of ['d3d7', 'd3d8', 'd3d9'])
-        {
-            assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
-        }
-        assert.deepEqual(await brought(rust, 'opengl'),
-            { loaded: rust ? [] : ['opengl'], said: [] });
-    }
-});
-
-test('one that says no, or names another, has none of it', async()=>{
-    assert.deepEqual(await brought(false, 'opengl'), { loaded: [], said: [] });
-    assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
-});
-
 test('Direct3D 10 and 11 are in Rust only where they are asked for', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, false, 'direct3d', 'direct3d9']))
+    for (const rust of /** @type {const} */ ([undefined, false]))
     {
         assert.deepEqual(await brought(rust, 'd3d10'), { loaded: [], said: [] }, `${rust}`);
     }
@@ -95,20 +78,22 @@ test('Direct3D 10 and 11 are in Rust only where they are asked for', async()=>{
         { loaded: ['d3d10-census'], said: [] });
 });
 
-test('Direct3D 7 to 9 are in Rust whatever is asked but false, which only a test does', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d9', 'direct3d10', 'opengl']))
+test('Direct3D 7 to 9 and OpenGL are in Rust whatever is asked, but for false, which only a test'
+    + ' says: OpenGL alone', async()=>{
+    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d10', 'direct3d10-census']))
     {
-        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        for (const api of ['d3d7', 'd3d8', 'd3d9', 'opengl'])
         {
             assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
         }
     }
     assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
+    assert.deepEqual(await brought(false, 'opengl'), { loaded: ['opengl'], said: [] });
 });
 
-test('where the renderer of Direct3D 7 to 9 does not load it is an error: there is no other',
+test('where the renderer of Direct3D 7 to 9 or OpenGL does not load it is an error: no other is',
     async()=>{
-        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        for (const api of ['d3d7', 'd3d8', 'd3d9', 'opengl'])
         {
             await assert.rejects(brought(undefined, api, { fails: true }),
                 new RegExp(`${api} is not drawn: .*renderer.wasm: 404`));
@@ -118,14 +103,12 @@ test('where the renderer of Direct3D 7 to 9 does not load it is an error: there 
 test('asked for, it is loaded once, as a library is brought', async()=>{
     assert.deepEqual(await brought(true, 'd3d7'), { loaded: ['d3d7'], said: [] });
     assert.deepEqual(await brought(true, 'd3d8'), { loaded: ['d3d8'], said: [] });
-    assert.deepEqual(await brought(true, 'opengl'), { loaded: ['opengl'], said: [] });
-    assert.deepEqual(await brought('direct3d9', 'd3d9'), { loaded: ['d3d9'], said: [] });
 });
 
 test('where it does not load the JavaScript draws, and it is said once', async()=>{
-    const { loaded, said } = await brought(true, 'opengl', { fails: true });
-    assert.deepEqual(loaded, ['opengl'], 'not asked for again');
-    assert.deepEqual(said, ['opengl is drawn in JavaScript: its renderer in Rust did not load:'
+    const { loaded, said } = await brought(true, 'd3d10', { fails: true });
+    assert.deepEqual(loaded, ['d3d10'], 'not asked for again');
+    assert.deepEqual(said, ['d3d10 is drawn in JavaScript: its renderer in Rust did not load:'
         + ' renderer.wasm: 404']);
 });
 

@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    DIRECT3D, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
+    RUST_ALONE, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -334,7 +334,7 @@ export function serveGraphics(scope, deps){
                 return inRust.get(rustPartOf(rust, api));
             }
             catch (e){
-                if (DIRECT3D.has(api))
+                if (RUST_ALONE.has(api))
                 {
                     // There is no other renderer of theirs to go on with.
                     throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
@@ -1682,7 +1682,7 @@ export function serveGraphics(scope, deps){
                 // texels OpenGL was handed as read here, to set beside the recording's
                 // (`compressedTextures`, `imageDigests`).
                 const { compressedDigest, compressedDigests, pixelDigests, imageDigests }
-                    = { ...NO_TEXELS, ...apis.has('opengl') ? apis.get('opengl') : {} };
+                    = { ...NO_TEXELS, ...inRust.has('opengl') ? inRust.get('opengl') : {} };
                 return { devices: [...liveDump.devices]
                     .map(figures=>figures()),
                 compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`

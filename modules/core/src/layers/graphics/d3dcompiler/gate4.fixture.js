@@ -17,6 +17,7 @@
  * Nothing in the product reaches this file.
  */
 
+import { PRIMITIVES } from '../../win32/d3dx9/hlsl-lower.js';
 import { parse } from '../../win32/d3dx9/hlsl-parser.js';
 import { check } from '../../win32/d3dx9/hlsl-check.js';
 import { createEvaluator } from '../../win32/d3dx9/hlsl-eval.js';
@@ -200,7 +201,7 @@ function leaves(type, value, semantic, out){
  * @param {string} profileName
  * @param {{ trials?: number, seed?: number, ulp?: number, absolute?: number,
  *     relative?: number, range?: { lo: number, hi: number }, flags?: number }} [options]
- * @returns {Promise<{ bytes: Uint8Array }>}
+ * @returns {Promise<{ bytes: Uint8Array, vertices: number, strips: number }>}
  */
 export async function runGate4(source, profileName, options = {}){
     const result = await compileShader4(source, { profile: profileName, flags: options.flags });
@@ -228,6 +229,8 @@ export async function runGate4(source, profileName, options = {}){
     const range = options.range ?? { lo: -2, hi: 2 };
     const next = generator((options.seed ?? 1) * 7919 + profileName.length);
     const trials = options.trials ?? 4;
+    /** Of a geometry shader, over the trials. */
+    const made = { vertices: 0, strips: 0 };
     for (let trial = 0; trial < trials; trial++)
     {
         // Uniforms, by name, and the buffers they are written into.
@@ -263,17 +266,16 @@ export async function runGate4(source, profileName, options = {}){
         const args = {};
         /** @type {Map<number, number[]>} */
         const inputs = new Map();
-        for (const p of entry.params)
-        {
-            if (p.isUniform || (p.dir ?? 'in') === 'out')
-            {
-                continue;
-            }
-            const value = randomValue(p.type, next, range);
-            args[p.name] = value;
+        /** A geometry shader's vertices. @type {Map<number, number[]>[]} */
+        const vertices = [];
+        const primitive = Math.floor(next() * 9);
+        const instance = Math.floor(next() * 4);
+        /** Puts a value where the signature says. @param {Type} type @param {any} value
+         * @param {string | null} semantic @param {Map<number, number[]>} into */
+        const give = (type, value, semantic, into)=>{
             /** @type {{ key: string, flat: number[], base: string }[]} */
             const flat = [];
-            leaves(p.type, value, p.semantic, flat);
+            leaves(type, value, semantic, flat);
             for (const leaf of flat)
             {
                 const element = container.inputs.find(e=>`${e.name.toUpperCase()}${e.index}`
@@ -282,14 +284,45 @@ export async function runGate4(source, profileName, options = {}){
                 {
                     continue;
                 }
-                const reg = inputs.get(element.register) ?? [0, 0, 0, 0];
+                const reg = into.get(element.register) ?? [0, 0, 0, 0];
                 leaf.flat.forEach((x, i)=>{
                     reg[i] = leaf.base === 'bool' ? (x ? 0xffffffff : 0) : bitsOf(x, leaf.base);
                 });
-                inputs.set(element.register, reg);
+                into.set(element.register, reg);
+            }
+        };
+        for (const p of entry.params)
+        {
+            if (p.type.kind === 'stream')
+            {
+                // Its number, which is all a stream is to the tree.
+                args[p.name] = 0;
+                continue;
+            }
+            if (p.isUniform || (p.dir ?? 'in') === 'out')
+            {
+                continue;
+            }
+            const own = { SV_PRIMITIVEID: primitive, SV_GSINSTANCEID: instance }[
+                p.semantic?.toUpperCase() ?? ''];
+            const value = profileName.startsWith('gs') && own !== undefined ? own
+                : randomValue(p.type, next, range);
+            args[p.name] = value;
+            if (p.type.kind === 'array' && p.mods.some(mod=>PRIMITIVES.has(mod)))
+            {
+                const { elem } = p.type;
+                value.forEach((/** @type {any} */ one, /** @type {number} */ i)=>
+                    give(elem, one, p.semantic, vertices[i] ??= new Map()));
+            }
+            else
+            {
+                give(p.type, value, p.semantic, inputs);
             }
         }
+        /** What the tree appended. @type {(any | null)[]} */
+        const appended = [];
         const evaluator = createEvaluator(checked.module, {
+            stream: (_, vertex)=>void appended.push(vertex),
             uniform: sym=>{
                 if (!uniforms.has(sym.name))
                 {
@@ -329,13 +362,16 @@ export async function runGate4(source, profileName, options = {}){
         const expected = [];
         leaves(entry.returnType, reference.result, entry.semantic, expected);
         entry.params.forEach((p, i)=>{
-            if ((p.dir ?? 'in') !== 'in')
+            if ((p.dir ?? 'in') !== 'in' && p.type.kind !== 'stream')
             {
                 leaves(p.type, reference.outs.get(i), p.semantic, expected);
             }
         });
         const run = runSm4(bytes, {
             inputs,
+            vertices,
+            primitive,
+            instance,
             buffers,
             texture: (op, slot, sampler, operands)=>{
                 if (op.startsWith('resinfo'))
@@ -363,8 +399,9 @@ export async function runGate4(source, profileName, options = {}){
         {
             throw new Error(`trial ${trial}: killed ${run.killed}, the tree ${reference.killed}`);
         }
-        for (const leaf of expected)
-        {
+        /** @param {{ key: string, flat: number[], base: string }} leaf
+         * @param {Map<number, number[]>} outputs @param {string} where */
+        const compare = (leaf, outputs, where)=>{
             const element = container.outputs.find(e=>`${e.name.toUpperCase()}${e.index}`
                 === leaf.key);
             if (!element)
@@ -372,12 +409,12 @@ export async function runGate4(source, profileName, options = {}){
                 throw new Error(`no output ${leaf.key} in the signature`);
             }
             const got = element.register === 0xffffffff ? [run.depth]
-                : run.outputs.get(element.register) ?? [];
+                : outputs.get(element.register) ?? [];
             leaf.flat.forEach((want, c)=>{
                 const bits = got[c];
                 if (bits === undefined)
                 {
-                    throw new Error(`trial ${trial}: ${leaf.key}.${'xyzw'[c]} never written`);
+                    throw new Error(`${where}: ${leaf.key}.${'xyzw'[c]} never written`);
                 }
                 const fine = (()=>{
                     if (leaf.base !== 'float')
@@ -396,11 +433,28 @@ export async function runGate4(source, profileName, options = {}){
                 })();
                 if (!fine)
                 {
-                    throw new Error(`trial ${trial}: ${leaf.key}.${'xyzw'[c]} is ${leaf.base
+                    throw new Error(`${where}: ${leaf.key}.${'xyzw'[c]} is ${leaf.base
                         === 'float' ? asFloat(bits) : bits >>> 0}, the tree says ${want}`);
                 }
             });
+        };
+        expected.forEach(leaf=>compare(leaf, run.outputs, `trial ${trial}`));
+        const shapes = (/** @type {any[]} */ list)=>list.map(one=>(one ? 'v' : '|')).join('');
+        if (shapes(appended) !== shapes(run.stream))
+        {
+            throw new Error(`trial ${trial}: the stream is ${shapes(run.stream)}, the tree's ${
+                shapes(appended)}`);
         }
+        const elem = entry.params.map(({ type })=>type).find(type=>type.kind === 'stream')?.elem;
+        appended.forEach((vertex, at)=>{
+            /** @type {{ key: string, flat: number[], base: string }[]} */
+            const held = [];
+            elem && vertex && leaves(elem, vertex, null, held);
+            held.forEach(leaf=>compare(leaf, /** @type {Map<number, number[]>} */ (run.stream[at]),
+                `trial ${trial}, vertex ${at}`));
+        });
+        made.vertices += appended.filter(Boolean).length;
+        made.strips += appended.filter(one=>!one).length;
     }
-    return { bytes };
+    return { bytes, ...made };
 }

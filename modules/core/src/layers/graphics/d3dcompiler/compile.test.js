@@ -192,8 +192,8 @@ test('what the compiler refuses, it says in fxc\'s words', async()=>{
     const semantic = await compileShader4('float4 main() : COLOR { return 0; }',
         { profile: 'ps_4_0' });
     assert.match(semantic.messages, /error X4503: invalid ps_4_0 output semantic 'COLOR'/);
-    const geometry = await compileShader4('void main() {}', { profile: 'gs_4_0' });
-    assert.match(geometry.messages, /error X3506: 'gs_4_0': geometry and compute shaders/);
+    const computing = await compileShader4('void main() {}', { profile: 'cs_5_0' });
+    assert.match(computing.messages, /error X3506: 'cs_5_0': compute shaders are not compiled/);
     const model5 = await compileShader4(
         'uint u; uint4 main() : SV_Target { return countbits(u); }', { profile: 'ps_4_0' });
     assert.match(model5.messages, /'countbits' is not available in ps_4_0/);
