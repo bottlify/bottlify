@@ -227,7 +227,8 @@ export function createSm4Builder(profile){
             case 'imm': return `i${src.t}${src.values.map(v=>(Object.is(v, -0) ? '-0' : v))}`;
             case 'cb': return `c${src.buffer.slot}:${src.row}:${src.rel ? keyOf(src.rel) : ''}:${
                 src.swz}${flags}`;
-            case 'input': return `v${inputs.indexOf(src.input)}:${src.swz}${flags}`;
+            case 'input': return `v${inputs.indexOf(src.input)}/${src.vertex ?? ''}:${src.swz}${
+                flags}`;
             case 'resource': return `t${src.resource.name}:${src.element}`;
             case 'sampler': return `s${src.sampler.name}:${src.element}`;
             default: return '?';

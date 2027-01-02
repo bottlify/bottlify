@@ -301,7 +301,9 @@ test('the block fits its two pages and its regions follow one another', ()=>{
     assert.equal(SHADOW.VERTEX_FORMAT + 4, SHADOW.BOUND_VALID);
     assert.equal(SHADOW.BOUND_VALID + ((BOUND.FORMAT + 1 + 3) & ~3), SHADOW.MODE);
     assert.equal(SHADOW.MODE + 4 * 4, SHADOW.PLAYS);
-    assert.equal(SHADOW.PLAYS + 4, SHADOW.SIZE);
+    assert.equal(SHADOW.PLAYS + 4, SHADOW.LEFT_HOST);
+    assert.equal(SHADOW.LEFT_HOST + 4, SHADOW.HELD_WAITED);
+    assert.equal(SHADOW.HELD_WAITED + 4, SHADOW.SIZE);
     assert.equal(BUFFER.QUEUED + 4, BUFFER.SPARES);
     // A dynamic buffer's other storages, then whether each is the guest's to move onto.
     assert.equal(BUFFER.SPARES + BUFFER.SPARE_COUNT * 4, BUFFER.SPARE_FREE);
@@ -370,8 +372,8 @@ test('the routines end in a jump to their own trap, and check the flag first', (
     // The two buffer routines take the device's lock, through EDX, before
     // they look at the buffer.
     const takeLock = [0xb8, ...le(1), 0x87, 0x82, ...le(SHADOW.HELD), 0x85, 0xc0];
-    assert.ok(find(lock, takeLock) > 0 && find(lock, takeLock) < 40, 'the lock takes it first');
-    assert.ok(find(unlock, takeLock) > 0 && find(unlock, takeLock) < 30,
+    assert.ok(find(lock, takeLock) > 0 && find(lock, takeLock) < 50, 'the lock takes it first');
+    assert.ok(find(unlock, takeLock) > 0 && find(unlock, takeLock) < 50,
         'and so does the unlock');
     // They count the call in the device's block and let the lock go last --
     // before the lock writes the program's pointer, which may fault.

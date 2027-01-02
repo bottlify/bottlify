@@ -135,8 +135,8 @@ export const SHADOW = {
     /**
      * The device's lock, as Direct3D's runtime takes its critical section
      * round every call of a device made multithreaded: a command routine and
-     * Lock and Unlock in the guest take it with `xchg` (`HELD_GUEST`) and a
-     * routine that finds it taken leaves for the host; the host takes it
+     * Lock and Unlock in the guest take it with `xchg` (`HELD_GUEST`), waiting a
+     * moment for another routine, and leave for the host's; the host takes it
      * (`HELD_HOST`) while it reads or writes the words the routines change.
      * With threads on several executors a routine otherwise ran beside the
      * host's reading of its words -- an unlock record or a locked range lost,
@@ -165,7 +165,7 @@ export const SHADOW = {
     TARGETS_VALID: 5424 + 96,
     /**
      * Why routines left for the host, counted by the routines as they leave:
-     * the device's lock taken by the host or a routine on another executor;
+     * the device's lock kept by a routine on another executor (`HELD_TRIES`);
      * the command ring with no room; a command whose arguments the routine
      * leaves to the host. Each a call that plays the ring on the process's
      * executor, which a counter of host calls cannot tell apart.
@@ -222,7 +222,13 @@ export const SHADOW = {
      * unbound since is not, and its levels are locked with the draws left where they are.
      */
     PLAYS: 5924 + 16,
-    SIZE: 5940 + 4,
+    /**
+     * Beside `LEFT_HELD`, which a routine counts as it gives up waiting for another's: a leaving
+     * because the host held the device's lock, and a lock had by a short wait on the spot.
+     */
+    LEFT_HOST: 5940 + 4,
+    HELD_WAITED: 5940 + 8,
+    SIZE: 5940 + 12,
 };
 
 /**
@@ -303,6 +309,10 @@ export const POLLS_BETWEEN = 128;
 /** Who holds `SHADOW.HELD`: a routine in the guest, or the host. */
 export const HELD_GUEST = 1;
 export const HELD_HOST = 2;
+/** The looks a routine gives another's hold before it leaves for the host (`takeHeld`): 1.4 to
+ * 1.9 ns each where measured, so some 2 us, where the way to the host takes a program's thread
+ * about 180 and has the host hold the lock against the next. */
+export const HELD_TRIES = 1000;
 
 /** The bits of `SHADOW.DRAWABLE`. */
 export const DRAW = Object.freeze({

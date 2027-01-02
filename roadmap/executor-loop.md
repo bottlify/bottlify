@@ -99,7 +99,7 @@ The first two are work of this plan; a timed slice keeps the host's loop, as a t
 There is no second way in JavaScript. What is not written yet stops the program and says its name, and
 `cpu.loop: 'rust'` stays off until the list of those is empty; then the old way goes in one change.
 
-## What a slice asks of JavaScript today
+## What a slice asked of JavaScript
 
 Doom 3's demo in play, two executors, fake GPU, a 4-core VM, 10 s from the 72nd, calls counted by V8 (`Profiler`'s
 precise coverage), one run, 2027-01-02. The other executor: 2,166 slices a second and 462 thousand calls of JavaScript
@@ -116,12 +116,18 @@ functions, 213 a slice. The process's own: 324 slices of its own a second. A cal
 | `rdtsc`'s clock | 6 thousand | 6 | a scale and its last answer | 6. an import of the clock alone |
 | the registers changed with another executor's (`swap`) | 203 on the process's | 1 | two blocks | 1. a loop in wasm |
 
-**The first is made (2027-01-02).** `whole_slices` of `run_slice.rs` begins and ends slices itself, the section
-of the frames with them, and makes one after another while the thread may go on, nothing is the host's and no more than
-4 ms went by. The same ten seconds, one run: 434 thousand calls a second to 216 (without what the last run's list took),
-985 calls into wasm for 2,200 slices; 96 in a hundred run whole there. Frames a second within the noise of this
-machine. Still the host's: a slice it is to look at first (`host_first`, `mayRunWhole`), whose flags are variables of
-JavaScript until the roads below are in Rust; and a call ends every millisecond for the translator's turn (5).
+**Made since (2027-01-02), and the road is closed for the other executor.** `whole_slices` of `run_slice.rs` begins
+and ends slices itself, the section of the frames with them, one after another while the thread may go on, nothing is
+the host's and no more than 4 ms went by (1); the host's own begin is left for tools, the tests' reference, a process of
+two blocks of code and a slice it is to look at first, 97 of 20,574 of the process's, and the report counts them. A
+store into code is told only who holds code on its page (2): of 30 thousand calls a second 1 is left, and none was
+worth a move to Rust. An exit the host answers goes on from where it stood (3). The regions an access missed in are
+looked for once (4). The translator is asked every 4 ms, the calls it learns from read in wasm between (5).
+
+What it was worth, by profiles of ten seconds, one run each on trees not the same: JavaScript of the cpu layer and cork
+took 4.33 % of the other executor's thread before and 2.47 after, and its calls went from 434 thousand a second to some
+150. Frames a second did not change past the noise of four pairs. What is left has no function past 0.4 % of the
+thread: `rdtsc`'s clock (6) is 0.05 to 0.1 and is not worth its own road.
 
 What the last run translated was being written out in the same ten seconds, 28 thousand calls, and is no slice's.
 

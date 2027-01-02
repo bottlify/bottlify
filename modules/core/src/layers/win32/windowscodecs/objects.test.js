@@ -20,6 +20,7 @@ import { asDeclared } from '../common/com-declared.fixture.js';
 import { declarationOf, shapeOf } from '../../../system/signature.js';
 import { CodecError, WINCODEC } from './frames.js';
 import { PixelWork } from './sources.js';
+import { commandsOf } from '../images-rust/commands.js';
 import { guestOver, piecesVolume } from '../common/guest.fixture.js';
 import { encodeBmp } from '../gdiplus/codecs.js';
 import { liesIn } from '../../../system/buffer-now.js';
@@ -1443,6 +1444,9 @@ test('WIC median cut adds transparency without reordering the source bitmap', as
     const t = setup();
     const run = await trackedRun();
     t.guest.run = run;
+    // The command the run's pictures are worked on by stays with it.
+    commandsOf(run);
+    const kept = run.count();
     const f = await t.factory();
     const pixels = t.block(8);
     t.guest.set32s(pixels, [0xffffffff, 0xff000000]);
@@ -1452,10 +1456,10 @@ test('WIC median cut adds transparency without reordering the source bitmap', as
     assert.equal(await t.call(palette, 'InitializeFromBitmap', [bitmap, 3, 1]), S_OK);
     assert.deepEqual(t.records.get(palette).object.state.colours, [0xff000000, 0xffffffff, 0]);
     const old = t.records.get(palette).object.state.colours;
-    assert.equal(run.count(), 0);
+    assert.equal(run.count(), kept);
     const place = run.place;
     run.place = size=>{
-        if (run.count() === 2)
+        if (run.count() === kept)
         {
             throw new NoRoom('WIC palette', size, 'after');
         }
@@ -1464,15 +1468,16 @@ test('WIC median cut adds transparency without reordering the source bitmap', as
     const oom = 0x8007000e | 0;
     assert.equal(await t.call(palette, 'InitializeFromBitmap', [bitmap, 2, 0]), oom);
     assert.equal(t.records.get(palette).object.state.colours, old);
-    assert.equal(run.count(), 0);
+    assert.equal(run.count(), kept);
     const converter = await t.made(f, 'CreateFormatConverter');
     const target = t.guidAt(GUID.PixelFormat1bppIndexed);
     const make = ()=>t.call(converter, 'Initialize', [bitmap, target, 0, 0, 0, 0, 1]);
     assert.equal(await make(), oom);
-    assert.equal(run.count(), 0);
+    assert.equal(run.count(), kept);
     run.place = place;
     assert.equal(await make(), S_OK);
     assert.deepEqual(t.records.get(converter).object.state.palette, [0xff000000, 0xffffffff]);
+    commandsOf(run).dispose();
     run.close();
     assert.equal(await t.call(bitmap, 'CopyPixels', [0, 8, 8, pixels]), S_OK);
     assert.equal(t.u32(pixels), 0xffffffff);
@@ -1687,7 +1692,10 @@ test('WIC lends a fresh bitmap to a guest source but isolates a published destin
     {
         g.setPtr(table + slot * 8, slot);
     }
-    g.snapshot = ()=>assert.fail('no guest snapshot');
+    // A short row goes to what the crate is lent; no block of the guest's is copied whole.
+    const { snapshot } = g;
+    g.snapshot = (at, length, into, to)=>(into ? snapshot(at, length, into, to)
+        : assert.fail('no guest snapshot'));
     const bitmap = await t.made(f, 'CreateBitmapFromSource', [foreign, 0]);
     assert.equal(written, t.records.get(bitmap).object.state.address);
     assert.deepEqual([...g.view(written, 8)], [1, 2, 0, 0, 3, 4, 0, 0]);
@@ -1714,6 +1722,8 @@ test('WIC releases conversion and scaling scratch on success, failed placement a
         const t = setup();
         const run = await trackedRun();
         t.guest.run = run;
+        commandsOf(run);
+        const kept = run.count();
         const f = await t.factory();
         const input = t.block(4);
         t.guest.set32(input, 0xffffffff);
@@ -1728,14 +1738,14 @@ test('WIC releases conversion and scaling scratch on success, failed placement a
         const copy = ()=>t.call(scale, 'CopyPixels', [0, 4, 4, out]);
         const place = run.place;
         run.place = size=>{
-            if (run.count())
+            if (run.count() > kept)
             {
                 throw new NoRoom('WIC', size, 'after');
             }
             return place(size);
         };
         assert.equal(await copy(), 0x8007000e | 0);
-        assert.equal(run.count(), 0);
+        assert.equal(run.count(), kept);
         assert.equal(t.u32(out), 0);
         run.place = place;
         const write = t.guest.writeInto;
@@ -1743,14 +1753,15 @@ test('WIC releases conversion and scaling scratch on success, failed placement a
         t.guest.writeInto = (address, length)=>{
             assert.equal(address, out);
             assert.equal(length, 4);
-            assert.ok(run.count() > 1);
+            assert.ok(run.count() > kept);
             throw new Error('test output failure');
         };
         await assert.rejects(copy, /test output failure/);
-        assert.equal(run.count(), 0);
+        assert.equal(run.count(), kept);
         t.guest.writeInto = write;
         assert.equal(await copy(), S_OK);
         assert.equal(t.u32(out), 0xffffffff);
+        commandsOf(run).dispose();
         run.close();
     });
 

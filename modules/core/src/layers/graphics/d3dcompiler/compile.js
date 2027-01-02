@@ -15,8 +15,9 @@
  *
  * The code has the shape the lowering gives it: functions inlined, loops unrolled where their
  * count is known and run as `loop` where it is not, the arms of an `if` joined by `movc`.
- * What a model 4 program cannot be given here is refused by name: a geometry or compute
- * shader, a stream output, an unordered access view, a call through an interface.
+ * What a model 4 program cannot be given here is refused by name: a compute shader, a geometry
+ * shader of several streams, a stream output, an unordered access view, a call through an
+ * interface.
  */
 
 import { preprocessTracked } from '../../win32/d3dx9/preprocess.js';
@@ -26,16 +27,9 @@ import { check } from '../../win32/d3dx9/hlsl-check.js';
 import { LowerError, lower } from '../../win32/d3dx9/hlsl-lower.js';
 import { withLineMarkers } from '../../win32/d3dx9/hlsl-compile.js';
 import { createSm4Builder, TargetError4 } from './sm4-build.js';
-import { createTarget, layoutProgram } from './hlsl4.js';
+import { D3DCOMPILE, createTarget, geometryOf, layoutProgram } from './hlsl4.js';
 import { BackendError, writeProgram } from './sm4-backend.js';
 import { PROFILE_NAMES, profile4Of } from './sm4-ir.js';
-
-/** D3DCOMPILE_* (D3D10_SHADER_*), the flags the compiler reads. */
-const D3DCOMPILE = Object.freeze({
-    PACK_MATRIX_ROW_MAJOR: 1 << 3,
-    PACK_MATRIX_COLUMN_MAJOR: 1 << 4,
-    ENABLE_BACKWARDS_COMPATIBILITY: 1 << 12,
-});
 
 /**
  * @typedef {Object} Compile4Options
@@ -95,10 +89,10 @@ async function compile(source, options){
             + `targets ${PROFILE_NAMES.join(', ')}`);
         return failed();
     }
-    if (profile.kind === 'gs' || profile.kind === 'cs')
+    if (profile.kind === 'cs')
     {
-        messages.push(`error X3506: '${options.profile}': geometry and compute shaders are not `
-            + 'compiled here yet');
+        messages.push(`error X3506: '${options.profile}': compute shaders are not compiled `
+            + 'here yet');
         return failed();
     }
     const entryName = options.entry || 'main';
@@ -151,16 +145,17 @@ async function compile(source, options){
     try
     {
         const layout = layoutProgram(program, module, entry, fail);
+        const geometry = profile.kind === 'gs' ? geometryOf(entry, profile, fail) : null;
         const loops = new Set();
         for (;;)
         {
             const b = createSm4Builder(profile);
             const target = createTarget(b, profile, layout, module, fail,
-                ((options.flags ?? 0) & D3DCOMPILE.ENABLE_BACKWARDS_COMPATIBILITY) !== 0);
+                options.flags ?? 0);
             try
             {
                 lower(module, entry, /** @type {any} */ (profile), { loops, target });
-                built = { b, layout };
+                built = { b, layout, geometry };
                 break;
             }
             catch (e){
@@ -181,12 +176,12 @@ async function compile(source, options){
             pos: (e instanceof LowerError ? e.pos : null) ?? entry.decl.pos });
         return failed();
     }
-    const { b, layout } = built;
+    const { b, layout, geometry } = built;
     try
     {
         const bytes = writeProgram({ profile, instrs: b.instrs, inputs: b.inputs,
             outputs: b.outputs, buffers: layout.buffers, resources: layout.resources,
-            samplers: layout.samplers, vregCount: b.vregCount },
+            samplers: layout.samplers, vregCount: b.vregCount, geometry },
         { flags: options.flags ?? 0, entry: entryName });
         return { ok: true, bytes, messages: messages.map(m=>`${m}\n`).join('') };
     }

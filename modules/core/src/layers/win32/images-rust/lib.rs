@@ -463,7 +463,7 @@ fn power(v: f64, exponent: f64) -> f64 {
     let r = t - shift as f64 * ln2;
     let mut exp = 1.0;
     for i in (1..=14).rev() {
-        exp = 1.0 + r * exp / i as f64;
+        exp = 1.0 + r * exp * (1.0 / i as f64);
     }
     exp * f64::from_bits(((1023 + shift) as u64) << 52)
 }
@@ -667,15 +667,27 @@ fn area_pixel(c: &Call, target: u64, dx: u32, dy: u32) {
     let mut b = 0.0;
     let mut v = top as u32;
     while v < c.rows && (v as f64) < bottom {
-        let row = line(c.src.at(), c.pitch, c.rows, c.bottom_up, v);
+        // The source may be the rows this target reaches alone, from `offset` on.
+        let row = line(c.src.at(), c.pitch, c.rows, c.bottom_up, v - c.offset);
         let wy = bottom.min(v as f64 + 1.0) - top.max(v as f64);
         let mut u = left as u32;
         while u < c.columns && (u as f64) < right {
             let w = wy * (right.min(u as f64 + 1.0) - left.max(u as f64));
-            let opacity = sample(c, row, u, 3);
-            r += sample(c, row, u, 2) * w * opacity;
-            g += sample(c, row, u, 1) * w * opacity;
-            b += sample(c, row, u, 0) * w * opacity;
+            let opacity;
+            if c.from == 17 {
+                // Straight bytes, the kind most pictures are.
+                let color = word(row + u as u64 * 4);
+                let value = |k| channel(color, k) as f64 / 255.0;
+                opacity = value(3);
+                r += value(2) * w * opacity;
+                g += value(1) * w * opacity;
+                b += value(0) * w * opacity;
+            } else {
+                opacity = sample(c, row, u, 3);
+                r += sample(c, row, u, 2) * w * opacity;
+                g += sample(c, row, u, 1) * w * opacity;
+                b += sample(c, row, u, 0) * w * opacity;
+            }
             a += opacity * w;
             total += w;
             u += 1;
@@ -687,8 +699,37 @@ fn area_pixel(c: &Call, target: u64, dx: u32, dy: u32) {
         if a > 0.0 { b / a } else { 0.0 }, if total > 0.0 { a / total } else { 0.0 });
 }
 
+// The linear value of each of the 256 a channel of eight bits has, given in `table` by who converts
+// such a format into one that is linear or is made of the luminance.
+fn linear_steps(c: &Call) -> u64 {
+    let eight = indexed(c.from) || matches!(c.from, 8 | 14..=17 | 19 | 20);
+    let wanted = matches!(c.to, 5..=9) || linear(c.to);
+    if c.operation == WIC_CONVERT && eight && wanted && c.table.has(2048) && c.table.at() != 0 {
+        c.table.at()
+    } else { 0 }
+}
+
+#[inline(always)]
+fn step_of(c: &Call, steps: u64, row: u64, x0: u32, k: u32) -> f64 {
+    let at = steps + quant(sample(c, row, x0, k), 255) as u64 * 8;
+    unsafe { read_unaligned(at as *const f64) }
+}
+
 fn inside(first: u32, extent: u32, bound: u32) -> bool {
     first <= bound && extent <= bound - first
+}
+
+// A target that averages its source, which may be told from the row `offset` on and as far as is
+// averaged.
+fn averages(c: &Call) -> bool {
+    c.operation == WIC_SCALE && c.mode != 0 && !indexed(c.from) && codec(c.from)
+}
+
+// Past the last row of the source that an area under the target takes in.
+fn reached(c: &Call) -> u32 {
+    let bottom = (c.y + c.height) as f64 * (c.rows as f64 / c.scaled_height as f64);
+    let whole = bottom as u32;
+    whole.saturating_add(((whole as f64) < bottom) as u32).min(c.rows)
 }
 
 fn source_check(c: &Call) -> i32 {
@@ -699,6 +740,7 @@ fn source_check(c: &Call) -> i32 {
     let last = if !crop { c.rows } else if c.bottom_up == 0 { c.y + c.height }
         else { c.rows - c.y };
     let end = if crop { c.x + c.width } else { c.columns };
+    let last = if averages(c) { reached(c).saturating_sub(c.offset) } else { last };
     if !c.src.has(span(packed_bytes(end, bits(c.from)), c.pitch, last)) {
         return NEED_SRC;
     }
@@ -734,6 +776,11 @@ fn transform(c: &Call, room: u64, capacity: u32) -> i32 {
         return INVALID;
     }
     if c.width == 0 || c.height == 0 { return 0; }
+    if scale && c.offset != 0 && (!averages(c) || c.bottom_up != 0
+        || c.offset as f64 > c.y as f64 * (c.rows as f64 / c.scaled_height as f64))
+    {
+        return BAD_RECORD;
+    }
     let status = source_check(c);
     if status != 0 { return status; }
     if !c.dest.has(span(active, c.stride, c.height)) { return NEED_DEST; }
@@ -744,6 +791,7 @@ fn transform(c: &Call, room: u64, capacity: u32) -> i32 {
 
     let reverse_x = rotate && ((options & 8 != 0) != matches!(turns, 1 | 2));
     let reverse_y = rotate && ((options & 16 != 0) != (turns >= 2));
+    let steps = linear_steps(c);
     let direct = c.operation == WIC_CONVERT && f == to0 && (c.x as u64 * n as u64) & 7 == 0;
     for dy in 0..c.height {
         let dst = if staged { room + dy as u64 * active }
@@ -755,7 +803,7 @@ fn transform(c: &Call, room: u64, capacity: u32) -> i32 {
         }
         if bits(to0) <= 8 { clear(dst, active); }
         for dx in 0..c.width {
-            if scale && c.mode != 0 && !indexed(f) && codec(f) {
+            if averages(c) {
                 area_pixel(c, dst, dx, dy);
                 continue;
             }
@@ -779,6 +827,10 @@ fn transform(c: &Call, room: u64, capacity: u32) -> i32 {
                     out |= ((channel(color, k) * a + 127) / 255) << (k * 8);
                 }
                 put(dst + dx as u64 * 4, out);
+            } else if steps != 0 {
+                write_wic(to0, dst, dx, 0, 0, true, step_of(c, steps, row, u, 2),
+                    step_of(c, steps, row, u, 1), step_of(c, steps, row, u, 0),
+                    sample(c, row, u, 3));
             } else if f != to0 {
                 write_wic(to0, dst, dx, c.table.at(), c.count, linear(f),
                     sample(c, row, u, 2), sample(c, row, u, 1),
@@ -1341,6 +1393,67 @@ fn pack_plane(data: u64, out: u64, f: u32, w: u32, h: u32, step: u32, flip: u32,
     }
 }
 
+// A block's sixteen texels, its colours and alphas made once: those of a row a pitch apart, as far
+// as the level goes.
+fn open_block(f: u32, block: u64, out: u64, step: u64, w: u32, h: u32) {
+    let at = block + if f == BC1 { 0 } else { 8 };
+    let ends = word(at).rotate_left(16);
+    let four = f != BC1 || ends >> 16 > ends & 65535;
+    let mask = if f == BC1 { u32::MAX } else { 0xffffff };
+    let first = bc_color(ends, 0, four) as u64 | (bc_color(ends, 1, four) as u64) << 32;
+    let second = bc_color(ends, 2, four) as u64 | (bc_color(ends, 3, four) as u64) << 32;
+    let colors = word(at + 4);
+    let alphas = if f == BC1 { 0 } else { unsafe { read_unaligned(block as *const u64) } };
+    let mut ramp = 0u64;
+    if f > BC2 {
+        for i in 0..8 {
+            ramp |= (interpolate(byte(block), byte(block + 1), i) as u64) << (8 * i);
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * 4 + x;
+            let k = colors >> (2 * i) & 3;
+            let pair = if k < 2 { first } else { second };
+            let alpha = if f == BC1 { 0 }
+                else if f <= BC2 { (alphas >> (4 * i)) as u32 & 15 | ((alphas >> (4 * i)) as u32 & 15) << 4 }
+                else { (ramp >> (((alphas >> (16 + 3 * i)) as u32 & 7) * 8)) as u32 & 255 };
+            put(out + y as u64 * step + x as u64 * 4,
+                (pair >> (32 * (k & 1))) as u32 & mask | alpha << 24);
+        }
+    }
+}
+
+// A level into the working form at its own size, without what a stretch needs at each texel.
+fn plain(c: &Call, row: u64, rows: u32) -> bool {
+    let f = c.from;
+    if c.to > 22 || c.to < 21 || c.key != 0 || c.reversed != 0
+        || !(compressed(f) && c.to == 21 || matches!(f, 21 | 22))
+    {
+        return false;
+    }
+    let dest = c.dest.at();
+    let step = c.stride as u64;
+    if compressed(f) {
+        for v in 0..rows {
+            let blocks = line(row, c.pitch, rows, c.bottom_up, v);
+            for u in 0..units(f, c.width) {
+                open_block(f, blocks + u as u64 * texel(f),
+                    dest + v as u64 * 4 * step + u as u64 * 16, step,
+                    (c.width - u * 4).min(4), (c.height - v * 4).min(4));
+            }
+        }
+        return true;
+    }
+    let opaque = if f == 22 || c.to == 22 { 0xff000000 } else { 0 };
+    for v in 0..rows {
+        let from = line(row, c.pitch, rows, c.bottom_up, v);
+        let to = dest + v as u64 * step;
+        for u in 0..c.width as u64 { put(to + u * 4, word(from + u * 4) | opaque); }
+    }
+    true
+}
+
 fn transfer(c: &Call, room: u64, capacity: u32) -> i32 {
     let fill = c.operation == FILL_PACK;
     let f = if fill { 116 } else { c.from };
@@ -1380,6 +1493,7 @@ fn transfer(c: &Call, room: u64, capacity: u32) -> i32 {
     if status != 0 || room == QUERY { return status; }
     let start = c.src.at() + off + skip;
     let separate = temp != 0;
+    if same && !separate && !raw && !fill && c.x == 0 && plain(c, start, in_rows) { return 0; }
     let step = if native { bytes0 } else { w as u64 * 4 };
     for v in 0..if raw { out_rows } else { h } {
         let dst = if separate { room + v as u64 * step }
@@ -1423,23 +1537,41 @@ fn transfer(c: &Call, room: u64, capacity: u32) -> i32 {
 
 fn half_size(n: u32) -> u32 { (n >> 1).max(1) }
 
+// Four texels averaged, each channel rounded: two of them at a time, in halves of a word.
+fn mean(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let half = |s: u32| (a >> s & 0xff00ff) + (b >> s & 0xff00ff) + (c >> s & 0xff00ff)
+        + (d >> s & 0xff00ff) + 0x20002;
+    (half(0) >> 2 & 0xff00ff) | (half(8) >> 2 & 0xff00ff) << 8
+}
+
+// The level below one of plain BGRA. It may go over the start of its source: each texel is written
+// behind the last one read.
+fn halved(p: u64, step: u64, w: u32, h: u32, out: u64) {
+    let (dw, dh) = (half_size(w), half_size(h));
+    let right = if w > 1 { 4 } else { 0 };
+    let down = if h > 1 { step } else { 0 };
+    for v in 0..dh as u64 {
+        for u in 0..dw as u64 {
+            let at = p + v * 2 * step + u * 8;
+            put(out + (v * dw as u64 + u) * 4,
+                mean(word(at), word(at + right), word(at + down), word(at + right + down)));
+        }
+    }
+}
+
 fn halve(p: u64, w: u32, h: u32, picked: bool, color_key: u32) {
     let dw = half_size(w);
     let dh = half_size(h);
     for v in 0..dh {
         for u in 0..dw {
-            let mut value = 0;
+            let value;
             if picked {
                 value = word(p + (point(v, h, dh) as u64 * w as u64 + point(u, w, dw) as u64) * 4);
             } else {
                 let at = p + (v as u64 * w as u64 + u as u64) * 8;
                 let right = if w > 1 { 4 } else { 0 };
                 let down = if h > 1 { w as u64 * 4 } else { 0 };
-                for k in 0..4 {
-                    let a = at + k;
-                    let sum = byte(a) + byte(a + right) + byte(a + down) + byte(a + right + down);
-                    value |= ((sum + 2) >> 2) << (8 * k);
-                }
+                value = mean(word(at), word(at + right), word(at + down), word(at + right + down));
             }
             put(p + (v as u64 * dw as u64 + u as u64) * 4,
                 if value == color_key { 0 } else { value });
@@ -1526,6 +1658,20 @@ fn chain(c: &mut Call, room: u64, capacity: u32) -> i32 {
             c.result = n;
             c.size = output as u32;
         }
+        return 0;
+    }
+    if filter && n == 2 && f == 21 && c.bottom_up == 0
+        && !(c.mode != DEFAULT && c.mode & 255 <= 2)
+        && (c.dest.at() <= c.src.at() || !c.src.touches(&c.dest))
+    {
+        if room == QUERY { return 0; }
+        halved(c.src.at(), c.pitch as u64, w, h, c.dest.at());
+        c.width = w;
+        c.height = h;
+        c.to = t;
+        c.adjusted = 0;
+        c.result = n;
+        c.size = output as u32;
         return 0;
     }
     let temp = plane(21, w, h);

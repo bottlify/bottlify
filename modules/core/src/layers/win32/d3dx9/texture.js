@@ -7,10 +7,8 @@
 import { DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES, SURFACE, TEXTURE, UNKNOWN_RELEASE,
     createDeviceCalls } from './device.js';
 import { ImageError, readBmp, readDds, readImage } from './images.js';
-import {
-    FMT, decodeTexels, encodeTexels, halve, isCompressed, isCopyable, isSupported, keptAsIs,
-    layoutOf, resample,
-} from './pixels.js';
+import { FMT, isCompressed, isCopyable, isSupported, keptAsIs, layoutOf } from './formats.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { ImageBytes, encodedImage } from '../../media/internal/encoded-image.js';
 import { guestFields } from '../../../system/port.js';
 import { roomDenied } from '../../../system/byte-range.js';
@@ -171,6 +169,7 @@ function formatFromFile(file){
 export function createTextureLoader(host){
     const { lockedRect, method: call } = createDeviceCalls(host);
     const { guest } = host;
+    const pixels = ()=>texelsOf(guest.run);
     const images = createImageCache(host.images);
 
     /**
@@ -606,10 +605,10 @@ export function createTextureLoader(host){
                 const into = out.subarray(z * size, (z + 1) * size);
                 const source = slices[z].data;
                 const bgra = format === FMT.A8R8G8B8 ? source
-                    : decodeTexels(format, source, width, height, undefined, scratch ?? into);
+                    : pixels().decode(format, source, width, height, scratch ?? into);
                 if (target !== FMT.A8R8G8B8)
                 {
-                    encodeTexels(target, bgra, width, height, into);
+                    pixels().encode(target, bgra, width, height, into);
                 }
             }
             work.rewind(mark);
@@ -738,16 +737,16 @@ export function createTextureLoader(host){
             if (fits)
             {
                 bgra = keptAsIs(own.format)
-                    ? decodeTexels(own.format, own.data, lw, lh, undefined, plane)
+                    ? pixels().decode(own.format, own.data, lw, lh, plane)
                     : colorKey ? encodedImage(own.data, undefined, plane) : own.data;
             }
             else if (previous && level > 0)
             {
                 // Only an encoded mip's private decode may be reduced in place.
                 const reuse = plane === scratch && previous !== held[level - 1]?.data;
-                bgra = halve(previous, Math.max(1, w >> (level - 1)),
+                bgra = pixels().halve(previous, Math.max(1, w >> (level - 1)),
                     Math.max(1, h >> (level - 1)), reuse ? previous.subarray(0, lw * lh * 4)
-                        : plane).bgra;
+                        : plane);
             }
             else
             {
@@ -755,9 +754,9 @@ export function createTextureLoader(host){
                 const into = plane.allocate(lw * lh * 4);
                 const mark = scratch.head;
                 const texels = keptAsIs(top.format)
-                    ? decodeTexels(top.format, top.data, top.width, top.height, undefined, scratch)
+                    ? pixels().decode(top.format, top.data, top.width, top.height, scratch)
                     : top.data;
-                bgra = resample(texels, top.width, top.height, lw, lh, into);
+                bgra = pixels().resample(texels, top.width, top.height, lw, lh, into);
                 scratch.rewind(mark);
             }
             if (colorKey !== 0)
@@ -765,7 +764,8 @@ export function createTextureLoader(host){
                 applyColorKey(bgra, colorKey);
             }
             previous = bgra;
-            out.push(target === FMT.A8R8G8B8 ? bgra : encodeTexels(target, bgra, lw, lh, work));
+            out.push(target === FMT.A8R8G8B8 ? bgra
+                : pixels().encode(target, bgra, lw, lh, work));
         }
         return out;
     };
@@ -1013,14 +1013,15 @@ export function createTextureLoader(host){
             let bgra = copied ? null : packed;
             if (bgra && (from.width !== to.width || from.height !== to.height))
             {
-                bgra = resample(bgra, from.width, from.height, to.width, to.height, work);
+                bgra = pixels().resample(bgra, from.width, from.height, to.width, to.height,
+                    work);
             }
             if (bgra && colorKey !== 0)
             {
                 applyColorKey(bgra, colorKey);
             }
             const bytes = bgra && to.format !== FMT.A8R8G8B8
-                ? encodeTexels(to.format, bgra, to.width, to.height, work) : bgra ?? packed;
+                ? pixels().encode(to.format, bgra, to.width, to.height, work) : bgra ?? packed;
             const locked = scratch + SURFACE_DESC_BYTES;
             const write = layoutOf(to.format, to.width, to.height);
             /** The rows into a surface locked at `locked`. */
@@ -1371,7 +1372,7 @@ export function createTextureLoader(host){
             }
             const { first } = image;
             picked = { left, top, width: first.width, texels: keptAsIs(first.format)
-                ? decodeTexels(first.format, first.data, first.width, first.height, undefined, work)
+                ? pixels().decode(first.format, first.data, first.width, first.height, work)
                 : first.data };
             return { format: FMT.A8R8G8B8, width: right - left, height: bottom - top };
         }, async from=>{

@@ -21,7 +21,9 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { BUFFER, FLAG_SLOW_PATH, HELD_GUEST, LOCK_IN_PLACE, SHADOW, TEXTURE } from './block.js';
+import {
+    BUFFER, FLAG_SLOW_PATH, HELD_GUEST, HELD_HOST, LOCK_IN_PLACE, SHADOW, TEXTURE,
+} from './block.js';
 import {
     getRenderStateCode, getSurfaceLevelCode, getTargetCode, getTextureStageStateCode,
     getTransformCode,
@@ -438,7 +440,17 @@ test('the target getters hand out the block\'s pair with the reference it owes, 
     assert.equal(call(NINE, [0, OUT]), 'trap', 'a target the host has not said is the device\'s');
     assert.equal(call(DEPTH, [OUT]), 0, 'while the depth pair is');
     write(BLOCK + SHADOW.HELD, HELD_GUEST);
-    assert.equal(call(DEPTH, [OUT]), 'trap', 'the device\'s lock held elsewhere');
+    /** How often the routine left for who held the lock: another routine, the host; and waited. */
+    const left = ()=>[SHADOW.LEFT_HELD, SHADOW.LEFT_HOST, SHADOW.HELD_WAITED]
+        .map(at=>read(BLOCK + at));
+    const before = left();
+    assert.equal(call(DEPTH, [OUT]), 'trap', 'the device\'s lock held elsewhere, and not let go');
+    assert.deepEqual(left(), [before[0] + 1, before[1], before[2]]);
+    assert.equal(read(BLOCK + SHADOW.HELD), HELD_GUEST, 'and whose it is is not written over');
+    write(BLOCK + SHADOW.HELD, HELD_HOST);
+    assert.equal(call(DEPTH, [OUT]), 'trap', 'held by the host');
+    assert.deepEqual(left(), [before[0] + 1, before[1] + 1, before[2]]);
+    assert.equal(read(BLOCK + SHADOW.HELD), HELD_HOST);
     write(BLOCK + SHADOW.HELD, 0);
 
     mirror([TARGET, CELLS, 0, 0], 3);

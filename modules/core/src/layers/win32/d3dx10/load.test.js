@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { testRun } from '../../log/testing.fixture.js';
 import { DIMENSION } from './dds10.js';
 import { dds10 } from './dds10.fixture.js';
 import { readImage10 } from './image10.js';
@@ -24,7 +25,8 @@ const INVALIDCALL = 0x8876086c | 0;
 const plan = (image, info = {})=>{
     /** @type {string[]} */
     const said = [];
-    const made = planTexture(image, { ...DEFAULT_LOAD, ...info }, detail=>said.push(detail));
+    const made = planTexture(image, { ...DEFAULT_LOAD, ...info },
+        detail=>said.push(detail), testRun);
     return { made, said };
 };
 
@@ -106,7 +108,7 @@ test('a block format\'s size is whole blocks: a 2x2 asked of BC1 is 4x4, a 4x2 f
     short.set(block, 148);
     const { made } = plan(readImage10(short), { mips: 1 });
     assert.ok(!('hr' in made));
-    const texels = decodeLevel(71, made.subresources[0].data, 4, 4);
+    const texels = decodeLevel(testRun, 71, made.subresources[0].data, 4, 4);
     assert.deepEqual([0, 1, 2, 3].map(row=>texels[row * 16]), [1, 0, 1, 0],
         'rows 2 and 3 are rows 0 and 1 again');
 });

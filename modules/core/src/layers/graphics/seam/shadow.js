@@ -2883,8 +2883,11 @@ export function createShadow(deps){
             commandCalls: commandReader?.taken() ?? 0,
             commandsQueued: commandReader?.queued() ?? 0,
             // Why routines left for the host, as they counted (`LEFT_HELD`...).
-            left: address === 0 ? { held: 0, full: 0, checks: 0 } : {
+            left: address === 0 ? { held: 0, host: 0, waited: 0, full: 0, checks: 0 } : {
                 held: guest.u32(address + SHADOW.LEFT_HELD),
+                host: guest.u32(address + SHADOW.LEFT_HOST),
+                // No leaving: a lock another routine held, had by a short wait.
+                waited: guest.u32(address + SHADOW.HELD_WAITED),
                 full: guest.u32(address + SHADOW.LEFT_FULL),
                 checks: guest.u32(address + SHADOW.LEFT_CHECKS),
             },
