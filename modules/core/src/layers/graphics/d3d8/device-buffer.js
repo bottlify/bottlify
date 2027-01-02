@@ -16,11 +16,13 @@ import { TURNED, forgetStrips, noStrips } from './drawn.js';
 const DYNAMIC = 0x200;
 
 /**
- * How many storages a dynamic buffer has at most: the one it is made with,
- * and the spares a DISCARD in the guest trades it for (`seam/shadow.js`,
- * `BUFFER.SPARES`).
+ * How many storages a dynamic buffer has at most: the one it is made with, and the spares a DISCARD
+ * trades it for (`seam/shadow.js`, `BUFFER.SPARES` and `moveOff`): three of any length, and as
+ * many as eight while they are `SPARE_BYTES` together.
  */
 const STORAGES = 3;
+const STORAGES_MOST = 8;
+const SPARE_BYTES = 8 << 20;
 
 /**
  * What a device's buffers have of it, one record for all of them: its `renderer` or null; its
@@ -232,7 +234,8 @@ export class DeviceBuffer {
      * @returns {number} the storage's address, or 0 for none
      */
     AddStorage(){
-        if ((this.usage & DYNAMIC) === 0 || this.storages.length >= STORAGES)
+        if ((this.usage & DYNAMIC) === 0 || this.storages.length >= Math.max(STORAGES,
+            Math.min(STORAGES_MOST, Math.floor(SPARE_BYTES / this.length))))
         {
             return 0;
         }

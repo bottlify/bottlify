@@ -33,6 +33,7 @@ import {
 import { bufferRules } from '../seam/buffer-rules.js';
 import { RING, ringReads } from './ring-reads.js';
 import { createDrawPlaces } from './draw-places.js';
+import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -765,6 +766,7 @@ export function createRecording(options){
             into.push(ranges.at(at + 1));
             into.push(READ_IN_PLACE);
             bytes += ranges.at(at + 1);
+            drawPlaces?.told(ranges.at(at), ranges.at(at + 1));
         }
         transport.lent?.('dynamic, in place', bytes);
     };
@@ -1870,7 +1872,10 @@ export function createRecording(options){
         ? createDrawPlaces(transport.keepFrames, ms=>{
             ringReads.waits++;
             ringReads.waitedMs += ms;
-        }) : null;
+        }, createBreaches(guest, detail=>{
+            ringReads.breaches++;
+            transport.lost?.(detail);
+        })) : null;
     /** Ranges the call being recorded lets the program write, waited for once its record ended:
      * the worker may have to be sent what it is to read. */
     const writesDue = new NumberList();

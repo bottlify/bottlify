@@ -26,8 +26,9 @@
  * @param {(address: number, length: number) =>
  *     { missing: number, letGo: () => void } | null} keep  keeps a range's frames where they lie
  * @param {(ms: number) => void} [waited]  how long each wait was
+ * @param {import('./breaches.js').Breaches | null} [breaches]
  */
-export function createDrawPlaces(keep, waited = ()=>{}){
+export function createDrawPlaces(keep, waited = ()=>{}, breaches = null){
     /** By the storage's address, those read no more with them. @type {Map<number, Use>} */
     const known = new Map();
     /** Those read still. @type {Use[]} */
@@ -61,6 +62,12 @@ export function createDrawPlaces(keep, waited = ()=>{}){
         known.set(base, use);
         return use;
     };
+    /** @param {number} base */
+    const unread = base=>{
+        const use = known.get(base);
+        return use !== undefined && use.buffer !== null
+            && (use.now || use.ring?.passed(use.place) === false);
+    };
     const places = {
         /**
          * A draw of the run being made reads the storage a buffer is on. False where its frames
@@ -74,6 +81,10 @@ export function createDrawPlaces(keep, waited = ()=>{}){
             if (use.now)
             {
                 return true;
+            }
+            if (breaches?.keeps(buffer) === false)
+            {
+                return false;
             }
             if (use.buffer === null)
             {
@@ -104,8 +115,22 @@ export function createDrawPlaces(keep, waited = ()=>{}){
             }
             now.length = 0;
         },
+        /** A range told of for the run being made.
+         * @param {number} address @param {number} length */
+        told(address, length){
+            for (let k = breaches === null ? -1 : now.length - 1; k >= 0; k--)
+            {
+                const { base, length: whole, buffer } = now[k];
+                if (address >= base && address < base + whole)
+                {
+                    breaches?.told(/** @type {Storage} */ (buffer), base, address, length);
+                    return;
+                }
+            }
+        },
         /** What the worker is past by now is anybody's. */
         look(){
+            breaches?.look(unread);
             for (let at = uses.length - 1; at >= 0; at--)
             {
                 const use = uses[at];

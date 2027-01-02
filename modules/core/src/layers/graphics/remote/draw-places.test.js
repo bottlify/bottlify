@@ -19,6 +19,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DSWAPEFFECT } from '../d3d9/constants.js';
 import { BUFFER, COMMAND, SHADOW } from '../seam/block.js';
 import { createShadow } from '../seam/shadow.js';
+import { createBreaches } from './breaches.js';
 import { createDrawPlaces } from './draw-places.js';
 import { ringReads } from './ring-reads.js';
 
@@ -142,6 +143,57 @@ test('the block says a storage is read from the draw on, till the worker is past
     assert.equal(spare()[1], 0, 'and is not told of the first one\'s');
 });
 
+test('a DISCARD the host makes of a storage that is read moves the buffer, with what the lock'
+    + ' leaves, and waits for nobody', ()=>{
+    const m = made();
+    let made2 = 0;
+    /** @type {any} */
+    const buffer = { base: 0x40000, length: LENGTH, usage: DYNAMIC, storages: [0x40000],
+        refCount: 1, Lock: ()=>0, Unlock: ()=>0,
+        AddStorage: ()=>(made2++ < 2 ? 0x50000 + made2 * 0x1000 : 0),
+        Rename(/** @type {number} */ to){
+            const left = this.base;
+            this.base = to;
+            this.renamed(left);
+            return 0;
+        } };
+    const block = m.shadow.attachBuffer(buffer);
+    const [DISCARD, NOOVERWRITE] = [0x2000, 0x1000];
+    const fill = (/** @type {number} */ base, /** @type {number} */ value)=>{
+        for (let at = 0; at < LENGTH; at += 4)
+        {
+            m.put32(base + at, value + at);
+        }
+    };
+    fill(0x40000, 1000);
+    m.shadow.beforeLock(buffer, 0, 0, DISCARD);
+    assert.equal(buffer.base, 0x40000, 'nobody reads it: it stays');
+    m.run(()=>m.places.reads(buffer));
+    for (const flags of [0, NOOVERWRITE, NOOVERWRITE | DISCARD, DISCARD | 0x10])
+    {
+        m.shadow.beforeLock(buffer, 0, 0, flags);
+        assert.equal(buffer.base, 0x40000);
+    }
+    m.shadow.beforeLock(buffer, 64, 32, DISCARD);
+    assert.equal(buffer.base, 0x51000);
+    assert.deepEqual([m.u32(block + BUFFER.BASE), m.u32(block + BUFFER.LENT)], [0x51000, 0]);
+    assert.deepEqual([60, 96, LENGTH - 4].map(at=>m.u32(0x51000 + at)), [1060, 1096, 996 + LENGTH]);
+    // And again, and with none left it stays, to be waited for.
+    m.run(()=>m.places.reads(buffer));
+    m.shadow.beforeLock(buffer, 0, 0, DISCARD);
+    assert.equal(buffer.base, 0x52000);
+    m.run(()=>m.places.reads(buffer));
+    m.shadow.beforeLock(buffer, 0, 0, DISCARD);
+    assert.equal(buffer.base, 0x52000);
+    assert.equal(m.waits.length, 0);
+    // The worker past the first runs: one of the storages it left is the next.
+    m.worker();
+    m.shadow.sync('a test');
+    m.run(()=>m.places.reads(buffer));
+    m.shadow.beforeLock(buffer, 0, 0, DISCARD);
+    assert.equal(buffer.base, 0x51000, 'no more is made');
+});
+
 test('a write waits for the run that reads what it goes over, and for no other', ()=>{
     const m = made();
     const buffer = { base: 0x40000, length: LENGTH };
@@ -153,4 +205,47 @@ test('a write waits for the run that reads what it goes over, and for no other',
     m.places.beforeWrite(0x40000 + LENGTH - 4, 4);
     assert.equal(m.waits.length, 1);
     assert.equal(m.places.size(), 0, 'it is anybody\'s then');
+});
+
+test('bytes written over before the draw that reads them, which nothing holds, are said once,'
+    + ' and their buffer lent from then on; written once they were read they are'
+    + ' nobody\'s concern', ()=>{
+    const bytes = new Uint8Array(1024);
+    /** @type {string[]} */
+    const said = [];
+    const breaches = createBreaches(portOver(bytes), detail=>void said.push(detail), 1);
+    const places = createDrawPlaces(()=>({ missing: 0, letGo: ()=>{} }), ()=>{}, breaches);
+    let read = 0;
+    const ring = { passed: (/** @type {number} */ place)=>place <= read, waitFor: ()=>{} };
+    const [one, two] = [{ base: 0, length: 256 }, { base: 512, length: 256 }];
+    /** @param {number} place @param {number} from @param {number} length */
+    const run = (place, from, length)=>{
+        for (const buffer of [one, two])
+        {
+            assert.equal(places.reads(buffer), buffer === two || said.length === 0);
+        }
+        places.told(one.base + from, length);
+        places.told(two.base + from, length);
+        places.ended(ring, place);
+    };
+    run(1, 0, 64);
+    // What it appends beside them, as it may.
+    bytes.fill(1, 64, 128);
+    places.look();
+    run(2, 64, 64);
+    places.look();
+    read = 1;
+    bytes.fill(2, 64, 65);
+    places.look();
+    assert.equal(said.length, 1);
+    assert.match(said[0], /^bytes 64 to 128 of a dynamic buffer were written before/);
+    read = 2;
+    places.look();
+    bytes.fill(3);
+    places.look();
+    run(3, 0, 64);
+    read = 3;
+    bytes.fill(4);
+    places.look();
+    assert.equal(said.length, 1);
 });

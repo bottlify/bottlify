@@ -10,7 +10,8 @@
  * program writes the next round meanwhile, as far as the worker is in the one before; where that is
  * not far enough its call is the host's, as with any full ring, and nobody waits.
  *
- * `place`, as a run has it: no copy goes, and the worker plays the ring. `compare`: the runs go as
+ * `draws`, as a run has it: no copy goes, and the worker plays the ring, and reads what its draws
+ * read of dynamic buffers where it lies. `place`: those bytes are lent. `compare`: the runs go as
  * copies, and the worker compares each with the ring. `copy`: the worker reads no ring.
  */
 
@@ -38,6 +39,8 @@ export const ringReads = {
     /** How often a write waited for the worker to have read a storage, and how long in all. */
     waits: 0,
     waitedMs: 0,
+    /** Buffers written over before they were read (`breaches.js`). */
+    breaches: 0,
     runs: 0,
     bytes: 0,
     /** Runs this side said read itself: no worker was given them. */
@@ -65,16 +68,17 @@ export const ringReads = {
             + `dynamic buffers locked ${this.locks} times, ${this.lockedBytes} bytes, `
             + `${this.wholeLocks} of them whole; draws were lent ${lent ?? 'none'} bytes of them`
             + (this.draws ? `; ${this.waits} writes waited for the worker, ${
-                this.waitedMs.toFixed(0)} ms` : '') : null;
+                this.waitedMs.toFixed(0)} ms, ${this.breaches} buffers written over unread` : '')
+            : null;
     },
 };
 /**
- * A run's are played in place, unless it asks for the copies.
+ * A run's are played in place, and what their draws read, unless it asks otherwise.
  *
  * @param {'compare' | 'draws' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its
  *     options
  */
-export const readRings = (asked = 'place')=>{
+export const readRings = (asked = 'draws')=>{
     ringReads.on = asked !== 'copy' && mayWait();
     ringReads.place = (asked === 'place' || asked === 'draws') && ringReads.on;
     ringReads.draws = asked === 'draws' && ringReads.on;

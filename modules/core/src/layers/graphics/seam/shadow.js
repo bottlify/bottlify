@@ -720,6 +720,7 @@ export function createCommandReader(deps){
  * @property {() => number} [AddStorage]  one more of its length (`d3d8/storages.js`)
  * @property {(read: boolean) => void} [readInPlace]  told whether a draw the graphics worker has
  *     to make reads the storage it is on
+ * @property {(address: number) => number} [Rename]
  * @property {(left: number) => void} [renamed]  told by the device that it moved off a
  *     storage, the ring's `Buffer.Rename` made
  */
@@ -1001,7 +1002,7 @@ export function createShadow(deps){
      * `free`: whether nothing but the program held it at its last AddRef or Release (`syncFor`).
      *
      * @type {Map<number, { buffer: ShadowBuffer, hostLocked: boolean, free: boolean,
-     *     read?: boolean }>}
+     *     read?: boolean, spares?: number[] }>}
      */
     const blocks = new Map();
     /** @type {WeakMap<object, number>} */
@@ -1029,7 +1030,7 @@ export function createShadow(deps){
      * (`leftBehind`), the storages the host gave buffers for them, and the
      * buffers whose replay waited for the ring's move (`renamedPending`).
      */
-    const moved = { made: 0, storages: 0, deferred: 0 };
+    const moved = { host: 0, made: 0, storages: 0, deferred: 0 };
     /**
      * Locks the guest held across a host entry with a draw in the ring: those
      * replayed, and a dynamic buffer's left to its draws (`flushHeld`).
@@ -1638,6 +1639,10 @@ export function createShadow(deps){
             {
                 guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
             }
+            else if (mine && blocks.get(block) === mine)
+            {
+                (mine.spares ??= []).push(left);
+            }
         };
         commandReader === null ? free() : commandReader.whenRead(left, free);
     };
@@ -1694,7 +1699,43 @@ export function createShadow(deps){
     };
 
     /**
+     * A DISCARD the host makes of a storage a draw the graphics worker has to make still reads: the
+     * buffer goes onto one nobody reads, as the guest's routine has it, and waits for no one. One
+     * more is made where there is none, `STORAGES` of a buffer at the most.
+     *
+     * @param {number} block @param {NonNullable<ReturnType<typeof blocks.get>>} entry
+     * @param {number} offset @param {number} size  what is locked, which the program writes anew
+     */
+    const moveOff = (block, entry, offset, size)=>{
+        const { buffer } = entry;
+        const left = buffer.base;
+        const slot = [0, 1].findIndex(one=>
+            guest.u32(block + BUFFER.SPARE_FREE + one * 4) !== 0);
+        const to = slot >= 0 ? guest.u32(block + BUFFER.SPARES + slot * 4)
+            : entry.spares?.shift() ?? buffer.AddStorage?.() ?? 0;
+        if (to === 0)
+        {
+            return;
+        }
+        // What it held outside the lock comes along, as with a move in the guest.
+        const end = size === 0 ? buffer.length : offset + size;
+        offset > 0 && guest.copy(to, left, offset);
+        end < buffer.length && guest.copy(to + end, left + end, buffer.length - end);
+        if (slot >= 0)
+        {
+            guest.set32(block + BUFFER.SPARES + slot * 4, left);
+            guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 0);
+        }
+        guest.set32(block + BUFFER.BASE, to);
+        entry.read = false;
+        buffer.Rename?.(to);
+        noteHostHolds(block, entry.hostLocked);
+        moved.host++;
+    };
+
+    /**
      * Buffers the guest moved onto another storage whose move the ring has
+     * not had made yet: what the block says the guest locked is the new
      * not had made yet: what the block says the guest locked is the new
      * storage's, which the device does not hold until the move, so it is
      * replayed after the ring's run (`settleMoved`); the draws in the run
@@ -2935,6 +2976,24 @@ export function createShadow(deps){
                 && (flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) === D3DLOCK_DISCARD)
             {
                 addSpare(block, buffer);
+            }
+        },
+
+        /**
+         * A buffer's Lock the host is about to make, the ring played.
+         *
+         * @param {ShadowBuffer} buffer @param {number} offset @param {number} size
+         * @param {number} flags
+         */
+        beforeLock(buffer, offset, size, flags){
+            const block = blockOf.get(buffer);
+            const entry = block === undefined ? undefined : blocks.get(block);
+            if (block !== undefined && entry?.read && !entry.hostLocked
+                && (flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD | D3DLOCK_READONLY))
+                    === D3DLOCK_DISCARD && offset + size <= buffer.length
+                && guest.u32(block + BUFFER.LOCKED) === 0)
+            {
+                holding(()=>moveOff(block, entry, offset, size));
             }
         },
 

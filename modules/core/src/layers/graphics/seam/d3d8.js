@@ -544,6 +544,8 @@ export function createDirect3D8Seam(
                 {
                     shadow?.sync(name);
                 }
+                name === 'Lock' && shadow?.beforeLock(object, args[0] >>> 0, args[1] >>> 0,
+                    args[3] >>> 0);
                 return method(object, args);
             }]));
     const lockTimes = createLockTimes();
