@@ -2848,7 +2848,7 @@ export function createRecording(options){
                 const arg = args[index];
                 if (ring !== null && index === 0 && ringReads.place)
                 {
-                    writer.value(null, refOf);
+                    writer.placed(arg);
                     continue;
                 }
                 if (running && index === RUN_LIST && Array.isArray(arg))

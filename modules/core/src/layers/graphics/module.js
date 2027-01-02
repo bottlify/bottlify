@@ -1217,6 +1217,7 @@ export function createGraphicsModule(){
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
                     unpinRun: services.unpinRun, ringMemory: services.ringMemory,
+                    outsideFrames: services.outsideFrames,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.

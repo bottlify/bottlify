@@ -16,6 +16,7 @@
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
+import { BytePieces } from '../../../system/byte-source.js';
 
 /** D3DUSAGE_DYNAMIC. */
 const DYNAMIC = 0x200;
@@ -81,24 +82,26 @@ export const readRings = (asked = 'place')=>{
  * @param {number} marks  the reader's words there
  */
 export function createRingHand(memory, tape, at, marks){
-    /** Runs nobody was told of yet, from and to, while the worker has others before them. */
+    /** Runs nobody was told of yet, from and to, while the worker has others before them: the
+     * first `waiting` numbers, written over, as a list emptied gives its room back. */
     const mine = /** @type {number[]} */ ([]);
+    let waiting = 0;
     /** The place the worker comes to with all it was told of. */
     let told = tape.seen();
     let from = 0;
     let to = 0;
-    /** Who recorded the run, and last. @type {{ write: Through, by: Carrier } | null} */
+    /** Who recorded the run, and who carried one last. @type {Through | null} */
     let record = null;
     /** @type {Carrier | null} */
     let carrier = null;
     const readHere = ()=>{
-        for (let k = 0; k < mine.length; k += 2)
+        for (let k = 0; k < waiting; k += 2)
         {
             readThrough(memory, at, marks, mine[k], mine[k + 1]);
             told = told + mine[k + 1] - mine[k] | 0;
             ringReads.own++;
         }
-        mine.length = 0;
+        waiting = 0;
     };
     return {
         /** A run about to be handed on. @param {number} begins @param {number} ends */
@@ -112,26 +115,27 @@ export function createRingHand(memory, tape, at, marks){
         /** A record was made of the run. @param {Through} write  says what was read through
          * @param {Carrier} by */
         recorded(write, by){
-            record = { write, by }; // cold: once a run.
+            record = write;
+            carrier = by;
         },
         /**
          * The run was handed on. Recorded, the worker is told that it was read, and those before it
          * nobody was told of; else it is read here in its turn.
          */
         ends(){
-            mine.push(from, to);
+            mine[waiting++] = from;
+            mine[waiting++] = to;
             if (record === null)
             {
                 tape.seen() === told && readHere();
                 return;
             }
-            carrier = record.by;
-            for (let k = 0; k < mine.length; k += 2)
+            for (let k = 0; k < waiting; k += 2)
             {
-                record.write(at, marks, mine[k], mine[k + 1]);
+                record(at, marks, mine[k], mine[k + 1]);
                 told = told + mine[k + 1] - mine[k] | 0;
             }
-            mine.length = 0;
+            waiting = 0;
             ringReads.runs++;
             ringReads.bytes += to - from;
         },
@@ -167,7 +171,7 @@ export function createRingHand(memory, tape, at, marks){
  * @param {object | null} run  this thread's part of the run's memory
  */
 export function createRingCheck(run){
-    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0 };
+    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0, cut: 0 };
     /** @type {any[]} */
     const args = [null, null, 0, 0];
     const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (run ?? {});
@@ -206,6 +210,55 @@ export function createRingCheck(run){
             check.next = -1;
             figures.placed += length;
             return args;
+        },
+        /**
+         * The call that plays the next run, as it is read: given what it plays where that was
+         * sent as its place, else compared. What differs, null for none.
+         *
+         * @param {any} call  a `commands` of the reader's @returns {string | null}
+         */
+        meets(call){
+            const run = call.a[0];
+            if (run === null)
+            {
+                call.a = check.played(call.a[1]);
+                return null;
+            }
+            return run instanceof BytePieces ? check.pieces(run)
+                : check.run(run, call.a[2] ?? 0, call.a[3] ?? run.byteLength);
+        },
+        /**
+         * The next run in pieces: read where it lies where they came without their bytes
+         * (`placed`), else compared with the copy, and counted apart where a marked piece went
+         * without a part of its own. What differs, null for none.
+         *
+         * @param {import('../internal/guest-span.js').BytePieces} pieces @returns {string | null}
+         */
+        pieces(pieces){
+            if (pieces.base < 0)
+            {
+                // The memory as it is now: the core tells its own by the buffer.
+                view = view.buffer === memory.buffer ? view : new Uint8Array(memory.buffer);
+                pieces.records = view;
+                pieces.base = check.next;
+                check.next = -1;
+                figures.placed += length;
+                return null;
+            }
+            const { base, cuts, cutsAt, count, marks, marksAt } = pieces;
+            const copied = count > 0 ? cuts[cutsAt + count * 2 - 1] : 0;
+            let marked = 0;
+            for (let k = 0; k < count; k++)
+            {
+                marked |= marks[marksAt + k];
+            }
+            if (copied < length && marked !== 0)
+            {
+                check.next = -1;
+                figures.cut++;
+                return null;
+            }
+            return check.run(/** @type {Uint8Array} */ (pieces.records), base, base + copied);
         },
         /** Where the next run lies. @param {number} place @param {number} bytes */
         lies(place, bytes){

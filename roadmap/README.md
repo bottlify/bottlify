@@ -52,6 +52,7 @@
 - **[`known-code.md`](known-code.md):** code translated before the program asks for it, from what its last run translated (from a second run on).
 - **[`one-ring-d3d9.md`](one-ring-d3d9.md):** Direct3D 9's ring played once, by the side that draws: what the engine must see of a record, and the steps (a plan).
 - **[`ring-read-in-place.md`](ring-read-in-place.md):** the reading side of that: how the worker reads the ring, and when what a record names may be given back (proposed).
+- **[`ring-read-gl.md`](ring-read-gl.md):** the same for OpenGL's ring, and what the engine's thread still does of a run (step 1 done).
 - **[`d3d-device-in-rust.md`](d3d-device-in-rust.md):** the Direct3D device's state in Rust as the program's side of that ring: what it stands for, what it lacks, in what order (a plan).
 - **[`gpu-calls.md`](gpu-calls.md):** one narrow table of GPU calls under Direct3D and OpenGL in Rust, with what JavaScript decides at each draw moved into the cores, for WebGPU now and Metal later (a plan).
 - **[`one-byte-textures.md`](one-byte-textures.md):** Direct3D's L8, A8 and A8L8 in a byte or two on the GPU, where each core has four (a plan).

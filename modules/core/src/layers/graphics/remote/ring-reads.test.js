@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readThrough } from '@bottlify/cellar/advanced';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { putBytes } from '../internal/guest-span.js';
+import { BytePieces, putBytes } from '../internal/guest-span.js';
 import { COMMAND, SHADOW } from '../seam/block.js';
 import { createCommandReader } from '../seam/shadow.js';
 import { createRingCheck } from './ring-reads.js';
@@ -147,3 +147,35 @@ test('the ring\'s memory is given back once the worker is done with it, or has e
         assert.deepEqual(one.others, []);
     }
 });
+
+test('a run in pieces is compared with the ring, told apart where a draw went without its indices',
+    ()=>{
+        const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+        const check = createRingCheck({ memory });
+        const place = 64;
+        new Uint8Array(memory.buffer, place, 24).fill(7);
+        /** @param {Uint8Array} copy @param {number[]} cuts @param {number[]} marks */
+        const meets = (copy, cuts, marks)=>{
+            const pieces = new BytePieces(copy, Uint32Array.from(cuts), Uint8Array.from(marks),
+                marks.length);
+            check.lies(place, 24);
+            return [check.meets({ m: 'commands', a: [pieces, null] }), pieces];
+        };
+        const copy = new Uint8Array(24).fill(7);
+        assert.equal(meets(copy, [0, 8, 8, 24], [0, 2])[0], null);
+        copy[20] = 8;
+        assert.match(String(meets(copy, [0, 8, 8, 24], [0, 2])[0]), /another from byte 20 on/);
+        // Shorter with no piece marked: not what the ring has.
+        assert.match(String(meets(copy, [0, 16], [0])[0]), /16 bytes, 24 in the ring/);
+        assert.equal(meets(copy, [0, 8, 8, 16], [0, 1])[0], null);
+        assert.deepEqual([check.figures.runs, check.figures.others, check.figures.cut], [3, 2, 1]);
+        assert.equal(check.next, -1);
+        // Sent without its bytes: what is played is the ring's own.
+        check.lies(place, 24);
+        const placed = new BytePieces(new Uint8Array(0), Uint32Array.of(0, 24), new Uint8Array(1), 1);
+        placed.base = -1;
+        assert.equal(check.meets({ m: 'commands', a: [placed, null] }), null);
+        assert.equal(placed.base, place);
+        assert.equal(/** @type {Uint8Array} */ (placed.records).buffer, memory.buffer);
+        assert.equal(check.figures.placed, 24);
+    });
