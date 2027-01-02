@@ -232,6 +232,13 @@ test('values take the shape of the constant: scalars, vectors, matrices by row a
         count: 3 }, [1, 2, 3, 4, 5, 6]).registers, [1, 4, 0, 0, 2, 5, 0, 0, 3, 6, 0, 0]);
     assert.equal(registerValues({ ...base, cls: 1, rows: 1, columns: 4, elements: 2,
         count: 2 }, [1, 2, 3, 4]).count, 1, 'only the registers the values fill');
+    // A boolean register holds one number: a matrix takes one each, in its class's order.
+    const bools = (/** @type {number} */ cls, /** @type {number} */ count)=>registerValues({
+        ...base, set: 0, cls, rows: 2, columns: 3, elements: 1, count }, [1, 2, 3, 4, 5, 6])
+        .registers.filter((_, i)=>i % 4 === 0);
+    assert.deepEqual(bools(2, 6), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(bools(3, 6), [1, 4, 2, 5, 3, 6]);
+    assert.deepEqual(bools(2, 4), [1, 2, 3, 4]);
 });
 
 test('a name in two register sets is set in both, as a model 3 loop count needs it', async()=>{
