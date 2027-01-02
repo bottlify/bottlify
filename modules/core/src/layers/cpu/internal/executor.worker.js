@@ -27,7 +27,7 @@ import { readPieces, sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_ARGUMENTS, MOST_OF_SET, Said,
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_OF_SET, Said,
     Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
@@ -132,6 +132,8 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
 const SLEEP_MS = 20;
 const INFINITE = 0xffffffff;
 const WAIT_TIMEOUT = 0x102;
+/** As many as a wait for a set has, or one more. */
+const SET_ARGUMENTS = 4;
 /** What is read of the guest's clock (`clock.rs`). */
 const CLOCK_BYTES = (MACHINE_MS + 1) * 8;
 
@@ -491,6 +493,15 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const { view } = words;
         if (host.bits() === 64)
         {
+            if (at === LONG_ARGUMENTS.length)
+            {
+                // The one past the registers, a dword: above the return address and their homes.
+                const high = host.readRegHalf('rsp', true) >>> 0;
+                view[to] = host.readU32(high * 2 ** 32 + (host.readRegHalf('rsp', false) >>> 0)
+                    + 8 + at * 8);
+                view[to + 1] = 0;
+                return;
+            }
             view[to] = host.readRegHalf(LONG_ARGUMENTS[at], false);
             view[to + 1] = host.readRegHalf(LONG_ARGUMENTS[at], true);
             return;
@@ -498,8 +509,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         view[to] = host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4);
         view[to + 1] = 0;
     };
-    /** The handles of the set the call waits for, where they are few: the one call of so many
-     * arguments. What cannot be read is no handle, and the process's to answer. */
+    /** The handles of the set the call waits for, where they are few. What cannot be read is no handle, and the process's to answer. */
     const putSet = ()=>{
         const { view } = words;
         const long = host.bits() === 64;
@@ -514,7 +524,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     /** The sleep under way: until when, and since. */
     const sleep = new Float64Array(2);
     const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
-    const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0;
+    /** Where the word of queued calls lies, for a wait they end; 0 for one they do not. */
+    let endedBy = 0;
+    const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0
+        || endedBy !== 0 && host.readU32(endedBy) !== 0;
     /** Asleep till its row says otherwise, its thread is wanted back or its time is over, serving
      * the process's asks as any wait does. */
     const sleepHere = ()=>{
@@ -594,11 +607,20 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         {
             putArgument(at, Word.ARGUMENTS + at * 2);
         }
-        count === MOST_ARGUMENTS && putSet();
+        const isSet = count >= SET_ARGUMENTS;
+        isSet && putSet();
         const said = answers(ring, call);
         if (said !== ANSWERED)
         {
-            return said === SLEEPS && sleeps(count - 1);
+            if (said !== SLEEPS)
+            {
+                return false;
+            }
+            // The Ex calls have one more, whether a queued call ends the wait.
+            const last = isSet ? SET_ARGUMENTS - 1 : 1;
+            endedBy = count > last + 1 && view[Word.ARGUMENTS + (last + 1) * 2] !== 0
+                ? /** @type {NonNullable<typeof posts>} */ (posts).queuedAt() : 0;
+            return sleeps(last);
         }
         host.bits() === 64
             ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])

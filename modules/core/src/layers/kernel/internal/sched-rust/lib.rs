@@ -24,6 +24,7 @@ mod lock;
 mod owned;
 mod posts;
 mod sleeps;
+mod stops;
 mod waits;
 mod words;
 

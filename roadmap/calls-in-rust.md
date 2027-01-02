@@ -67,7 +67,10 @@ The process's own thread answers as now, and may ask the same functions.
 ## Sleeping on the executor
 
 In the product since 2027-01-02, a row of the table that says 2 (`sched-rust/sleeps.rs`): `WaitForSingleObject`
-of an event or a semaphore, and `WaitForMultipleObjects` of up to five of them, for one or for all.
+of an event or a semaphore, and `WaitForMultipleObjects` of up to five of them, for one or for all. Their Ex forms too:
+an alertable one is over once the word that counts the calls queued to threads is not 0, whoever they are for,
+and the process is asked. The executor looks at it after its thread is in the queue; who queues a call writes the
+word first and then wakes the sleeper.
 
 1. **Who queues the thread.** The executor, under the lock on the queues, the threads' rows and the list of the
    words the host keeps (`lock.rs`). An object is slept on once somebody waited for it by the process's doing:

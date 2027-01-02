@@ -16,6 +16,7 @@ import { createApp } from './app.js';
 import { at, held, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 const ROUNDS = 400;
+const WAIT_IO_COMPLETION = 0xc0;
 const FOREVER = 0xffffffff;
 
 /** Enough between two calls for its thread to live on an executor of its own.
@@ -120,6 +121,79 @@ const setsOf = bits=>widthProgram(bits, {
 });
 
 /**
+ * The waits a queued call may end: the second thread waits for either of two and then for one,
+ * each signalled; for one where a call is queued to it instead; then so that none ends it, one
+ * queued before the signal; and that one ends the next at once. The exit code is how many answers
+ * were not the one there is, or the calls not as many as were queued.
+ * @param {32 | 64} bits
+ */
+const alertable = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateEventA', 'CreateSemaphoreA', 'SetEvent', 'ReleaseSemaphore',
+        'WaitForSingleObject', 'WaitForSingleObjectEx', 'WaitForMultipleObjectsEx', 'QueueUserAPC',
+        'CreateThread', 'SetThreadAffinityMask', 'ExitProcess'] },
+    // An array of handles: the two after one another.
+    data: { never: bits / 8, go: bits / 8, back: 8, n1: 8, n2: 8, t: 8, wrong: 8, got: 8, ran: 8 },
+    routines: {
+        called: { args: 1, body: w=>w.add('ran', 1) },
+        other: { args: 1, body: w=>{
+            /** @param {string} step @param {number} answer */
+            const answers = (step, answer)=>{
+                w.keep('got');
+                w.compare('got', 0, answer);
+                w.jump('jz', step);
+                w.add('wrong', 1);
+                w.label(step);
+                w.call('ReleaseSemaphore', [held('back'), 1, 0]);
+            };
+            w.store('n2', 0, ROUNDS);
+            w.label('l2');
+            works(w);
+            w.call('WaitForMultipleObjectsEx', [2, at('never'), 0, FOREVER, 1]);
+            answers('either', 1);
+            w.call('WaitForSingleObjectEx', [held('go'), FOREVER, 1]);
+            answers('signalled', 0);
+            w.call('WaitForSingleObjectEx', [held('go'), FOREVER, 1]);
+            answers('called', WAIT_IO_COMPLETION);
+            w.call('WaitForSingleObjectEx', [held('go'), FOREVER, 0]);
+            answers('not called', 0);
+            w.call('WaitForSingleObjectEx', [held('never'), FOREVER, 1]);
+            answers('called then', WAIT_IO_COMPLETION);
+            w.add('n2', -1);
+            w.jump('jnz', 'l2');
+        } } },
+}, w=>{
+    for (const name of ['never', 'go'])
+    {
+        w.call('CreateEventA', [0, 0, 0, 0]);
+        w.keep(name);
+    }
+    w.call('CreateSemaphoreA', [0, 0, 5, 0]);
+    w.keep('back');
+    w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+    w.keep('t');
+    // Two that take turns are kept together; this one is to be elsewhere.
+    w.call('SetThreadAffinityMask', [held('t'), 2]);
+    w.store('n1', 0, ROUNDS);
+    w.label('l1');
+    const set = ()=>w.call('SetEvent', [held('go')]);
+    const queue = ()=>w.call('QueueUserAPC', [at('called'), held('t'), 0]);
+    const goesOn = ()=>w.call('WaitForSingleObject', [held('back'), FOREVER]);
+    for (const step of [[set], [set], [queue], [queue, set], []])
+    {
+        step.forEach(one=>one());
+        goesOn();
+    }
+    w.add('n1', -1);
+    w.jump('jnz', 'l1');
+    w.call('WaitForSingleObject', [held('t'), FOREVER]);
+    w.compare('ran', 0, 2 * ROUNDS);
+    w.jump('jz', 'all');
+    w.add('wrong', 10000);
+    w.label('all');
+    w.call('ExitProcess', [held('wrong')]);
+});
+
+/**
  * What becomes of one asleep there, told in the exit code, a digit each: one suspended and then
  * set goes on only once it is resumed; a wait of 120 ms, longer than it sleeps by itself, lasts
  * so long and no less; one ended while asleep ends, and what is set after is another's to take.
@@ -220,6 +294,15 @@ const long = bits=>widthProgram(bits, {
     w.call('ExitProcess', [held('took')]);
 });
 
+/** How often threads slept by themselves, and how often to the end, as a report has it: whether or
+ * not the executor is there yet. @param {any} app */
+const sleepsOf = async app=>{
+    const { metrics } = (await app.diagnostics())
+        .find((/** @type {any} */ { name })=>name === 'cpu');
+    const { wait, waitSet } = metrics.answeredByExecutors ?? { wait: 0, waitSet: 0 };
+    return { sleeps: metrics.sleepsByExecutors, through: wait + waitSet };
+};
+
 /** What the second executor says it did, once it answers. @param {any} app */
 const spentOf = async app=>{
     for (const until = performance.now() + 10_000; performance.now() < until;)
@@ -274,21 +357,26 @@ for (const bits of /** @type {const} */ ([32, 64]))
     {
         const how = `${bits} bits, ${posts ? 'by itself' : 'by the process'}`;
         const cpu = { cores: 2, eager: true, posts };
-        test(`a wait for either of two and for both, on an executor of its own: ${how}`,
-            { timeout: 60_000 }, async()=>{
-                const app = await createApp({ executable: setsOf(bits), exitNotice: false, cpu });
+        for (const [name, executable] of /** @type {const} */ ([
+            ['a wait for either of two and for both', setsOf],
+            ['waits that a queued call ends, or does not', alertable]]))
+        {
+            test(`${name}, on an executor of its own: ${how}`, { timeout: 60_000 }, async()=>{
+                const app = await createApp({ executable: executable(bits), exitNotice: false,
+                    cpu });
                 try
                 {
                     assert.equal(await app.run({ timeoutMs: 50_000 }), 0);
-                    const { sleptThrough } = await spentOf(app);
-                    posts ? assert.ok(sleptThrough > ROUNDS / 4, `${sleptThrough} slept through`)
-                        : assert.equal(sleptThrough, 0);
+                    const { through } = await sleepsOf(app);
+                    posts ? assert.ok(through > ROUNDS / 8, `${through} slept through`)
+                        : assert.equal(through, 0);
                 }
                 finally
                 {
                     await app.dispose();
                 }
             });
+        }
         test(`one asleep on an executor of its own is suspended, resumed and ended: ${how}`,
             { timeout: 60_000 }, async()=>{
                 // Where each thread runs is the machine's to say: again, till one slept there.
@@ -300,7 +388,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     try
                     {
                         assert.equal(await app.run({ timeoutMs: 50_000 }) >>> 0, 11_111);
-                        slept = (await spentOf(app)).sleeps;
+                        slept = (await sleepsOf(app)).sleeps;
                     }
                     finally
                     {

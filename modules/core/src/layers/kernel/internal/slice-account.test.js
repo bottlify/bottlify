@@ -60,10 +60,9 @@ for (const turnMs of [0, 0.25])
             // Mostly on, one within another's time now and then, and a pause of seconds.
             began = Math.max(0, began + [below(40) / 8, below(40) / 8, -below(20), below(2000),
                 turn % 97 === 0 ? below(30_000) : 1][below(5)]);
-            const asked = both.map(({ queue, thread, slices, row })=>{
+            const asked = both.map(({ thread, slices, row })=>{
                 const become = (/** @type {string} */ state)=>{
                     thread.state = state;
-                    queue.changed(thread, 'state', state);
                 };
                 become(ThreadState.RUNNING);
                 slices.of[CLEAR] = clear;

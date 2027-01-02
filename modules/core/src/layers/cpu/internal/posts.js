@@ -27,7 +27,9 @@ export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2, MUTEX:
 /** Of each, its name as an export is declared and how many arguments it has. */
 const WHAT = Object.freeze({ semaphore: [Posted.SEMAPHORE, 3], event: [Posted.EVENT, 1],
     mutex: [Posted.MUTEX, 1], wait: [Posted.WAIT, 2],
-    waitSet: [Posted.WAIT_SET, 4] });
+    waitSet: [Posted.WAIT_SET, 4], waitEx: [Posted.WAIT, 3], waitSetEx: [Posted.WAIT_SET, 5] });
+/** What a report calls each, by its number here. */
+const NAMES = Object.freeze(['', 'semaphore', 'event', 'mutex', 'wait', 'waitSet']);
 
 const ENTRIES = 256;
 /** The next place to take and to read, its lowest bit of the first the ring being shut; where
@@ -49,9 +51,11 @@ const writtenAt = turn=>(turn & 0x3fffffff) + 1;
 const COUNTED = 0x7fffffff;
 /** How long a place claimed is waited for before its executor is taken for gone, ms. */
 const GONE_MS = 1000;
-/** Past the entries: how often a thread of any executor slept there by itself, and how long in all,
- * in tenths of a ms. */
-const SLEEPS = ENTRY + ENTRIES * WIDTH;
+/** Past the entries: the guest's address of the word that counts the calls queued to threads
+ * (`apc.js`), 0 before it is said, by which an alertable wait is over; how often a thread of any
+ * executor slept there by itself, and how long in all, in tenths of a ms. */
+const QUEUED = ENTRY + ENTRIES * WIDTH;
+const SLEEPS = QUEUED + 1;
 const SLEPT = SLEEPS + 1;
 export const POST_WORDS = SLEPT + 1;
 /** Where the word is, past the handles', that says something is posted. */
@@ -92,8 +96,10 @@ export function openPosts(placed){
         /** What the trap numbered `id` does; the process's alone.
          * @param {number} id @param {keyof typeof WHAT} posted
          * @param {number} handles  where the guest's handles' words lie
-         * @param {(at: number, value: number) => void} write  a word of the guest's memory */
-        serves(id, posted, handles, write){
+         * @param {(at: number, value: number) => void} write  a word of the guest's memory
+         * @param {number} [queued]  where the guest's word of queued calls lies (`QUEUED`) */
+        serves(id, posted, handles, write, queued = 0){
+            queued !== 0 && Atomics.store(view, QUEUED, queued);
             store = write;
             flagAt = (handles >>> 0) + FLAG;
             if (taker === null)
@@ -123,6 +129,8 @@ export function openPosts(placed){
             }
             return -1;
         },
+        /** Where the guest's word of queued calls lies, 0 for nowhere. */
+        queuedAt: ()=>Atomics.load(view, QUEUED) >>> 0,
         /** A thread slept through a wait, trap `id`, for so long. @param {number} id
          * @param {number} ms @param {boolean} through  the process was not asked for the rest */
         slept(id, ms, through){
@@ -151,10 +159,9 @@ export function openPosts(placed){
             const counts = { semaphore: 0, event: 0, mutex: 0, wait: 0, waitSet: 0 };
             for (let at = CALLS; at < ENTRY; at += ROW)
             {
-                for (const [name, [kind]] of Object.entries(WHAT))
+                if (view[at + KEY] !== 0)
                 {
-                    counts[name] += view[at + KEY] !== 0 && view[at + KIND_OF] === kind
-                        ? view[at + DONE] : 0;
+                    counts[NAMES[view[at + KIND_OF]]] += view[at + DONE];
                 }
             }
             return counts;

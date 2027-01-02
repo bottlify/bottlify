@@ -26,6 +26,7 @@ import { NOBODY, signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { ASKED, BEGAN, CLEAR, FROM, HELD, TO, createScheduling } from './scheduling.js';
+import { OUTRANKS } from './sched-kernel.js';
 import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { noteRing } from '../../../system/note-ring.js';
@@ -84,7 +85,7 @@ const STOPPED = ['parkedReturn', 'resumeStack', 'waitResult'];
 // The guest's thread lives here until every handle is gone at teardown.
 // The public metrics table above is sampled separately, once per frame.
 const threadFields = slotLayout({
-    state: THREAD_STATES, entry: 'number', tebAddress: 'number', stackTop: 'number',
+    entry: 'number', tebAddress: 'number', stackTop: 'number',
     stackBase: 'optional', stackLimit: 'optional', priority: 'number', suspendCount: 'number',
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
     answeredElsewhere: 'boolean', affinityMask: 'optional', lastOn: 'number',
@@ -93,7 +94,7 @@ const threadFields = slotLayout({
     'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed',
     'wokeHereAt', 'besideAt', ...STOPPED, 'timeoutResult', 'home', 'patience', 'coupled',
     'coupledAt'],
-{ ...toldQueue('state', 'suspendCount', 'priority', 'affinityMask'),
+{ ...toldQueue('suspendCount', 'priority', 'affinityMask'),
     awaitingHost(thread, value){
         thread.queue.changed(thread, 'awaitingHost', value);
         // The deadline its call had (`parkUntil`), not that of a block the answer made.
@@ -103,7 +104,7 @@ const threadFields = slotLayout({
         }
     } }, [...STOPPED, 'home']);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, perMs: RATE, cpuMs: CPU, crossRate: CROSS,
-    instructions: RETIRED, hostTotal: HOST_TOTAL, blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT,
+    instructions: RETIRED, hostTotal: HOST_TOTAL, wokenAt: WOKEN_AT,
     publishedAt: PUBLISHED_AT, readyMs: READY_MS, windowCpu: WINDOW_CPU,
     windowCrossed: WINDOW_CROSSED, wokeHereAt: WOKE_HERE,
     besideAt: BESIDE_AT } = threadFields.index;
@@ -147,9 +148,6 @@ const SPINS_SHARE = 0.9;
 /** Of how many seconds from the run's start a report has each one's share. */
 const SHARES_KEPT = 900;
 
-/** A wait this short or shorter, in guest ms, is a thread working in short periods. */
-const SHORT_WAIT_MS = 20;
-
 /** A short-period thread kept off the processor this long, in host ms, is counted late. */
 const LATE_GAP_MS = 40;
 
@@ -157,9 +155,10 @@ const LATE_GAP_MS = 40;
  * The host ms a thread's blocking waits lasted until another thread woke it,
  * counted below each bound and past the last (`blockedFor`): whether a wait
  * that looked at its object a little longer in the guest would have found it
- * signalled rather than leaving its executor and waiting for the process's.
+ * signalled rather than leaving its executor and waiting for the process's. So
+ * many bounds: 0.02, 0.05, 0.1, 0.2, 0.5, 1, 5 and 20 (`stops.rs`).
  */
-const BLOCKED_BOUNDS = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 5, 20];
+const BLOCKED_BOUNDS = 8;
 
 /** The bounds, in host microseconds, a woken thread's wait to run is counted by (`wakes`). */
 const WAKE_BOUNDS_US = Object.freeze([10, 25, 50, 100, 250, 500, 1000]);
@@ -3199,36 +3198,20 @@ export function createScheduler(options){
          */
         block(thread, reason, timed){
             note(thread, 'waits', reason ?? '?');
-            thread.state = ThreadState.BLOCKED;
             thread.waitingOn = reason ?? null;
             // Kept past the wake, so the resume can still say what was waited
             // for: the wake clears the live reason.
             thread.lastWaitingOn = reason ?? null;
             thread.timeoutResult = timed?.result ?? 0;
-            const due = timed?.deadline ?? Infinity;
-            readNow();
-            thread.shortWait = due - guestMs[UPTIME_MS] <= SHORT_WAIT_MS;
-            readWall();
-            threadFields.numbers(thread)[BLOCKED_AT] = wallMs[0];
-            thread.rejoined = false;
-            thread.gaveTurn = quantumMs > 0 && timed?.yields === true;
-            if (thread.gaveTurn)
-            {
-                choice.giveWay(thread);
-            }
             // Whether a queued APC may end this wait early. Set for the one
             // block made inside an alertable call and no other, and gone again
             // at the wake: a later wait that is not alertable must not be
             // interrupted by an APC queued during it.
             thread.alertable = thread.enteringAlertable === true;
-            if (due === Infinity)
-            {
-                waits.remove(thread.waitId);
-            }
-            else
-            {
-                waits.add(due, thread.waitId);
-            }
+            readNow();
+            readWall();
+            choice.blocks(thread, timed?.deadline ?? Infinity, wallMs[0],
+                quantumMs > 0 && timed?.yields === true);
         },
 
         /**
@@ -3267,26 +3250,13 @@ export function createScheduler(options){
             {
                 return false;
             }
-            thread.state = ThreadState.READY;
-            thread.wokenOnly = true;
-            choice.rejoin(thread);
             readNow();
-            threadFields.numbers(thread)[READY_SINCE] = guestMs[UPTIME_MS];
-            thread.waitingOn = null;
-            waits.remove(thread.waitId);
-            thread.alertable = false;
             readWall();
-            const at = wallMs[0];
-            threadFields.numbers(thread)[WOKEN_AT] = at;
-            thread.stoodWoken = true;
-            const ms = at - threadFields.numbers(thread)[BLOCKED_AT];
-            thread.blockedFor ??= new Array(BLOCKED_BOUNDS.length + 1).fill(0);
-            let under = 0;
-            while (under < BLOCKED_BOUNDS.length && ms >= BLOCKED_BOUNDS[under])
-            {
-                under++;
-            }
-            thread.blockedFor[under]++;
+            const said = choice.wakes(thread, wallMs[0], current);
+            thread.waitingOn = null;
+            thread.alertable = false;
+            thread.blockedFor ??= new Array(BLOCKED_BOUNDS + 1).fill(0);
+            thread.blockedFor[said & OUTRANKS - 1]++;
             // Woken by the running thread -- an event it set, a mutex or a
             // semaphore it released -- a thread of higher priority takes the
             // processor at once on Windows, before the next instruction of the
@@ -3295,8 +3265,7 @@ export function createScheduler(options){
             // worker it woke has taken the first by then; run on, the waker
             // takes back a job still queued and the worker, finding it there
             // first, sleeps on the rest. So the slice ends at the call.
-            const outranks = current !== null && current !== thread
-                && absolutePriority(thread.priority) > absolutePriority(current.priority);
+            const outranks = (said & OUTRANKS) !== 0;
             const preempts = outranks && inSlice && current.state === ThreadState.RUNNING
                 && !thread.awaitingHost && !(thread.suspendCount > 0);
             if (preempts)
@@ -3313,7 +3282,7 @@ export function createScheduler(options){
             // (`HANDOFF_MS`).
             if (current !== null && current !== thread && placedElsewhere(current))
             {
-                threadFields.numbers(current)[WOKE_HERE] = at;
+                threadFields.numbers(current)[WOKE_HERE] = wallMs[0];
             }
             if (outranks)
             {

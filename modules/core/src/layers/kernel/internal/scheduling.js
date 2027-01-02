@@ -43,8 +43,11 @@ const [STATE, AWAITING, SUSPENDED] = [0, 1, 2];
 /** Where a thread's place is: `place` by its word in the run's memory, and the same at `at` of
  * `words`. Given back, it is a copy of its own, which the report and a late write have. */
 class Seat {
-    /** @param {Uint32Array} words @param {number} at @param {number} slot */
-    constructor(words, at, slot){
+    /** @param {Uint32Array} words @param {number} at @param {number} slot
+     * @param {{ changed: (thread: any, field: string, value: any) => void }} queue  told of a
+     *     state by whoever sets it */
+    constructor(words, at, slot, queue){
+        this.queue = queue;
         this.words = words;
         this.at = at;
         this.place = words.byteOffset / 4 + at;
@@ -76,13 +79,19 @@ const flagged = flag=>({ configurable: true, enumerable: true, // cold: once a f
     /** @this {any} @param {boolean} on */
     set(on){ this.seat.put(flag, on); } });
 /** What of a thread's record its place has. */
-const SEATED = { rejoined: flagged(FLAG.REJOINED), hostContinues: flagged(FLAG.CONTINUES),
-    away: flagged(FLAG.AWAY), gaveTurn: flagged(FLAG.GAVE_TURN),
-    takesTurn: flagged(FLAG.TAKES_TURN), boosted: flagged(FLAG.BOOSTED),
-    ranHere: flagged(FLAG.RAN_HERE), crossSeen: flagged(FLAG.CROSS_SEEN),
-    boosts: { configurable: true, enumerable: true,
-        /** @this {any} */
-        get(){ return this.seat.get(PLACE.BOOSTS); } } };
+const SEATED = { state: { configurable: true, enumerable: true,
+    /** @this {any} */
+    get(){ return STATE_OF[this.seat.get(PLACE.STATE)]; },
+    /** @this {any} @param {string} state */
+    set(state){ this.seat.queue.changed(this, 'state', state); } },
+shortWait: flagged(FLAG.SHORT_WAIT), stoodWoken: flagged(FLAG.STOOD_WOKEN),
+rejoined: flagged(FLAG.REJOINED), hostContinues: flagged(FLAG.CONTINUES),
+away: flagged(FLAG.AWAY), gaveTurn: flagged(FLAG.GAVE_TURN),
+takesTurn: flagged(FLAG.TAKES_TURN), boosted: flagged(FLAG.BOOSTED),
+ranHere: flagged(FLAG.RAN_HERE), crossSeen: flagged(FLAG.CROSS_SEEN),
+boosts: { configurable: true, enumerable: true,
+    /** @this {any} */
+    get(){ return this.seat.get(PLACE.BOOSTS); } } };
 
 /**
  * @param {{ run: import('../../../system/slot-rows.js').Run,
@@ -263,7 +272,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             const slot = /** @type {number} */ (spare.pop());
             const words = pieces[Math.floor(slot / TOGETHER)];
             const at = slot % TOGETHER * PLACE.WORDS;
-            const seat = new Seat(words, at, slot); // cold: a thread is made.
+            const seat = new Seat(words, at, slot, queue); // cold: a thread is made.
             words.fill(0, at, at + PLACE.WORDS);
             words[at + PLACE.STATE] = STATES[/** @type {keyof typeof STATES} */ (thread.state)];
             words[at + PLACE.LEVEL] = absolutePriority(thread.priority);
@@ -419,6 +428,28 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
                 release();
             }
             return place === 0 ? null : threadAt(place);
+        },
+        /** It waits from the host's `at` till `due` of the guest's time, Infinity for no end, and
+         * `gives` its turn away as it does. @param {any} thread @param {number} due
+         * @param {number} at @param {boolean} gives */
+        blocks(thread, due, at, gives){
+            read = false;
+            fractions[HEAD.AT / 2] = at;
+            fractions[HEAD.DUE / 2] = due;
+            if (kernel.blocks(head, thread.seat.place, waits.place(), thread.waitId,
+                clock[UPTIME_MS], gives ? 1 : 0) < 0)
+            {
+                throw new RangeError(`deadline id ${thread.waitId} is not claimed`);
+            }
+        },
+        /** Its wait was ended at the host's `at`, by `current` or by nobody: which count its
+         * length is of, and `OUTRANKS`. @param {any} thread @param {number} at
+         * @param {any} current */
+        wakes(thread, at, current){
+            read = false;
+            fractions[HEAD.AT / 2] = at;
+            return kernel.wakes(head, thread.seat.place, waits.place(), thread.waitId,
+                clock[UPTIME_MS], current === null ? 0 : current.seat.place);
         },
         /** To the back of the queue, its quantum whole again: what it had is used, or given away.
          * @param {any} thread */

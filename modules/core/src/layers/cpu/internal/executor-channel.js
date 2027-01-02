@@ -30,12 +30,12 @@ import { doorbellBytes } from '@bottlify/cellar';
  * (`kernel/internal/sched-rust/calls.rs`): its trap, the answer, and the arguments, two words each. */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
     GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9,
-    THREAD: 10, TRAP: 11, ANSWER: 12, ARGUMENTS: 14, SLEEPER: 22, SET: 23, ASLEEP: 28,
-    SLEPT: 29, CLOCK: 30 });
+    THREAD: 10, TRAP: 11, ANSWER: 12, ARGUMENTS: 14, SLEEPER: 24, SET: 25, ASLEEP: 30,
+    SLEPT: 31, CLOCK: 32 });
 /** As many arguments as a call answered so has, and handles a set it sleeps on (`calls.rs`). */
-export const MOST_ARGUMENTS = 4;
+export const MOST_ARGUMENTS = 5;
 export const MOST_OF_SET = 5;
-export const STATE_WORDS = 31;
+export const STATE_WORDS = 33;
 
 /**
  * The words that say what an executor's own interpreters and translator did since it opened, each

@@ -16,7 +16,8 @@ export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, ROW:
     ID: 17, BUSY: 18, ON: 40, WORDS: 42 });
 /** The queue's head: where its lists begin, its counts, its processors, and its words. */
 export const HEAD = Object.freeze({ TAKING: 2, HELD: 4, PASSED: 6, READY: 8, STANDING: 9,
-    NAMED: 80, PINNED: 112, RAISED: 144, WORDS: 2294 });
+    NAMED: 80, PINNED: 112, RAISED: 144, AT: 2294, DUE: 2296,
+    WORDS: 2298 });
 /** `next`'s answer where the choice is not the queue's alone. */
 export const ASK = 1;
 /** What the choice counts, and the numbers of 64 bits, by word of the head: those of `SLICE` are
@@ -48,7 +49,10 @@ export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
 /** A place's flags. */
 export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32, RESUMED: 64,
     REJOINED: 128, CONTINUES: 256, AWAY: 512, GAVE_TURN: 1024, TAKES_TURN: 2048,
-    BOOSTED: 4096, OFFERED: 8192, ON_SLICE: 16384, RAN_HERE: 32768, CROSS_SEEN: 65536 });
+    BOOSTED: 4096, OFFERED: 8192, ON_SLICE: 16384, RAN_HERE: 32768, CROSS_SEEN: 65536,
+    SHORT_WAIT: 1 << 17, STOOD_WOKEN: 1 << 18 });
+/** Of `wakes`, past the count's number: it outranks who woke it. */
+export const OUTRANKS = 16;
 
 /** @typedef {(head: number, place: number) => void} OfPlace */
 /** @typedef {(head: number, place: number, ms: number) => number} OfPlaceAndTime */
@@ -88,6 +92,12 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     posts_take: (ring: number, tables: number, woken: number) => number,
  *     answers: (ring: number, call: number) => number }} OfWaits
  */
+/** A thread stops to wait, and is woken (`stops.rs`).
+ * @typedef {{ blocks: (head: number, place: number, dues: number, wait: number, now: number,
+ *         gives: number) => number,
+ *     wakes: (head: number, place: number, dues: number, wait: number, now: number,
+ *         by: number) => number }} OfStops
+ */
 /** Whether what it waits for is there now: handed to it, or only said.
  * @typedef {Record<'wait_again' | 'wait_missed',
  *     (woken: number, thread: number) => number>} OfLooks
@@ -114,7 +124,7 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  */
 /**
  * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfLooks & OfSleeps & OfWords
- *     & OfExecutors & { join: OfPlace,
+ *     & OfStops & OfExecutors & { join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number,

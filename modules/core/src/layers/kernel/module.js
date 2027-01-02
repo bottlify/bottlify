@@ -1466,6 +1466,11 @@ export function createKernelModule(){
                     }
                 },
 
+                /** A thread asleep by itself on another executor looks whether it is to go on.
+                 * @param {any} thread */
+                rouse(thread){
+                    thread.sleeper?.remote.rouse();
+                },
                 /**
                  * Ends an alertable wait early, with `result` as what the call that
                  * waited answers. A thread that is not blocked in an alertable wait

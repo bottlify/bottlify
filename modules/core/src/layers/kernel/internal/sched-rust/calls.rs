@@ -32,8 +32,8 @@ const ANSWER: u32 = 2;
 const ARGUMENTS: u32 = 4;
 /// Past them, the row by which its thread may sleep where it is, 0 for none; and the handles of a
 /// set, which lie in the program's memory and are read by the executor.
-const SLEEPER: u32 = 12;
-const SET: u32 = 13;
+const SLEEPER: u32 = 14;
+const SET: u32 = 15;
 
 /// Handles with a word of their own; the word past them says something is posted.
 const HANDLE_WORDS: u32 = 0x4000;
