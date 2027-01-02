@@ -135,6 +135,29 @@ function playing(options){
 }
 const CULL = 22;
 
+test('a program of version 1 reads a cube and then a volume, each by its own layout', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true });
+    probe.createCubeTexture(7, 4, 1, 0, 21, 1);
+    probe.createVolumeTexture(9, 4, 4, 4, 1, 0, 21, 1);
+    // ps_1_1: tex t0; mov r0, t0
+    probe.createPixelShader(8, Uint32Array.of(0xffff0101, 66, 0xb00f0000, 1, 0x800f0000,
+        0xb0e40000, 0xffff));
+    const calls = [record('SetFVF', XYZ_TEX1), record('SetPixelShader', 0),
+        record('SetTexture', 0, 1), quad, record('SetTexture', 0, 2), quad];
+    const words = Uint32Array.from(calls.flat());
+    probe.input.set(new Uint8Array(words.buffer));
+    assert.equal(probe.replay(words.byteLength, [8, 7, 9]), calls.length);
+    probe.flush();
+    assert.deepEqual(gpu.errors, []);
+    assert.deepEqual(gpu.of('createBindGroupLayout').flatMap((/** @type {any} */ one)=>
+        one.descriptor.entries.flatMap((/** @type {any} */ entry)=>
+            entry.texture?.viewDimension ?? [])).filter((/** @type {string} */ kind)=>
+        kind !== '2d'), ['cube', '3d']);
+    probe.destroy();
+});
+
 test('a shader\'s module is there for the next pipeline of it, however long after', t=>{
     t.mock.timers.enable({ apis: ['Date'] });
     const now = t.mock.method(performance, 'now', ()=>Date.now());
