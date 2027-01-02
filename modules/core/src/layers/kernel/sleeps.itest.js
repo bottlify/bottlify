@@ -83,6 +83,7 @@ for (const count of [1, 2, 4])
         const posts = openPosts(ring);
         posts.takenBy(()=>0, pinned.tables);
         posts.serves(1, 'wait', HANDLES, memory.writeU32);
+        posts.serves(2, 'waitSet', HANDLES, memory.writeU32);
         const records = placeWords(testRun, count * Word.CLOCK, 'records');
         wordsAt(records).fill(0);
         const bells = placeWords(testRun, count * 16, 'bells');
@@ -161,6 +162,7 @@ for (const count of [1, 2, 4])
         const sum = (/** @type {(one: any) => number} */ of)=>told.reduce((all_, one)=>
             all_ + of(one), 0);
         assert.ok(told.every(one=>one.woke), 'each was woken');
+        assert.ok(sum(one=>one.sets) > 10 && sum(one=>one.wholes) > 10, JSON.stringify(told));
         assert.ok(sum(one=>one.handed) > 100 && sum(one=>one.timedOut) > 10 * count,
             JSON.stringify(told));
         for (const which of [2, 3])
