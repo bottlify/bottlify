@@ -422,6 +422,7 @@ export function parseMsiexec(line){
 /**
  * @typedef {Object} ProgramContext
  * @property {string} commandLine  The process's own, argv[0] and all.
+ * @property {4 | 8} pointerSize  The process's: the room a handle or a pointer written takes.
  * @property {(library: string, name: string, args: number[]) => Promise<number>} call
  *     An export of this process's libraries, called as the program would call it.
  * @property {(entry: number, args: number[]) => Promise<number>} callGuest

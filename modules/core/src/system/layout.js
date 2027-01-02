@@ -397,3 +397,7 @@ export const GUID = struct([['Data1', 'u32'], ['Data2', 'u16'], ['Data3', 'u16']
 
 /** wincrypt.h's DATA_BLOB, which every CRYPT_*_BLOB and CERT_*_BLOB is too. */
 export const DATA_BLOB = struct([['cbData', 'u32'], ['pbData', 'ptr']]);
+
+/** MSG. Its `pt` member is a POINT inlined at the end, hence two fields here. */
+export const MSG_LAYOUT = struct([['hwnd', 'handle'], ['message', 'u32'], ['wParam', 'ptr'],
+    ['lParam', 'handle'], ['time', 'u32'], ['ptX', 'i32'], ['ptY', 'i32']]);

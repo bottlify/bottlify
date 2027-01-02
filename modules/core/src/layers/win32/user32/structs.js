@@ -16,8 +16,8 @@
 import { carried, wideParams } from '../common/pointers.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import {
-    POINT, RECT as RECT_LAYOUT, WNDCLASSA as WNDCLASSA_LAYOUT, WNDCLASS_FIELDS, fieldOf, highOf,
-    struct, union, read, write,
+    MSG_LAYOUT, POINT, RECT as RECT_LAYOUT, WNDCLASSA as WNDCLASSA_LAYOUT, WNDCLASS_FIELDS,
+    fieldOf, highOf, struct, union, read, write,
 } from '../../../system/layout.js';
 
 /** @typedef {import('../../../system/layout.js').Table} Table */
@@ -28,9 +28,6 @@ import {
  * twin.
  */
 const WNDCLASSEXA_LAYOUT = struct([['cbSize', 'u32'], ...WNDCLASS_FIELDS, ['hIconSm', 'handle']]);
-/** MSG. Its `pt` member is a POINT inlined at the end, hence two fields here. */
-export const MSG_LAYOUT = struct([['hwnd', 'handle'], ['message', 'u32'], ['wParam', 'ptr'],
-    ['lParam', 'handle'], ['time', 'u32'], ['ptX', 'i32'], ['ptY', 'i32']]);
 /**
  * PAINTSTRUCT. The trailing reserved bytes are part of the size a guest
  * allocated, so they are named here even though nothing writes them.

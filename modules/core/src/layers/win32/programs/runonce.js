@@ -80,7 +80,7 @@ export async function runOnceAtLogon(context, contextFor, divergence, { machine6
         [...views.map(view=>[HKEY_LOCAL_MACHINE, view]), [HKEY_CURRENT_USER, bits]]);
     for (const [root, view] of keys)
     {
-        const opened = context.block(8);
+        const opened = context.block(context.pointerSize);
         if (await advapi32('RegOpenKeyExW', [root, context.wide(RUN_ONCE_KEY), 0,
             KEY_QUERY_AND_SET | (view === 64 ? KEY_WOW64_64KEY : KEY_WOW64_32KEY), opened])
             !== ERROR_SUCCESS)

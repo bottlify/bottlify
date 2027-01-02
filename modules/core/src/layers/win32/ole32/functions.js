@@ -34,7 +34,6 @@ import { HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ } from '../advapi3
 import { createStorageFunctions } from './storage.js';
 import { createUserMarshalFunctions } from './usrmarshal.js';
 import { createPropVariantFunctions } from './propvariant.js';
-import { MSG_LAYOUT } from '../user32/structs.js';
 import { createPropertySetFunctions } from './propset.js';
 import { registerComponentCategories } from './comcat.js';
 import { createDataCaches } from './datacache.js';
@@ -59,7 +58,7 @@ import {
 } from './objref.js';
 import { utf16z } from '../common/utf16.js';
 import { partsOf } from '../../../system/signature.js';
-import { struct } from '../../../system/layout.js';
+import { MSG_LAYOUT, struct } from '../../../system/layout.js';
 import { blockLayouts } from '../kernel32/teb.js';
 
 /** HRESULTs this file produces. */

@@ -16,6 +16,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
+import { at as placeOf, held, run as runProgram,
+    widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
 import { waitingParent } from '../../../../../../tools/fixtures/spawn-program.mjs';
 import { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -317,3 +319,34 @@ test('reg adds, overwrites with /f and deletes keys and values through advapi32,
     assert.equal((await startedBy(t, 'reg delete HKLM\\SOFTWARE\\Nobody /f')).code, 1);
     assert.equal((await startedBy(t, 'reg frobnicate HKLM\\SOFTWARE')).code, 1, 'syntax');
 });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`Notepad opens its window and ends as it is closed, ${bits}-bit`, async()=>{
+        const startup = bits === 64 ? 104 : 68;
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['CreateProcessA', 'WaitForSingleObject', 'Sleep',
+                'ExitProcess'], 'USER32.dll': ['FindWindowA', 'PostMessageA'] },
+            data: { startup: [startup, ...new Array(startup - 1).fill(0)], made: 24, window: 8 },
+            text: { line: 'notepad.exe', name: 'Notepad' },
+        }, w=>{
+            w.call('CreateProcessA', [0, placeOf('line'), 0, 0, 0, 0, 0, 0, placeOf('startup'),
+                placeOf('made')]);
+            w.test();
+            w.jump('jz', 'failed');
+            w.label('looking');
+            w.call('Sleep', [20]);
+            w.call('FindWindowA', [placeOf('name'), 0]);
+            w.keep('window');
+            w.test();
+            w.jump('jz', 'looking');
+            w.call('PostMessageA', [held('window'), 0x10, 0, 0]);
+            w.call('WaitForSingleObject', [held('made'), 20000]);
+            w.fold();
+            w.exit();
+            w.label('failed');
+            w.call('ExitProcess', [1]);
+        });
+        assert.equal((await runProgram(executable, /^$/)).code, 0);
+    });
+}

@@ -328,7 +328,7 @@ export async function importRegEntries(context, entries, view = 0){
         }
         // RegDeleteTree looks in the caller's own view: what is under the key goes
         // through a handle in the other, and the key itself by RegDeleteKeyEx.
-        const out = context.block(4);
+        const out = context.block(context.pointerSize);
         const opened = await advapi('RegOpenKeyExW', [root, context.wide(path), 0,
             KEY_ALL_ACCESS | view, out]);
         if (opened !== ERROR_SUCCESS)
@@ -353,7 +353,7 @@ export async function importRegEntries(context, entries, view = 0){
                 note(removed === ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : removed);
                 continue;
             }
-            const out = context.block(4);
+            const out = context.block(context.pointerSize);
             const code = await advapi('RegCreateKeyExW', [entry.root, context.wide(entry.path),
                 0, 0, 0, KEY_ALL_ACCESS | view, 0, out, 0]);
             note(code);

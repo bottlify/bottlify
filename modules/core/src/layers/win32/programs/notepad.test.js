@@ -78,6 +78,29 @@ test('Notepad shows the file in a window of its own and ends when the window goe
         'the loop ran until the window was gone');
 });
 
+for (const pointerSize of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    test(`Notepad ends on WM_QUIT, read where a ${pointerSize * 8}-bit MSG has it`, async()=>{
+        const MESSAGE = pointerSize === 8 ? 8 : 4;
+        const { context, calls, memory } = fakeContext('notepad', call=>{
+            if (call.name === 'PeekMessageW')
+            {
+                const bytes = new Uint8Array(64);
+                new DataView(bytes.buffer).setUint32(0, 0x12, true);
+                memory.set(/** @type {number} */ (call.args?.[0]) + MESSAGE, bytes);
+            }
+            return call.name === 'DispatchMessageW' ? assert.fail('the quit is not dispatched') : 1;
+        }, pointerSize);
+        /** @type {number[]} */
+        const blocks = [];
+        const { block } = context;
+        context.block = size=>(blocks.push(size), block(size));
+        assert.equal(await runNotepad(context), 0);
+        assert.equal(calls.filter(({ name })=>name === 'PeekMessageW').length, 1);
+        assert.ok(blocks.includes(pointerSize === 8 ? 48 : 28), 'the whole structure\'s room');
+    });
+}
+
 test('Notepad says a file it cannot find is not there, and opens untitled', async()=>{
     const { context, calls } = fakeContext('notepad missing.txt', call=>
         (call.name === 'CreateFileW' ? 0xffffffff : call.name === 'CreateWindowExW' ? 0x100
