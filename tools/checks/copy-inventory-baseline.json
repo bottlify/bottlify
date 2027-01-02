@@ -186,6 +186,11 @@
   "src/layers/graphics/d3d10/geometry.js": {
    "block copied (new TypedArray)": 1
   },
+  "src/layers/graphics/d3d10/kept.js": {
+   "block into block (.set)": 6,
+   "guest -> unverified destination": 1,
+   "host -> guest (writeMemory)": 2
+  },
   "src/layers/graphics/d3d10/reflection.js": {
    "block into block (.set)": 2
   },

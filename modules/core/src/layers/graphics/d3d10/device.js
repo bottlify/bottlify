@@ -63,6 +63,7 @@ import {
 import { createDrawStatistics, createQueryObject } from './queries.js';
 import { channelsOf } from './uavclear.js';
 import { D3D10_COMMANDS } from './commands.js';
+import { createKept } from './kept.js';
 import { createRenderer } from './render.js';
 import { validStreamOutput } from './streamout.js';
 import {
@@ -818,7 +819,7 @@ function createDevice(options = {}){
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
     const sharing = sharingOf(options);
     const d3d11 = options.api === 'd3d11';
-    const ownRenderer = ()=>createRenderer({
+    const ownRenderer = ()=>(options.backend ? createRenderer : createKept)({
         backend: options.backend ?? null,
         shaders: options.shaders,
         sharing,
