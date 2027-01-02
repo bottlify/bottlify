@@ -2220,6 +2220,7 @@ export function createProbeSync(device, compiledModule, width, height,
         legacyStamp: api=>core.legacy_stamp(api) >>> 0,
         legacyStride: core.legacy_stride,
         legacyNormals: core.legacy_normals,
+        legacyInputs: core.legacy_inputs,
         /** @param {number} id @param {number | null} value */
         setImageKey(id, value){
             checked(core.set_image_key(id, +(value !== null), value ?? 0));

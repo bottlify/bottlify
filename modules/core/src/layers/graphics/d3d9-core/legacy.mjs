@@ -253,6 +253,7 @@ export function attach(services, create, device, p, seven){
 
 /** @param {any} device @param {any} probe @param {any} pipe */
 function shaders(device, probe, pipe){
+    probe.legacyInputs();
     const { vertexShaders, pixelShaders } = device;
     after(device, 'CreateVertexShader', (/** @type {any[]} */ ...args)=>{
         const id = args[2].handle;
