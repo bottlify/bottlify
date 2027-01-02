@@ -15,7 +15,8 @@ test('the page plays the frames programs as tools/fixtures builds them', async()
     const page = await readFile(new URL('./engine-held.html', import.meta.url), 'utf8');
     const text = /const PROGRAMS = (\{[^}]*\});/.exec(page)?.[1] ?? '';
     const shape = { frames: 0x7fffffff, draws: 50 };
-    for (const [name, program] of [['d3d9', framesProgram(shape)], ['gl', glFramesProgram(shape)]])
+    for (const [name, program] of Object.entries({ d3d9: framesProgram(shape),
+        gl: glFramesProgram(shape) }))
     {
         // Its lines of letters, up to the comma that ends them.
         const lines = new RegExp(`${name}:\\n([^,]*),`).exec(text)?.[1] ?? '';

@@ -7,21 +7,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3DFMT_INDEX, D3DPT } from '../d3d8/constants.js';
-import { createDirect3D8 } from '../d3d8/device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { D3D_OK } from './constants.js';
-import { createDirect3D9 } from './device.js';
-import { PARAMETERS, machine } from './kept-draws.fixture.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
+import { PARAMETERS, RAM_BASE, machine } from './kept-draws.fixture.js';
 
 test('indices a program hands from an odd address are the ones the GPU reads', async()=>{
-    for (const create of [createDirect3D8, createDirect3D9])
+    for (const api of /** @type {const} */ (['createDirect3D8', 'createDirect3D9']))
     {
         const { gpu, services } = machine({});
         /** @type {any} */
         const made = {};
-        assert.equal(create(/** @type {any} */ (services)).CreateDevice(PARAMETERS, made), D3D_OK);
+        assert.equal(machineHere({ gpu, base: RAM_BASE })[api](services)
+            .CreateDevice(PARAMETERS, made), D3D_OK);
         const { device } = made;
-        assert.equal(create === createDirect3D8 ? device.SetVertexShader(FVF.XYZ)
+        assert.equal(api === 'createDirect3D8' ? device.SetVertexShader(FVF.XYZ)
             : device.SetFVF(FVF.XYZ), D3D_OK);
         const vertices = new Uint8Array(36);
         assert.equal(device.BeginScene(), D3D_OK);
