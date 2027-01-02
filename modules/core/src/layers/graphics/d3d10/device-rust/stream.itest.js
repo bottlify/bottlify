@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bufferReaching, createMemory } from '@bottlify/cellar';
-import { testHold } from '../../../cache/testing.fixture.js';
+import { devicesRun, testHold } from '../../../cache/testing.fixture.js';
 import { E_INVALIDARG, E_UNEXPECTED } from '../constants.js';
 import { D3D11CreateDevice } from '../device.js';
 import { parseEffect } from '../effect.js';
@@ -76,6 +76,7 @@ function setup(run, base){
     const held = [];
     /** @type {import('../device.js').DeviceOptions} */
     const options = {
+        run: devicesRun,
         holds(name, length){
             const one = testHold(name, length);
             if (name.startsWith('d3d10/resource/'))

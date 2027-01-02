@@ -60,7 +60,7 @@ test('a take walks its run once before the device: the unmaps it notes and the o
     const words = new DataView(ram.buffer);
     let next = 0x10000;
     const [first, second] = [0x80000, 0x81000];
-    const buffer = { base: first, length: 64, AddStorage: ()=>second };
+    const buffer = { base: first, length: 64, AddStorages: ()=>second };
     /** @type {any[][]} */
     const handed = [];
     const ring = createDeviceRing({
@@ -82,9 +82,13 @@ test('a take walks its run once before the device: the unmaps it notes and the o
     assert.ok(ring);
     const held = ring.attachBuffer(buffer, true);
     ring.hostMap(buffer, 4);
+    assert.equal(words.getUint32(held + BUFFER10.COUNT, true), 1, 'not for want of one');
+    words.setUint32(held + BUFFER10.WANTED, 1, true);
+    ring.hostMap(buffer, 4);
     assert.equal(words.getUint32(held + BUFFER10.COUNT, true), 2);
+    assert.equal(words.getUint32(held + BUFFER10.CHUNKS + 4, true), second);
     // The guest took the second storage, and its unmap is in the ring.
-    words.setUint32(held + BUFFER10.FREE, 0, true);
+    words.setUint32(held + BUFFER10.MOVES, 1, true);
     const block = ring.address();
     const at = words.getUint32(block + SHADOW.COMMANDS, true);
     words.setUint32(at + COMMAND.SLOT, D3D10_COMMANDS.commandSlot('Buffer.Unmap'), true);
@@ -112,7 +116,7 @@ test('a take walks its run once before the device: the unmaps it notes and the o
     }
     assert.equal(walks, 1);
     assert.deepEqual(handed, [[buffer]]);
-    assert.equal(words.getUint32(held + BUFFER10.FREE, true), 1, 'the first storage let go');
+    assert.equal(words.getUint32(held + BUFFER10.PLAYED, true), 1, 'the first storage let go');
 });
 
 test('the block of a buffer let go of is the next one\'s, after what the ring holds of it', ()=>{
@@ -155,7 +159,7 @@ test('the block of a buffer let go of is the next one\'s, after what the ring ho
     const after = { base: 0x81000, length: 32 };
     assert.equal(ring.attachBuffer(after, true), held);
     assert.deepEqual([BUFFER10.FLAGS, BUFFER10.CURRENT, BUFFER10.LENGTH, BUFFER10.MAPPED,
-        BUFFER10.COUNT, BUFFER10.FREE].map(word=>words.getUint32(held + word, true)),
+        BUFFER10.COUNT, BUFFER10.MOVES].map(word=>words.getUint32(held + word, true)),
     [0, after.base, 32, 0, 1, 0], 'and nothing of the last one is in it');
     ring.released(gone);
     assert.notEqual(ring.attachBuffer({ base: 0x82000, length: 32 }, true), held, 'given once');

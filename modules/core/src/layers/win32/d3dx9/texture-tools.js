@@ -8,8 +8,8 @@ import { D3D9_CHECK_DEVICE_FORMAT, DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES, TEX
     UNKNOWN_RELEASE, VOLUME_TEXTURE, createDeviceCalls } from './device.js';
 import { D3DX_DEFAULT } from './texture.js';
 import { readLevel, textureWork, writeRows } from './texture-work.js';
-import { FMT, encodeTexels, halve, isCompressed, isSupported, layoutOf, resample }
-    from './pixels.js';
+import { FMT, isCompressed, isSupported, layoutOf } from './formats.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { D3DXFloat32To16Array } from './inguest-vector.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -35,12 +35,12 @@ import { wholeAddress } from '../common/pointers.js';
  *
  * D3DXFillTexture asks the program's own function for every texel of every
  * level, at the texel's centre, and writes what it answers in the level's
- * format: the formats the loaders write (pixels.js), through eight bits a
+ * format: the formats the loaders write (formats.js), through eight bits a
  * channel, and the floating-point ones, from the floats as they are.
  *
  * D3DXFilterTexture makes each level below the one it is given from the level
  * above it -- each face's, for a cube texture -- through the levels' locks, in
- * the formats pixels.js reads and writes: a box filter (pixels.js's `halve`)
+ * the formats `images-rust/texels.js` reads and writes: a box filter (its `halve`)
  * for D3DX_DEFAULT and the box, linear and triangle filters, which at a ratio
  * of two take the same two by two texels, and a texel picked for NONE and
  * POINT.
@@ -204,7 +204,7 @@ function fillPlane(guest, color, format, width, height, work){
         bgra[at + 3] = unorm(rgba[3]);
     };
     return { put, packed: ()=>encoded
-        ? encodeTexels(format, bgra, width, height, encoded) : bgra };
+        ? texelsOf(guest.run).encode(format, bgra, width, height, encoded) : bgra };
 }
 
 /** D3DCAPS9's size, and where TextureCaps and MaxTextureWidth and Height are in it. */
@@ -313,6 +313,7 @@ export function textureRequirements(asked, caps){
 export function createTextureTools(host){
     const { lockedRect, method, pointer } = createDeviceCalls(host);
     const { guest } = host;
+    const texels = ()=>texelsOf(guest.run);
 
     /**
      * What a device's capabilities say about textures.
@@ -799,11 +800,12 @@ export function createTextureTools(host){
                         const into = width <= above.width && height <= above.height
                             ? bgra.subarray(0, width * height * 4) : work;
                         bgra = picked
-                            ? resample(bgra, above.width, above.height, width, height, into)
-                            : halve(bgra, above.width, above.height, into).bgra;
+                            ? texels().resample(bgra, above.width, above.height, width, height,
+                                into)
+                            : texels().halve(bgra, above.width, above.height, into);
                         const mark = work.head;
                         const bytes = format === FMT.A8R8G8B8 ? bgra
-                            : encodeTexels(format, bgra, width, height, work);
+                            : texels().encode(format, bgra, width, height, work);
                         writeRows(guest, bits, pitch, rows, bytes);
                         work.rewind(mark);
                     }

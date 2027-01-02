@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { GL } from './constants.js';
-import { GL_PLACES, floatBits, runOn } from '../gpu-programs.fixture.js';
+import { PLACES, floatBits, runOn } from '../gpu-programs.fixture.js';
 
 setFlagsFromString('--expose-gc');
 const gc = runInNewContext('gc');
@@ -19,7 +19,7 @@ const HDC = 0x900d;
  * A program draws for a while, and ends. What Chrome's compiled code holds is not seen here, as
  * node's lets go of it: `tools/checks/check-wasm-callers.mjs` is for that.
  *
- * @param {typeof GL_PLACES[number]} where
+ * @param {typeof PLACES[number]} where
  * @returns {Promise<WeakRef<WebAssembly.Memory>>} its run's memory
  */
 async function played(where){
@@ -64,7 +64,7 @@ async function played(where){
     return memory;
 }
 
-for (const where of GL_PLACES)
+for (const where of PLACES)
 {
     test(`drawn on the ${where}: a run that ended leaves nothing that holds its memory`,
         { timeout: 120_000 }, async()=>{

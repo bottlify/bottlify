@@ -22,10 +22,11 @@ import { editRecords } from '../../../system/records.js';
  */
 
 import { CodecError, CONTAINERS, WINCODEC, decodeContainer, sniff } from './frames.js';
-import { defaultConverts, formatOf, premultiplyBgra, rowBytes } from './formats.js';
+import { defaultConverts, formatOf, rowBytes } from './formats.js';
 import { writePacked } from '../common/packed.js';
 import { GUID, INTERFACES } from './layout.js';
-import { PALETTE_TYPE, medianCut, predefinedPalette } from './palettes.js';
+import { PALETTE_TYPE, predefinedPalette } from './palettes.js';
+import { rowsOf } from '../images-rust/rows.js';
 import { PixelWork, bgraOf, checkedRect, clippedSource, conversionOf, convertedSource,
     flippedSource, guestSource, heldSource, overlappingRows, scaledSource,
     withBlock } from './sources.js';
@@ -145,9 +146,8 @@ export function createCodecs(host){
         const work = new PixelWork(guest.run);
         try
         {
-            // Median cut reorders the disposable texels while splitting boxes.
             const bgra = await bgraOf(source, caller, work);
-            return medianCut(bgra, count, false, true, work);
+            return rowsOf(guest.run).medianCut(bgra, count, false);
         }
         finally
         {
@@ -1971,23 +1971,12 @@ export function createCodecs(host){
             const length = pixels.width * pixels.height * 4;
             if (name === '32bppPBGRA')
             {
-                if (address === pixels.at)
+                if (address !== pixels.at)
                 {
-                    editRecords(guest, address, length, bgra=>{
-                        const view = new DataView(bgra.buffer, bgra.byteOffset, bgra.length);
-                        for (let i = 0; i < bgra.length; i += 4)
-                        {
-                            view.setUint32(i, premultiplyBgra(view.getUint32(i, true)), true);
-                        }
-                    }, 4);
+                    guest.copy(address, pixels.at, length);
                 }
-                else
-                {
-                    for (let i = 0; i < length; i += 4)
-                    {
-                        guest.set32(address + i, premultiplyBgra(guest.u32(pixels.at + i)));
-                    }
-                }
+                editRecords(guest, address, length,
+                    bgra=>rowsOf(guest.run).premultiply(bgra), 4);
             }
             else if (!pixels.transfer)
             {

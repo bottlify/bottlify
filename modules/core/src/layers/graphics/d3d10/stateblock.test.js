@@ -145,7 +145,7 @@ test('a block captures what its mask selects and applies it back, and nothing el
     assert.ok(block.supports(IID.ID3D10StateBlock));
     assert.equal(block.Capture(), S_OK);
 
-    device.OMSetBlendState(null, [0.2, 0, 0, 0], 0);
+    device.OMSetBlendState(null, [0.25, 0, 0, 0], 0);
     device.VSSetShader(null);
     device.IASetIndexBuffer(null, 0, 0);
     device.IASetPrimitiveTopology(1);
@@ -154,7 +154,7 @@ test('a block captures what its mask selects and applies it back, and nothing el
     /** @type {{ blendFactor?: number[] }} */
     const blend = {};
     device.OMGetBlendState(blend);
-    assert.equal(blend.blendFactor?.[0], 0.2, 'the blend state was left out');
+    assert.equal(blend.blendFactor?.[0], 0.25, 'the blend state was left out');
     /** @type {{ shader?: any }} */
     const shader = {};
     device.VSGetShader(shader);

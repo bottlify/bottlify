@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { bufferReaching, createMemory } from '@bottlify/cellar';
 import { sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
-import { testHold } from '../../../cache/testing.fixture.js';
+import { devicesRun, testHold } from '../../../cache/testing.fixture.js';
 import { D3D10_SDK_VERSION, E_INVALIDARG } from '../constants.js';
 import { D3D10CreateDevice, D3D11CreateDevice } from '../device.js';
 import { parseDxbc } from '../dxbc.js';
@@ -159,6 +159,7 @@ function setup(run, base){
     const held = [];
     /** @type {import('../device.js').DeviceOptions} */
     const options = {
+        run: devicesRun,
         holds(name, length){
             const one = testHold(name, length);
             if (name.startsWith('d3d10/resource/'))
@@ -972,6 +973,7 @@ function ten(run, base){
     /** @type {import('../device.js').DeviceRequest11} */
     const made = { wantDevice: true, wantContext: false };
     assert.equal(D3D10CreateDevice(null, 0, null, 0, D3D10_SDK_VERSION, made, {
+        run: devicesRun,
         holds(name, length){
             const one = testHold(name, length);
             if (name.startsWith('d3d10/resource/'))

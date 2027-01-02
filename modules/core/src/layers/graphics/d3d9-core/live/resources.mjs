@@ -514,7 +514,15 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         };
         /** @param {number} face @param {number} level @param {any} out */
         function levelOf(face, level, out){
-            const sub = resource(out.surface, 'Surface',
+            // A texture's surface is one for the level's life, and has all this already.
+            if (held.get(out.surface)?.parent !== owner)
+            {
+                enrol(face, level, out.surface);
+            }
+        }
+        /** @param {number} face @param {number} level @param {any} surface */
+        function enrol(face, level, surface){
+            const sub = resource(surface, 'Surface',
                 (/** @type {number} */ id)=>probe.getSurfaceLevel(id, ref.id, level, face));
             sub.parent = owner;
             sub.touched = ()=>dirty(level, face);

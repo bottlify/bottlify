@@ -115,7 +115,7 @@ function gate(version, list){
     // Six hundred rounds for every setter, each its own; eight times as many
     // for one that copies rectangles, which it takes only when both are good.
     const order = list.flatMap((entry, i)=>new Array(entry.shape.rects ? 8 : 1).fill(i));
-    for (let round = 0; round < 600 * order.length; round++)
+    for (let round = 0; round < 1200 * order.length; round++)
     {
         const which = order[round % order.length];
         const entry = list[which];
@@ -125,7 +125,8 @@ function gate(version, list){
         const put = (/** @type {number} */ at, /** @type {number} */ value)=>
             view.setUint32(at - LOW, value >>> 0, true);
         put(OBJECT + 4, BLOCK);
-        for (let at = BLOCK; at < BLOCK + SHADOW.SIZE; at += 4)
+        // All but the words of the ring's reader, which no routine looks at.
+        for (let at = BLOCK; at < BLOCK + SHADOW.READER; at += 4)
         {
             put(at, next() % 4 === 0 ? next() : 0);
         }

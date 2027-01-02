@@ -23,7 +23,7 @@ import {
     DDSCAPS_ZBUFFER, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT, DDSD_LPSURFACE, DDSD_PITCH,
     DDSD_PIXELFORMAT, DDSD_WIDTH,
 } from '../ddraw/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { SURFACE_DESC, SURFACE_DESC2, readSurfaceDesc, writeSurfaceDesc } from
     '../ddraw/structs.js';
 import { createGraphicsLibraries } from './exports.js';

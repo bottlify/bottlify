@@ -15,13 +15,14 @@ import { editRecords, stageRecords } from '../../../system/records.js';
  * while codecs.js handles encoding.
  */
 
-import { alphaPresent, convertRow, FORMATS, premultiplyBgra, putRow, rowFields }
+import { alphaPresent, FORMATS, premultiplyBgra, putRow, rowFields }
     from '../windowscodecs/formats.js';
+import { rowsOf } from '../images-rust/rows.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { ICONINFO } from '../user32/structs.js';
 import { CodecError, decodeContainer, sniff } from '../windowscodecs/frames.js';
 import { overlappingRows } from '../windowscodecs/sources.js';
-import { medianCut, predefinedPalette } from '../windowscodecs/palettes.js';
+import { predefinedPalette } from '../windowscodecs/palettes.js';
 import { Status, fn } from './kit.js';
 import {
     IMAGE_FORMAT, bmpEncoding, codecInfoBytes, decoders, encodedFile, encoders, pngEncoding,
@@ -317,10 +318,9 @@ export function createImageFunctions(kit, host){
      * The returned row is borrowed until the next read. Packed formats
      * need only the extra pixels sharing the first byte of the rectangle.
      * @param {Plane} image @param {number} x @param {number} width
-     * @param {Float64Array} [scratch]
      * @returns {(y: number) => PixelRow}
      */
-    const bgraRows = (image, x, width, scratch)=>{
+    const bgraRows = (image, x, width)=>{
         const from = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
         const first = Math.floor(x * from.bpp / 8);
         if (from === BGRA)
@@ -330,12 +330,11 @@ export function createImageFunctions(kit, host){
         const skip = ((x * from.bpp) & 7) / from.bpp;
         const count = width + skip;
         const length = Math.ceil(count * from.bpp / 8);
-        const rgba = scratch ?? new Float64Array(count * 4);
         const line = new Uint8Array(count * 4);
         const result = line.subarray(skip * 4);
         return y=>{
             const bytes = guestFields(guest, rowAt(image, y) + first, length);
-            convertRow(from, BGRA, bytes, count, image.palette.entries, null, rgba, line);
+            rowsOf(guest.run).convert(from, BGRA, bytes, count, image.palette.entries, null, line);
             return result;
         };
     };
@@ -409,10 +408,7 @@ export function createImageFunctions(kit, host){
         // even for a rotated image or a very wide surface.
         const format = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
         const span = Math.min(64, width);
-        work?.reserve(span * 40);
-        const scratch = work
-            ? new Float64Array(work.bytes.buffer, work.bytes.byteOffset, span * 4)
-            : new Float64Array(span * 4);
+        work?.reserve(span * 8);
         /** @param {number} offset */
         const line = offset=>{
             const bytes = work ? work.bytes.subarray(offset, offset + span * 4)
@@ -420,8 +416,8 @@ export function createImageFunctions(kit, host){
             return { x: -1, y: -1, bytes,
                 view: new DataView(bytes.buffer, bytes.byteOffset, bytes.length) };
         };
-        const even = line(span * 32);
-        const odd = line(span * 36);
+        const even = line(0);
+        const odd = line(span * 4);
         return (x, y)=>{
             const row = y & 1 ? odd : even;
             if (row.y !== y || x < row.x || x >= row.x + span)
@@ -431,7 +427,8 @@ export function createImageFunctions(kit, host){
                 const count = Math.min(span, left + width - row.x);
                 const input = guestFields(guest, rowAt(image, y) + row.x * bits / 8,
                     count * bits / 8);
-                convertRow(format, BGRA, input, count, null, null, scratch, row.bytes);
+                rowsOf(guest.run).convert(format, BGRA, input, count, null, null,
+                    row.bytes.subarray(0, count * 4));
             }
             return row.view.getUint32((x - row.x) * 4, true);
         };
@@ -440,18 +437,17 @@ export function createImageFunctions(kit, host){
     /**
      * Resolve the palette and conversion buffers once per rectangle.
      * @param {Plane} image @param {number} x @param {number} width
-     * @param {Float64Array} [scratch]
      * @returns {(y: number, pixels: PixelRow) => void}
      */
-    const bgraWriter = (image, x, width, scratch)=>{
+    const bgraWriter = (image, x, width)=>{
         const to = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
         const bits = bitsOf(image.format);
         const first = Math.floor(x * bits / 8);
-        const rgba = to === BGRA ? undefined : scratch ?? new Float64Array(width * 4);
-        const line = to === BGRA ? undefined : new Uint8Array(Math.ceil(width * bits / 8));
+        const line = new Uint8Array(Math.ceil(width * bits / 8));
         return (y, pixels)=>{
             const piece = to === BGRA && pixels instanceof Uint8Array ? pixels
-                : convertRow(BGRA, to, pixels, width, null, image.palette.entries, rgba, line);
+                : rowsOf(guest.run).convert(BGRA, to, pixels, width, null,
+                    image.palette.entries, line);
             const at = rowAt(image, y) + first;
             if (bits % 8 === 0)
             {
@@ -506,14 +502,12 @@ export function createImageFunctions(kit, host){
             if (!native)
             {
                 const count = chunk.length / pixel;
-                const channels = count * 4;
-                const doubles = channels * 8;
-                const { buffer, byteOffset } = converted.bytes;
-                const rgba = new Float64Array(buffer, byteOffset, channels);
-                const line = converted.bytes.subarray(doubles, doubles + channels);
-                convertRow(format, BGRA, chunk, count, image.palette.entries, null, rgba, line);
+                const { entries } = image.palette;
+                const pixels = rowsOf(guest.run);
+                const line = pixels.convert(format, BGRA, chunk, count, entries, null,
+                    converted.bytes.subarray(0, count * 4));
                 edit(line, done);
-                convertRow(BGRA, format, line, count, null, image.palette.entries, rgba, chunk);
+                pixels.convert(BGRA, format, line, count, null, entries, chunk);
             }
             else
             {
@@ -539,7 +533,7 @@ export function createImageFunctions(kit, host){
             {
                 // Decode only the current writable piece. The working channels
                 // must be ready before borrowing it, even for a split pixel.
-                converted.reserve(Math.min(width, Math.floor(MADE_BYTES / pixel)) * 36);
+                converted.reserve(Math.min(width, Math.floor(MADE_BYTES / pixel)) * 4);
             }
             for (let line = 0; line < height; line++)
             {
@@ -606,10 +600,8 @@ export function createImageFunctions(kit, host){
                 y = 0;
             }
             const start = temp || from;
-            // The input conversion finishes before the output conversion starts.
-            const scratch = same ? undefined : new Float64Array((width + shift / bits) * 4);
-            const read = same ? null : bgraRows(source, x, width, scratch);
-            const write = same ? null : bgraWriter(target, u, width, scratch);
+            const read = same ? null : bgraRows(source, x, width);
+            const write = same ? null : bgraWriter(target, u, width);
             /** @param {number} i */
             const transfer = i=>{
                 if (read && write)
@@ -708,13 +700,12 @@ export function createImageFunctions(kit, host){
         const bits = bitsOf(image.format);
         const length = Math.ceil(width * bits / 8);
         const to = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
-        const rgba = own ? undefined : new Float64Array(frame.width * 4);
-        const line = own ? undefined : new Uint8Array(Math.ceil(frame.width * bits / 8));
+        const line = new Uint8Array(own ? 0 : Math.ceil(frame.width * bits / 8));
         for (let y = 0; y < Math.min(frame.height, image.height); y++)
         {
             const row = pixels.subarray(y * from, (y + 1) * from);
-            const bytes = own ? row : convertRow(frame.format, to, row, frame.width,
-                frame.palette, image.palette.entries, rgba, line);
+            const bytes = own ? row : rowsOf(guest.run).convert(frame.format, to, row,
+                frame.width, frame.palette, image.palette.entries, line);
             guest.setBytes(rowAt(image, y), bytes.length === length
                 ? bytes : bytes.subarray(0, length));
         }
@@ -1853,8 +1844,9 @@ export function createImageFunctions(kit, host){
                 {
                     return GenericError;
                 }
-                const colours = medianCut(readBgra(image, 0, 0, image.width, image.height),
-                    optimal | 0, transparent !== 0, true);
+                const colours = rowsOf(guest.run).medianCut(
+                    readBgra(image, 0, 0, image.width, image.height), optimal | 0,
+                    transparent !== 0);
                 guest.set32(palette, 0);
                 guest.set32(palette + 4, colours.length);
                 guest.set32s(palette + 8, colours);

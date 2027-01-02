@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bufferReaching, createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
-import { testHold } from '../../../cache/testing.fixture.js';
+import { devicesRun, testHold } from '../../../cache/testing.fixture.js';
 import { E_FAIL, E_INVALIDARG } from '../constants.js';
 import { D3D10CreateDevice, D3D11CreateDevice } from '../device.js';
 import { createDevice10 } from '../device-rust/device.js';
@@ -88,7 +88,7 @@ function harness(run, base, version){
     }
     /** @type {import('../device.js').DeviceRequest11} */
     const request = { wantDevice: true, wantContext: false };
-    const options = { holds: testHold };
+    const options = { run: devicesRun, holds: testHold };
     assert.equal(version === 10 ? D3D10CreateDevice(null, 0, null, 0, 29, request, options)
         : D3D11CreateDevice(null, 1, null, 0, [level], request, options), 0);
     const js = request.device;

@@ -189,6 +189,8 @@ export function createApcs(host){
         queueOf(thread).push({ routine, args, ...taken ? { taken } : {} });
         moved(1);
         queued++;
+        // Asleep by itself on another executor it looks at the word that has just moved.
+        kernel.rouse(thread);
         const returnTo = thread.parkedReturn;
         const resting = thread.resumeStack;
         if (returnTo === null || returnTo === undefined || resting === null

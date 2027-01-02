@@ -51,6 +51,7 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { openTape } from '@bottlify/cellar/advanced';
 import { LateAnswer } from '../../../system/late-answer.js';
 import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
@@ -68,12 +69,14 @@ import { indexedBytes } from '../d3d8/commands.js';
 import { APART } from './apart.js';
 import { bufferRules } from './buffer-rules.js';
 import { ringTally } from './ring-tally.js';
+import { createRingHand, ringReads } from '../remote/ring-reads.js';
 import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 import { transformInto } from './structs.js';
 
 /** @typedef {import('../../../system/port.js').Port} GuestPort */
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {NonNullable<ReturnType<typeof openTape>>} Tape */
 
 /** @param {GuestPort} guest @param {number} block @param {number} value */
 function spareIndex(guest, block, value){
@@ -334,11 +337,15 @@ export function wordsInPlace(memory, address, length){
  * @param {(address: number, length: number) => number} [deps.placedRun]  where a span lies
  *     whole until `unpinRun`, or -1 for a split range or one that cannot be held
  * @param {(address: number, length: number) => void} [deps.unpinRun]
+ * @param {() => WebAssembly.Memory | null} [deps.ringMemory]  the memory the RAM is a part of: Rust
+ *     finds the whole records then and clears what was read, and any thread may ask how far it is
+ * @param {number} [deps.marks]  where the block has the reader's words for that
+ * @param {boolean} [deps.farRead]  the graphics worker reads the ring too, behind this
  * @param {number} [deps.plays]  a word of the block that counts the plays with draws in them
  *     (`SHADOW.PLAYS`): other APIs' blocks have words of their own there
  */
 export function createCommandReader(deps){
-    const { block, ring, guest, take, refuse, plays,
+    const { block, ring, guest, take, refuse, plays, marks = -1,
         bytes = COMMAND_RING_BYTES, slack = COMMAND_SLACK } = deps;
     /**
      * Where the block and the ring lie in shared memory, each whole and held there, or both are
@@ -353,6 +360,12 @@ export function createCommandReader(deps){
     let ramWords = null;
     let blockWords = 0;
     let ringWords = 0;
+    /** How long the worker is waited for as a ring ends, in ms. */
+    const FAR_MS = 10_000;
+    /** The ring as Rust reads it, null where this does (`openTape`). @type {Tape | null} */
+    let tape = null;
+    /** Where the worker reads it too. @type {import('../remote/ring-reads.js').RingHand | null} */
+    let hand = null;
     /** The ring's bytes there, one view for every take. @type {Uint8Array | null} */
     let ringBytes = null;
     /**
@@ -369,6 +382,13 @@ export function createCommandReader(deps){
             ringWords = ofRing.at;
             ramWords = ofRing.words;
             ringBytes = new Uint8Array(ramWords.buffer, ramWords.byteOffset + ringWords * 4, bytes);
+            const memory = marks < 0 ? null : deps.ringMemory?.() ?? null;
+            const words = ofBlock.words.byteOffset + blockWords * 4;
+            tape = memory && openTape({ memory, at: ringBytes.byteOffset, bytes, slack,
+                head: words + SHADOW.COMMAND_HEAD, marks: words + marks,
+                limit: words + SHADOW.COMMAND_BYTES });
+            hand = tape && memory && deps.farRead
+                ? createRingHand(memory, tape, ringBytes.byteOffset, words + marks) : null;
             return;
         }
         if (ofBlock)
@@ -429,6 +449,58 @@ export function createCommandReader(deps){
      */
     const lengthAt = at=>(together ? Atomics.load(unread.words, unread.at + at + LENGTH_WORD)
         : guest.load32(ring + tail + (at + LENGTH_WORD) * 4)) >>> 2;
+    /**
+     * How many of the `available` unread words whole records are. Each record's length first, each
+     * an atomic read of the routine's `xchg`, and its words after: on a host that reorders stores
+     * (arm64) a plain read could find a length whose record, or the vertices the program wrote
+     * before the call, were not there yet.
+     *
+     * @param {number} available
+     */
+    const wholeByWords = available=>{
+        let whole = 0;
+        findUnread(available);
+        while (whole < available)
+        {
+            const length = lengthAt(whole);
+            if (length === 0)
+            {
+                break;
+            }
+            if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
+            {
+                refuse('a command record the routines could not have written');
+                return available;
+            }
+            whole += length;
+        }
+        return whole;
+    };
+    /** How many of the unread words whole records are, by Rust. @param {Tape} of
+     * @param {number} available */
+    const wholeByTape = (of, available)=>{
+        const end = of.whole(tail);
+        if ((end & 1) === 0)
+        {
+            return (end - tail) >>> 2;
+        }
+        refuse('a command record the routines could not have written');
+        return available;
+    };
+    /** Whether the longest record had no room after the last take, the worker a round behind. */
+    let full = false;
+    /**
+     * All before `tail` is read, or handed on. With no room for the longest record after it the
+     * program's calls are the host's: it waits for no worker, and each of them looks again.
+     *
+     * @param {Tape} of
+     */
+    const goOn = of=>{
+        const next = hand === null ? of.done(tail) : of.turn(tail);
+        full = (next & 1) !== 0;
+        ringReads.full += next & 1;
+        tail = next & ~1;
+    };
     let reading = false;
     let closed = false;
     /** @param {number} length */
@@ -444,7 +516,12 @@ export function createCommandReader(deps){
             span.place = tail;
             span.within = ringBytes;
             span.length = length;
-            return take(span);
+            span.hand = hand;
+            hand?.begins(tail, tail + length);
+            const made = take(span);
+            // Not where one threw: those records are taken again.
+            hand?.ends();
+            return made;
         }
         finally
         {
@@ -472,6 +549,8 @@ export function createCommandReader(deps){
             const head = blockWord(SHADOW.COMMAND_HEAD);
             if (head === tail)
             {
+                // Full when last looked at, it may have room since: the worker read on.
+                full && tape !== null && goOn(tape);
                 return;
             }
             // Raised on another thread since: by a record this take may read.
@@ -483,28 +562,10 @@ export function createCommandReader(deps){
                 cleared = Math.min(cleared, tail);
                 return;
             }
-            // Each record's length first, each an atomic read of the routine's
-            // `xchg`, and its words after: on a host that reorders stores
-            // (arm64) a plain read could find a length whose record, or the
-            // vertices the program wrote before the call, were not there yet.
             const available = (head - tail) >>> 2;
-            let whole = 0;
-            findUnread(available);
-            while (whole < available)
-            {
-                const length = lengthAt(whole);
-                if (length === 0)
-                {
-                    break;
-                }
-                if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
-                {
-                    refuse('a command record the routines could not have written');
-                    whole = available;
-                    break;
-                }
-                whole += length;
-            }
+            const whole = tape === null ? wholeByWords(available) : wholeByTape(tape, available);
+            // And by those found whole since.
+            raised ||= blockWord(SHADOW.DRAWS_PENDING);
             if (whole > 0)
             {
                 before?.();
@@ -513,6 +574,11 @@ export function createCommandReader(deps){
                 taken += takeSpan(whole * 4);
             }
             tail += whole * 4;
+            if (tape !== null)
+            {
+                goOn(tape);
+                return;
+            }
             const over = tail === head && head > bytes - slack;
             if (over || tail - cleared >= CLEARED_AT_ONCE)
             {
@@ -551,15 +617,27 @@ export function createCommandReader(deps){
         taken: ()=>taken,
         /** The RAM's words and the first of the block's, null while it is read by its address. */
         blockInPlace: ()=>blockIn,
-        /** The ring is over: its memory may move and be given back, which its owner does next. */
-        close(){
+        /**
+         * The ring is over: its memory may move and be given back, which its owner does next -
+         * but where this is false: the worker writes there still.
+         *
+         * @param {(wait: () => boolean) => boolean} [outside]  how a wait for it is made
+         */
+        close(outside = wait=>wait()){
             closed = true;
+            if (hand !== null && !hand.over(FAR_MS, outside))
+            {
+                refuse('the graphics worker reads the ring still: its memory is not given back');
+                return false;
+            }
+            hand = null;
             if (ramWords !== null)
             {
                 deps.unpinRun?.(block, SHADOW.SIZE);
                 deps.unpinRun?.(ring, bytes);
-                blockIn = ramWords = ringBytes = span.within = null;
+                blockIn = ramWords = ringBytes = span.within = tape = null;
             }
+            return true;
         },
         /** The bytes of records written and not taken yet. */
         waiting(){
@@ -856,6 +934,7 @@ export function createDeviceRings(ringAt){
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM until `unpinRun`, or -1 (the frame table's place)
  * @property {(address: number, length: number) => void} [unpinRun]
+ * @property {() => WebAssembly.Memory | null} [ringMemory]  the memory the RAM is a part of
  * @property {() => Uint8Array | null} [shared]  the RAM over shared memory, byte 0 at
  *     address 0: the command ring read where it lies (`createCommandReader`)
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
@@ -1725,6 +1804,7 @@ export function createShadow(deps){
             }
             guest.fill(block + BUFFER.FROM, 0, 12);
             settled.sent++;
+            ringReads.compare && ringReads.locked(entry.buffer, to - from);
         }
         if (entry.hostLocked && !locked)
         {
@@ -2024,7 +2104,8 @@ export function createShadow(deps){
     const slowBuffers = ()=>{
         const { on } = bufferRules;
         // The ring full, which a routine on another thread looks at as it takes its place there.
-        guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
+        // One the worker reads too has its limit moved by it.
+        ringReads.compare || guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
         let left = false;
         // cold: as a debugging switch is turned.
         for (const block of blocks.keys())
@@ -2081,9 +2162,10 @@ export function createShadow(deps){
         spare.clear();
         address = 0;
         commands = 0;
-        commandReader?.close();
+        const mine = commandReader?.close(deps.outsideFrames) !== false;
         commandReader = null;
-        spans.splice(0).forEach(span=>deps.free?.(span));
+        const given = spans.splice(0);
+        mine && given.forEach(span=>deps.free?.(span));
     };
     /** What asks for the next play of the ring, for the tally. */
     let asking = UNNAMED;
@@ -2127,7 +2209,8 @@ export function createShadow(deps){
                     commandReader = createCommandReader({ block: address, ring: commands,
                         plays: SHADOW.PLAYS,
                         guest, shared: deps.shared, placedRun: deps.placedRun,
-                        unpinRun: deps.unpinRun,
+                        unpinRun: deps.unpinRun, ringMemory: deps.ringMemory,
+                        marks: SHADOW.READER, farRead: ringReads.compare,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });
@@ -2883,8 +2966,11 @@ export function createShadow(deps){
             commandCalls: commandReader?.taken() ?? 0,
             commandsQueued: commandReader?.queued() ?? 0,
             // Why routines left for the host, as they counted (`LEFT_HELD`...).
-            left: address === 0 ? { held: 0, full: 0, checks: 0 } : {
+            left: address === 0 ? { held: 0, host: 0, waited: 0, full: 0, checks: 0 } : {
                 held: guest.u32(address + SHADOW.LEFT_HELD),
+                host: guest.u32(address + SHADOW.LEFT_HOST),
+                // No leaving: a lock another routine held, had by a short wait.
+                waited: guest.u32(address + SHADOW.HELD_WAITED),
                 full: guest.u32(address + SHADOW.LEFT_FULL),
                 checks: guest.u32(address + SHADOW.LEFT_CHECKS),
             },

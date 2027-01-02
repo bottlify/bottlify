@@ -249,15 +249,15 @@ export function playedDirect3D(factory, services){
 
 /**
  * A carrier that plays each call where it is made, both roots in one thread, each batch read back
- * at once as the graphics thread reads it. `shared`: what lends to the played side, and the
- * batches' ring.
+ * at once as the graphics thread reads it. `shared`: what lends to the played side, the batches'
+ * ring, and the run a batch longer than the ring's records is gathered whole in.
  *
  * @param {Pick<ReturnType<typeof playedDirect3D>, 'read' | 'play' | 'spent'>} played
  * @param {{ lent: Omit<Parameters<typeof createLender>[0], 'lost'>,
- *     calls: import('@bottlify/cellar').RingMemory }} shared
+ *     calls: import('@bottlify/cellar').RingMemory, run: any }} shared
  * @returns {import('./replay.js').Transport}
  */
-export function playedAtOnce(played, { lent, calls }){
+export function playedAtOnce(played, { lent, calls, run }){
     /** The calls whose records are begun and not ended, one inside another. */
     let open = 0;
     const playHeld = ()=>{
@@ -287,7 +287,7 @@ export function playedAtOnce(played, { lent, calls }){
         });
         taking = false;
         return given;
-    }, null, lent.identity);
+    }, run, lent.identity);
     const out = openRingOut(calls, { identity: lent.identity, whileFull: ()=>{
         into.drain();
     } });

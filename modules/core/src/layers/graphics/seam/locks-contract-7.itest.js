@@ -30,7 +30,7 @@ import * as cork from '../../../../../cork/src/index.js';
 import { createDirect3D7 } from '../d3d7/device.js';
 import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { DEVICE_IDS } from '../d3d7/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT,
     DDSD_WIDTH } from '../ddraw/constants.js';
 import { COMMAND_MIRRORS } from './d3d7.js';

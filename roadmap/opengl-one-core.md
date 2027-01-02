@@ -1,6 +1,6 @@
 # One OpenGL core in Rust, and what becomes of context-rust
 
-Status: plan, no code. 2027-01-01, of the tree at 7d811e49f3. It is step 3 of
+Status: steps 1 to 4 and 6 done, 2027-01-02; 5 and 7 a plan. Of the tree at 7d811e49f3. It is step 3 of
 [opengl-rust-default.md](opengl-rust-default.md), written out now that a second core exists. A number
 without "not measured" beside it was read from the tree or a run that day, on one cloud machine.
 
@@ -110,6 +110,10 @@ Rust: plain 0.485 0.487 0.487 0.505 | 0.440 0.455 0.463 0.482 ms; `lists` 0.485 
 within 1 MB either way. Garbage of the engine's thread a frame, `gl`: 470 bytes and 287 of boxed
 numbers | 485 and 145, none of it at a call of OpenGL's.
 
+Games, one run an arm on the owner's machine (e159c5872a; browser, GPU and power plan: not recorded
+here), JavaScript answering | Rust: Doom 3, 60 to 200 s, 57.9 | 60.4 frames a second, nothing lost, a
+still picture the same to the pixel; Warcraft 3 with -opengl, 57.2 | 60.0, its tab 626 | 584 MiB.
+
 ## Order
 
 Each piece is a change of its own with its gate, behind one word of `graphics.rust`, off until the last.
@@ -118,7 +122,7 @@ A call of the program's is to reach the core with nothing made in JavaScript on 
 given as they are: the garbage of the engine's thread is of that way, not of the context.
 
 1. Done, 2027-01-02. The model without a device. *Gate:* `build-opengl-model.test.js`, every test of
-   the core again with the core on the engine's side too. Nothing uses it in a program yet, so there is no word of `graphics.rust` for it.
+   the core again with the core on the engine's side too.
 2. Done, 2027-01-02. The block's words, `takeBound`, ranges lent, and what runs leave out. *Gates:*
    `gl-threads-model.itest.js`, 80 programs of two threads, the engine in Rust against every call made
    in JavaScript, to the GPU's every read; `gl-threads-rust.itest.js`, both sides in Rust, and
@@ -127,21 +131,20 @@ given as they are: the garbage of the engine's thread is of that way, not of the
    (`away.rs`). *Gate:* `model-gates.itest.js`: `stores-away`, `left-behind`, `thread-ended` and
    `far-memory` with the core there. Found by it: texels of the program's memory were lent by no one.
    Rust refuses a draw from a mapped buffer and an image from one, as OpenGL says; JavaScript makes
-   them, so until piece 6 such a draw of a program is lost and the program is not told.
-4. Done, 2027-01-02. The word, `graphics.rust: 'opengl-whole'` (`parts/opengl-model.js`). *Gates:*
-   `graphics-told.itest.js`; `player-gate.mjs --rust-as opengl-whole`, 23 programs, seven of them of
-   OpenGL; `check-garbage` of `gl`, `gl-lists` and `gl-patches`. Games: none yet.
+   them: each one refused is a loss in the journal, in words of its own.
+4. Done, 2027-01-02. In a program (`parts/opengl-model.js`), behind a word of `graphics.rust` for
+   the night it took to try. *Gates:* `graphics-told.itest.js`; `player-gate.mjs`, 23 programs, seven
+   of them of OpenGL; `check-garbage` of `gl`, `gl-lists`, `gl-patches` and `gl-high`; `cdp:depths` and
+   `cdp:formats`, each with the core on one side and on both; `cdp:glsl`.
 5. context-rust's seeded programs (state, matrices, objects, pixels, programs) through the DLL's calls
    at the core. Each difference is the core's fault or a decision. Then its parts worth having come
    over: addresses of 64 bits, the debug log, WGL's windows - only where a gate shows the core wanting.
-6. The word on for all. *Gate:* the whole set, and the owner's games as step 4 of the other page has it.
+6. Done, 2027-01-02. On for all, and the word gone; JavaScript's renderer (`opengl/gpu.js` and what
+   it alone brought) left the package with it. It draws for the tests, and the processor still draws
+   a context on a bitmap, or with no GPU. A core that does not load stops the program, and says so.
 7. The JavaScript context leaves the package, and stays for the tests.
-
-GLSL of geometry and tessellation does not wait for this, nor this for it, but for step 6 both must be
-done: until then a program with them needs the JavaScript on both threads.
 
 ## Not known
 
-- Speed in a game, and its memory there.
 - What the JavaScript context takes of the heap, to set beside 1.83 MB.
 - Whether compiling GLSL twice in Rust costs more than JavaScript once and Rust once.

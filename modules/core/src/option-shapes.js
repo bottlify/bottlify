@@ -163,13 +163,13 @@ const SHAPE = {
         presenter: '*',
         compressedTextures: 'boolean',
         maxFrameLatency: 'number',
-        rust: '"direct3d"|"direct3d10"|"direct3d10-census"|"direct3d9"|"opengl"'
-            + '|"opengl-whole"|boolean',
+        rust: '"direct3d10"|"direct3d10-census"|boolean',
         videoMemory: 'number',
         guestCode: 'boolean',
         guestTraps: 'array',
         worker: '*',
         givenLocks: 'boolean',
+        ringReads: '"compare"',
         lockTouches: 'boolean',
         driverRules: '"current"|"legacy"',
         display: ['object', {

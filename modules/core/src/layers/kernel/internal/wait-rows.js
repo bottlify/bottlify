@@ -482,6 +482,11 @@ export function createWaitRows(run, left){
             at.words()[place + FLAGS] = thread.seat.place + PLACE.FLAGS;
             return sleeper;
         },
+        /** Its executor is lost: it is in no queue any more. @param {Sleeper} sleeper */
+        sleeperOver({ place }){
+            const at = open();
+            at.kernel.sleep_over(at.woken, place);
+        },
         /** Its thread was ended, and its executor may not know yet. @param {Sleeper} sleeper */
         sleeperEnded({ place }){
             const at = open();

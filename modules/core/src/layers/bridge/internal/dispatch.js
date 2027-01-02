@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { HOST_MS, hostNow, readHost } from '../../../system/host-clock.js';
 import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
     answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
@@ -80,10 +81,12 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     no signed integer, by the kind it is taken as: a DWORD or a handle unsigned, a WORD its
  *     sixteen bits, whatever the caller left above them.
  * @property {boolean} [undeclared]  Its arguments are known by their bytes alone.
- * @property {{ kind: 'semaphore' | 'event' | 'mutex' | 'wait' | 'waitSet',
- *     handles: number }} [posted]  Made on another executor
- *     it is left for the process to do and answered at once, where its answer is known
- *     (`cpu/internal/posts.js`); `handles`: the address of the handles' words.
+ * @property {{ kind: 'semaphore' | 'event' | 'mutex' | 'wait' | 'waitSet' | 'waitEx'
+ *     | 'waitSetEx' | 'sleep' | 'sleepEx', handles: number, queued?: number }} [posted]  Made on
+ *     another executor it is left for the process to do and answered at once, where its answer is
+ *     known, or slept through there
+ *     (`cpu/internal/posts.js`); `handles` and `queued`: the addresses of the handles' words and
+ *     of the one that counts the calls queued to threads.
  * @property {boolean} [answeredElsewhere]  A promise it answers with is another thread's or the
  *     display's clock's to settle, as a Present's: not looked for in microtasks.
  * @property {string} [returns]  'pointer': the answer is an address or an
@@ -550,6 +553,11 @@ function declare(fn){
     fn.spec = undefined;
 }
 
+/** Reads a clock of one's own into a cell. @param {() => number} now @param {Float64Array} into */
+const createReader = (now, into)=>()=>{
+    into[0] = now();
+};
+
 /**
  * The dispatcher of one machine: its state is the instance's, its code the
  * class's.
@@ -613,7 +621,10 @@ class Dispatcher {
         this.refused = new Map();
 
         /** The clock the call rates are measured by (`chatty`). */
-        this.now = deps.now ?? (()=>performance.now());
+        this.now = deps.now ?? hostNow;
+        /** The same by a cell, for what calls in their thousands ask (`host-clock.js`). */
+        this.nowMs = deps.now ? new Float64Array(1) : HOST_MS;
+        this.readNow = deps.now ? createReader(deps.now, this.nowMs) : readHost;
         /** When the current rate window began. */
         this.windowStart = this.now();
         /**
@@ -2259,14 +2270,16 @@ class Dispatcher {
         {
             this.innerWeight = TRAP_SAMPLE;
         }
-        const began = this.now();
+        this.readNow();
+        const began = this.nowMs[0];
         try
         {
             this.cross(id);
         }
         finally
         {
-            const took = this.now() - began;
+            this.readNow();
+            const took = this.nowMs[0] - began;
             const entry = this.functions[id];
             if (entry !== undefined)
             {

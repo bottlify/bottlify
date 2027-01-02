@@ -1,10 +1,10 @@
 # The worker reads Direct3D's ring: the reading side
 
-Status: proposed 2027-01-02. The reader and the places are in Cellar's crate (`Tape`), nothing here calls
-them. By reading alone; what is not measured is said so. It fills in one step of
-[`one-ring-d3d9.md`](one-ring-d3d9.md), "The last step: the worker reads the ring": how the worker reads,
-and when what a record names may be given back or written over. Direct3D 9 first, 8 and 7 by the same code,
-both widths from the first commit.
+Status: agreed 2027-01-02 with Direct3D's side, not merged into a game yet. The engine's own reader goes by
+Cellar's `openTape`, so `READ` and `ROUND_BASE` are in every block; nothing asks for a place yet. By reading
+alone; what is not measured is said so. It fills in one step of [`one-ring-d3d9.md`](one-ring-d3d9.md),
+"The last step: the worker reads the ring": how the worker reads, and when what a record names may be given
+back or written over. Direct3D 9 first, 8 and 7 by the same code, both widths from the first commit.
 
 ## What stays as it is
 
@@ -43,8 +43,12 @@ It is looked at where something is wanted of it: room in the heap, a storage for
 | --- | --- | --- |
 | an object let go of: its block, its memory, its pointer's entry in the table | `now` as the last holder lets go | the pointer is no other object's |
 | a storage a DISCARD left | the end of the move's record ([below](#a-new-place-for-a-discarded-buffer-one-form-for-three)) | the lock takes another; with none free it waits for the oldest |
-| a plain lock, UpdateTexture, UpdateSurface, or a write with no lock, over what may be unread | `now` if the buffer is bound, else when it was last unbound: a word of its block, written by the routine that binds another | copied aside, or waited for, as today with a lend |
+| a plain lock, UpdateTexture, UpdateSurface, or a write with no lock, over what may be unread | `now` if the buffer is bound, else the later of when it was last unbound and of the last record that names it itself: a word of its block, written by the routine that binds another or writes such a record | copied aside, or waited for, as today with a lend |
 | NOOVERWRITE | none | it promised |
+
+**Records that read what is not bound**, by the tables of commands: Direct3D 7's DrawPrimitiveVB and
+DrawIndexedPrimitiveVB, StretchRect, CopyRects and Buffer.Rename. A state block is none: it holds its
+objects, and is let go of at a place of its own.
 
 The bytes that wait are bounded as the stash is, 16 MiB or less. Past it the program waits for the oldest.
 
@@ -84,20 +88,33 @@ all storages that wait are under the bound; else it waits for the oldest place, 
 - **The buffer let go of**: each storage is given back at its own place, the current one at `now`.
 - **A GPU's copy is not this.** A place says the bytes were read, not that the GPU has drawn with them.
 
+Direct3D 10 has the rule by counts since 2027-01-02, as its storages go round in one order: the next is free
+where the moves the host has played (`BUFFER10.PLAYED`) are fewer than `COUNT` - 1 behind those made. When
+the worker reads the ring, `PLAYED` is its to count.
+
 Three owners, one rule: the words and the order above are this page's, the routine that plays them each
 one's own. Two spares are what Direct3D 9 has; how often a third would save a wait is not measured.
 
 ## Calls that cross
 
-Two rings have one order only if each names the other's place.
+The worker gets the calls in their order already, in the engine's ring. So nothing has to be said in the
+guest's ring: where a run was sent as a copy, the engine says *play the ring up to here*. It waits for no
+call and guesses at none. (A record `HOST` in the guest's ring was agreed on first, and is not needed.)
 
-- A call of the host's goes into the engine's ring with the place it comes after. The worker plays the
-  guest's ring up to there, then the call.
-- Before the engine lets the program go on, it puts a record `HOST` with that call's number into the
-  guest's ring, under the device's lock. A worker that meets it has made that call already, or waits for it.
+- **A run read through is said so after it**, in the same order, and the worker moves `READ`
+  (`readThrough`). A run nobody recorded, made inside another call, is read through by the engine in its
+  turn.
+- **The worker a whole round behind**: the program never waits for it. It writes the next round as far as
+  the worker is in the one before; its limit, `COMMAND_BYTES`, says so. Where a record has no room under it,
+  the routine leaves for the host, as with any full ring, and the host makes that call itself. Each such
+  call looks again, and the ring goes on as soon as the worker did. (`ring-reads.test.js`: a worker that
+  stands.)
+- **The ring's memory** is given back once the worker is past all it was told of, 10 s at most, or has
+  ended; else it is not given back, and that is said.
 
-So neither side guesses, and a record written after `CreateTexture` returned is never read before it.
-
+**Built 2027-01-02, to compare alone** (`graphics: { ringReads: 'compare' }`, Direct3D 7 to 9): the copies
+go as ever, and the worker compares each run with the ring where it lies. In the tests' program with 200
+draws a frame, 3,552 runs of 23 MB over 22 rounds, none was another. A game is not measured yet.
 ## Reading, sleeping, and what is out on the disk
 
 - The worker reads the ring where it is pinned, and a buffer's bytes by `Space::hold` of the crate, a frame at
@@ -119,7 +136,7 @@ So neither side guesses, and a record written after `CreateTexture` returned is 
 | --- | --- |
 | the reader in the crate: the next whole record, `READ`, zeros, the start over, the sleep | the record lengths checked, what each record does, the objects by pointer |
 | places: `now`, `passed`, the wait for one, the list of what waits | the words in `seam/block.js`, and who puts what on the list |
-| the worker's opening of the space, and holds there | the record of an Unlock; storages by place in `seam/routines/locks.js` |
+| the worker's opening of the space, and holds there; runs told by where they lie | the record of an Unlock; storages by place in `seam/routines/locks.js` |
 | the bell between the two | the `HOST` record, as it goes with the calls |
 | a gate of the reader alone: two threads, seeded, the reader stopped at any word, the ring started over under it, a process or a worker ended in the middle | the seeded programs of `replay-contract.itest.js` by this way, and its sabotages |
 

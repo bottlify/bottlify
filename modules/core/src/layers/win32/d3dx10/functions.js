@@ -657,7 +657,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             writeInfo(load.srcInfo, image);
         }
-        const plan = planTexture(image, load.info, detail=>host.divergence?.(api, detail));
+        const plan = planTexture(image, load.info,
+            detail=>host.divergence?.(api, detail), guest.run);
         if ('hr' in plan)
         {
             return plan.hr;

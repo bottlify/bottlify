@@ -26,11 +26,9 @@ import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
  * The program run to its end with its buffers watched, and the report's list.
  *
  * @param {Uint8Array} executable
- * @param {'direct3d' | undefined} rust  OpenGL in JavaScript: in Rust the worker has no buffer
- *     of its own for it
  * @returns {Promise<{ code: number, buffers: any }>}
  */
-async function watchedRun(executable, rust){
+async function watchedRun(executable){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
@@ -41,7 +39,6 @@ async function watchedRun(executable, rust){
     {
         const app = await createApp({
             executable,
-            ...rust ? { graphics: { rust } } : {},
             watchBuffers: true,
             device: {
                 device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
@@ -76,21 +73,25 @@ async function watchedRun(executable, rust){
 const listedIn = (buffers, realm, purpose)=>buffers.metrics.listed.filter(
     (/** @type {any} */ one)=>one.realm.startsWith(realm) && one.purpose === purpose);
 
-for (const [api, executable, rust] of /** @type {[string, () => Uint8Array, any][]} */ ([
-    ['Direct3D 8', ()=>d3d8FramesProgram({ frames: 3, draws: 2 }), undefined],
-    ['OpenGL', ()=>glFramesProgram({ frames: 3, draws: 2 }), 'direct3d'],
-]))
+/** The last, whether the worker has any: of OpenGL's all lie in the run's memory.
+ * @type {[string, () => Uint8Array, boolean][]} */
+const RUNS = [
+    ['Direct3D 8', ()=>d3d8FramesProgram({ frames: 3, draws: 2 }), true],
+    ['OpenGL', ()=>glFramesProgram({ frames: 3, draws: 2 }), false],
+];
+
+for (const [api, executable, worker] of RUNS)
 {
     test(`${api}: the report lists the engine's and the graphics worker's buffers by owner`,
         { timeout: 60000 }, async()=>{
-            const { code, buffers } = await watchedRun(executable(), rust);
+            const { code, buffers } = await watchedRun(executable());
             assert.equal(code, 0);
             assert.equal(buffers?.status, 'ready');
             const [guest] = listedIn(buffers, 'thread of process', 'guest memory');
             assert.ok(guest, 'the guest memory, on the engine thread');
             assert.equal(guest.kind, 'guest');
-            assert.ok(buffers.metrics.listed.some((/** @type {any} */ one)=>
-                one.realm === 'graphics worker'), 'and the graphics worker\'s');
+            assert.equal(buffers.metrics.listed.some((/** @type {any} */ one)=>
+                one.realm === 'graphics worker'), worker, 'and the graphics worker\'s');
             // By the place that made each: one collected in time is not seen, so the red is rare.
             assert.deepEqual(buffers.metrics.listed.filter((/** @type {any} */ one)=>!one.named)
                 .map((/** @type {any} */ one)=>`${one.bytes} of ${one.realm}: ${one.site}`), [],

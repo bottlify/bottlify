@@ -296,10 +296,8 @@ function parse(argv){
         throw new Error('game: --rust-gl-page requires --rust-gl-direct without Steam');
     }
     const rustBytecode = argv.includes('--rust-d3d9-bytecode');
-    // One switch for the graphics in Rust; the two it turns on are for a tool that wants one.
     const rustGraphics = argv.includes('--rust-graphics');
     const rustD3d9 = rustGraphics || argv.includes('--rust-d3d9');
-    const rustGl = rustGraphics || argv.includes('--rust-gl');
     const rustD3d9Page = argv.includes('--rust-d3d9-page');
     if (rustD3d9Page && (!rustD3d9
         || argv.includes('--steam-ticket') || argv.includes('--steam')))
@@ -313,7 +311,7 @@ function parse(argv){
         throw new Error('game: --rust-d3d9 requires --worker --graphics-worker --coi'
             + ' and a real GPU, without --rust-d3d9-bytecode');
     }
-    if ((rustBytecode && (rustGl || argv.includes('--as-shipped')))
+    if ((rustBytecode && (rustGraphics || argv.includes('--as-shipped')))
         || (rustD3d9 && argv.includes('--rust-gl-direct')))
     {
         throw new Error('game: --rust-d3d9-bytecode goes with the sources and no Rust renderer,'
@@ -334,15 +332,10 @@ function parse(argv){
         && argv.includes('--rust-gl-direct')
         && !argv.includes('--turns') && !argv.includes('--run-seconds');
     if (argv.includes('--rust-gl-direct') && (!argv.includes('--worker')
-        || argv.includes('--graphics-worker') || rustGl
+        || argv.includes('--graphics-worker')
         || !argv.includes('--coi') || argv.includes('--fake-gpu') || argv.includes('--as-shipped')))
     {
         throw new Error('game: --rust-gl-direct requires --worker --coi and an in-thread GPU');
-    }
-    if (rustGl && (!argv.includes('--worker') || !argv.includes('--graphics-worker')
-        || !argv.includes('--coi') || argv.includes('--fake-gpu')))
-    {
-        throw new Error('game: --rust-gl requires --worker --graphics-worker --coi and a real GPU');
     }
     if (argv.includes('--graphics-worker') && !argv.includes('--worker'))
     {
@@ -806,10 +799,9 @@ function parse(argv){
         // Fields of the graphics layer's configuration, as `createApp` takes
         // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
         // run can turn any switch the layer has without a flag of its own.
-        graphics: argv.includes('--graphics-config') || rustGl || rustD3d9
+        graphics: argv.includes('--graphics-config') || rustGraphics
             ? { ...argv.includes('--graphics-config') ? settingsOf(argv, '--graphics-config') : {},
-                ...rustGl || rustD3d9
-                    ? { rust: rustGl && rustD3d9 ? true : rustGl ? 'opengl' : 'direct3d9' } : {} }
+                ...rustGraphics ? { rust: true } : {} }
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
@@ -1929,6 +1921,8 @@ function describe(result, context, calls, symbols){
             say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
             say(`      the ring's walk: ${graphics.ringWalk ?? 'not measured'}`);
             say(`      the objects its records name: ${graphics.ringNames ?? 'not measured'}`);
+            graphics.ringReads && say(`      rings the worker reads too: ${graphics.ringReads}`);
+            graphics.ringCheck && say(`      and compared there: ${graphics.ringCheck}`);
             graphics.bufferRules && say(`      ${graphics.bufferRules}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`

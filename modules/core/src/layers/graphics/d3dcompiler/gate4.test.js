@@ -319,6 +319,26 @@ familyOf(15 * MORE, 'approx', 'ps', ['ps_4_0', 'ps_5_0']);
 
 /** Written programs, each through the gate. */
 const WRITTEN = /** @type {[string, string, string][]} */ ([
+    ['a return after a continue or a break in a loop that unrolls', 'ps_4_0', `
+float4 u; float k;
+float4 main(float4 a : TEXCOORD0, float4 b : TEXCOORD1) : SV_Target
+{
+    float4 x = a;
+    for (int i = 0; i < 3; i++)
+    {
+        if (x.x > i * 0.5) { x.y += 1; continue; }
+        if (b.y < k) return x + 10;
+        for (int j = 0; j < 2; j++)
+        {
+            if (x.z > b.x) break;
+            if (x.w < b.z + j) return x + 20;
+            x.z += 0.5;
+        }
+        x.x += b.w;
+    }
+    if (x.y < b.x) discard;
+    return x;
+}`],
     ['constant buffers packed by the rules', 'ps_4_0', `
 cbuffer A : register(b1) { float x; float2 y; float z; float3 w; float4x3 m; float q; }
 cbuffer B { row_major float3x2 r; int2 i; bool t; float arr[3]; float2 tail; }
@@ -419,7 +439,7 @@ float4 main(float4 p : TEXCOORD0) : SV_Target
 for (const [name, profile, source] of WRITTEN)
 {
     test(`written: ${name} (${profile})`, async()=>{
-        await runGate4(source, profile, { trials: 6, seed: name.length });
+        await runGate4(source, profile, { trials: 40, seed: name.length });
     });
 }
 

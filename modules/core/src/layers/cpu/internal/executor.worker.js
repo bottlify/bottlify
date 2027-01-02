@@ -27,12 +27,12 @@ import { readPieces, sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_ARGUMENTS, MOST_OF_SET, Said,
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_OF_SET, Said,
     Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
-import { openPosts } from './posts.js';
+import { CALL_QUEUED, LONG, WANTED_BACK, openPosts } from './posts.js';
 import { linkedTo } from '../../../system/rust-module.js';
 import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -132,12 +132,16 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
 const SLEEP_MS = 20;
 const INFINITE = 0xffffffff;
 const WAIT_TIMEOUT = 0x102;
+/** As many as a wait for a set has, or one more. */
+const SET_ARGUMENTS = 4;
+/** No address of a word. */
+const NOWHERE = 1;
 /** What is read of the guest's clock (`clock.rs`). */
 const CLOCK_BYTES = (MACHINE_MS + 1) * 8;
 
 /** What `answers` says where the call's answer is in its record, and where its thread is to sleep
  * (`calls.rs`). */
-const [ANSWERED, SLEEPS] = [1, 2];
+const [ANSWERED, SLEEPS, RESTS] = [1, 2, 3];
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
 const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8', 'r9']);
 
@@ -495,6 +499,15 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const { view } = words;
         if (host.bits() === 64)
         {
+            if (at === LONG_ARGUMENTS.length)
+            {
+                // The one past the registers, a dword: above the return address and their homes.
+                const high = host.readRegHalf('rsp', true) >>> 0;
+                view[to] = host.readU32(high * 2 ** 32 + (host.readRegHalf('rsp', false) >>> 0)
+                    + 8 + at * 8);
+                view[to + 1] = 0;
+                return;
+            }
             view[to] = host.readRegHalf(LONG_ARGUMENTS[at], false);
             view[to + 1] = host.readRegHalf(LONG_ARGUMENTS[at], true);
             return;
@@ -502,8 +515,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         view[to] = host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4);
         view[to + 1] = 0;
     };
-    /** The handles of the set the call waits for, where they are few: the one call of so many
-     * arguments. What cannot be read is no handle, and the process's to answer. */
+    /** The handles of the set the call waits for, where they are few. What cannot be read is no handle, and the process's to answer. */
     const putSet = ()=>{
         const { view } = words;
         const long = host.bits() === 64;
@@ -515,10 +527,15 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             view[Word.SET + at] = host.readU32(from + at * (long ? 8 : 4));
         }
     };
-    /** The sleep under way: until when, and since. */
-    const sleep = new Float64Array(2);
+    /** The sleep under way: until when, and since; and till when of the guest's time. */
+    const sleep = new Float64Array(3);
     const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
-    const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0;
+    /** Where the word of queued calls lies, for a wait they end; 0 for one they do not, and
+     * `NOWHERE` for one they do while it is not known. */
+    let endedBy = 0;
+    const isCalled = ()=>endedBy === NOWHERE || endedBy !== 0 && host.readU32(endedBy) !== 0;
+    const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0
+        || isCalled();
     /** Asleep till its row says otherwise, its thread is wanted back or its time is over, serving
      * the process's asks as any wait does. */
     const sleepHere = ()=>{
@@ -538,7 +555,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // Its moment is counted from 1970, as every thread can.
         const now = clock[UPTIME_MS]
             + Math.max(0, sleep[1] + performance.timeOrigin - clock[MACHINE_MS]);
-        return dueAfter(now, ms) - now;
+        sleep[2] = dueAfter(now, ms);
+        return sleep[2] - now;
     };
     /** @type {Float64Array | null} */
     let clockAt = null;
@@ -546,8 +564,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
      * A wait, in whose objects' queues its thread is, slept through here: its answer is its
      * caller's. False where the process is to be asked, for as long as is left of it.
      * @param {number} last  which argument says how long
+     * @param {number} timeout  what it answers where its time is over
      */
-    const sleeps = last=>{
+    const sleeps = (last, timeout)=>{
         const sleeper = words.load(Word.SLEEPER);
         const ms = words.view[Word.ARGUMENTS + last * 2] >>> 0;
         sleep[1] = performance.now();
@@ -561,24 +580,28 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         words.add(Word.EPOCH, 1);
         words.store(Word.ASLEEP, 0);
         const handed = sleepEnds(ring, sleeper);
+        host.timePassed();
         const slept = performance.now() - sleep[1];
         words.add(Word.SLEPT, Math.round(slept * 1000));
+        const through = handed !== 0 || slept >= lasts;
         spent.sleeps++;
         spent.sleptMs += slept;
-        if (handed !== 0 || slept >= lasts)
+        posts?.slept(words.view[Word.TRAP], slept, through);
+        if (through)
         {
-            const answer = handed !== 0 ? handed - 1 : WAIT_TIMEOUT;
+            const answer = handed !== 0 ? handed - 1 : timeout;
             spent.sleptThrough++;
             host.bits() === 64 ? host.writeRegHalves('rax', answer, 0)
                 : host.writeReg32('eax', answer);
             return true;
         }
+        posts?.refused(isCalled() ? CALL_QUEUED : isWanted() ? WANTED_BACK : LONG);
         if (ms !== INFINITE)
         {
-            // What the process is asked for is the rest: the argument is the callee's to change.
-            const left = Math.ceil(lasts - slept);
-            host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[last], left, 0)
-                : host.writeU32Data((host.readReg32('esp') >>> 0) + 4 + last * 4, left);
+            // The process is asked for the rest of it. Beside the call: what its program gave it
+            // is there to be seen in a thread that is stopped, as it gave it.
+            words.view[Word.UNTIL] = sleep[2] | 0;
+            words.view[Word.UNTIL + 1] = sleep[2] / 2 ** 32;
         }
         return false;
     };
@@ -592,15 +615,27 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         const { view } = words;
         view[Word.TRAP] = value;
+        view[Word.ANSWER] = 0;
         for (let at = 0; at < count; at++)
         {
             putArgument(at, Word.ARGUMENTS + at * 2);
         }
-        count === MOST_ARGUMENTS && putSet();
+        const isSet = count >= SET_ARGUMENTS;
+        isSet && putSet();
         const said = answers(ring, call);
         if (said !== ANSWERED)
         {
-            return said === SLEEPS && sleeps(count - 1);
+            if (said !== SLEEPS && said !== RESTS)
+            {
+                const why = view[Word.ANSWER];
+                why !== 0 && posts?.refused(why);
+                return false;
+            }
+            // The Ex calls have one more, whether a queued call ends the wait.
+            const last = said === RESTS ? 0 : isSet ? SET_ARGUMENTS - 1 : 1;
+            endedBy = count > last + 1 && view[Word.ARGUMENTS + (last + 1) * 2] !== 0
+                ? /** @type {NonNullable<typeof posts>} */ (posts).queuedAt() || NOWHERE : 0;
+            return sleeps(last, said === RESTS ? 0 : WAIT_TIMEOUT);
         }
         host.bits() === 64
             ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])
@@ -626,6 +661,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         link.sendWords();
         host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
+        words.view[Word.UNTIL] = words.view[Word.UNTIL + 1] = 0;
         noteWaited(value, performance.now() - asked);
         spent.traps++;
         const flags = link.answer[0];

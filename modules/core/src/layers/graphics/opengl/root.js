@@ -48,6 +48,8 @@ const swapped = ()=>1;
  *     a twin elsewhere is to be told it (`remote/counted.js`)
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
+ * @property {(detail: string, severity?: 'loss') => void} [refused]  of a model: what it refused
+ *     itself, which the context that draws never hears of
  * @property {() => void} [unkept]  told that a client range a draw was named is not here
  * @property {boolean} [raster]
  * @property {boolean} [keepPrimitives]

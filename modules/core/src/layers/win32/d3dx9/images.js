@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { FMT, decodeTexels, isSupported, keptAsIs, layoutOf } from './pixels.js';
+import { FMT, isSupported, keptAsIs, layoutOf } from './formats.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { PngError, isPng, readPng } from '../../media/internal/png.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { roomDenied } from '../../../system/byte-range.js';
@@ -424,7 +425,7 @@ export function readDds(view, available, bytes, work){
                 ? { width: w, height: h, format, data }
                 : { width: w, height: h, format: FMT.A8R8G8B8,
                     data: indexed ? throughPalette(data)
-                        : decodeTexels(format, data, w, h, undefined, work) });
+                        : texelsOf(work?.run).decode(format, data, w, h, work) });
             at += size;
         }
         faces.push(levels);

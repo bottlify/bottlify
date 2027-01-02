@@ -24,6 +24,8 @@ mod lock;
 mod owned;
 mod posts;
 mod sleeps;
+mod stops;
+mod turn;
 mod waits;
 mod words;
 
@@ -760,8 +762,7 @@ unsafe fn ranked(head: u32, first: u32, at: f64) -> u32 {
 }
 
 /// A slice of it on the process's own executor took `held` ms, its boost's.
-#[no_mangle]
-pub unsafe extern "C" fn ran(head: u32, place: u32, held: f64) {
+unsafe fn ran(head: u32, place: u32, held: f64) {
     if place != get(head + RAISED_ONE) {
         return;
     }
@@ -828,8 +829,7 @@ fn nearer(was: f64, new: f64) -> f64 {
 }
 
 /// Its rate, of a slice that ran its length: `did` instructions of `asked` in HELD_MS.
-#[no_mangle]
-pub unsafe extern "C" fn rated(head: u32, place: u32, did: f64, asked: f64) {
+unsafe fn rated(head: u32, place: u32, did: f64, asked: f64) {
     let held = number(head + HELD_MS);
     let turn = number(head + TURN_MS);
     if held > 0.0 && (did >= asked || turn > 0.0 && held >= turn) {
@@ -862,8 +862,7 @@ fn halved(x: f64) -> f64 {
 
 /// Its rate of calls, once it ran `instructions` more and called `calls` times in them: before the
 /// slice is counted.
-#[no_mangle]
-pub unsafe extern "C" fn called_in(place: u32, instructions: f64, calls: f64) {
+unsafe fn called_in(place: u32, instructions: f64, calls: f64) {
     let ran = if instructions > 0.0 { instructions } else { 1.0 };
     let kept = halved(ran / CROSS_HALF);
     // The part of the window it had filled before, and has now.
@@ -941,8 +940,7 @@ unsafe fn sum(head: u32, place: u32, instructions: f64, could: u32) {
 /// Its slice began at BEGAN, took HELD_MS, ran from FROM to TO and was given ASKED instructions;
 /// one that `runs` on and used its quantum gives way. `away`: it ran on another executor; `could`:
 /// how many stood ready beside it. Whether it took LONG_MS.
-#[no_mangle]
-pub unsafe extern "C" fn ended(
+unsafe fn ended(
     head: u32,
     place: u32,
     instructions: f64,

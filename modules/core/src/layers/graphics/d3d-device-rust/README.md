@@ -24,7 +24,8 @@ The explicit raw initializer is
 `open_guest(head, bytes, devices, blocks, pointerSize, hostLo, hostHi, guestLo,
 guestHi, sizeLo, sizeHi)`. Use a fresh placement for either initializer. Layout
 0x4433440b appends 25,227 words for receipt cursors, hold masks and protected
-generations after the Wave 9 share counters, and 0x4433440c a word in every row for where its count is. Payload storage is separate.
+generations after the Wave 9 share counters, 0x4433440c a word in every row for where its count is, and 0x4433440d the words of the
+tables that grow. Payload storage is separate.
 Obtain the size from `bytes` again. Reopen fresh placements with matching module bytes.
 
 All grants, stream tables, resource storage, `resourceInfo` bases and command
@@ -148,8 +149,9 @@ value, including these codes.
 
 ## Bindable object numbers
 
-The arena owns IDs and both counts. It has 4096 object rows shared by devices. Bits 0..11
-select the row. Bits 12..30 are its generation. Zero unbinds. An ID has one device and one
+The arena owns IDs and both counts. It has 4096 object rows at first, shared by devices
+([more](#the-tables-grow) as they fill). Bits 0..15
+select the row. Bits 16..30 are its generation. Zero unbinds. An ID has one device and one
 kind for its lifetime. A program reference crossing from zero to one takes a device reference.
 The reverse crossing returns it. Each live binding, recorded binding and saved block slot
 keeps a separate hold, invisible to AddRef. End transfers holds to the block. Replacement,
@@ -219,7 +221,22 @@ What a record holds is one table for the three versions (`record` in `lib.rs`); 
 before Direct3D 7's is the host's whole.
 
 `play.itest.js` and `play-old.itest.js` hold it to the JavaScript devices' own `runCommands`. 76 runs of the ring's bench, 420
-records each of which 61 are draws, take 10.7 us a run (node 24.24.0, 32 bits, three runs, medians of 40).
+records each of which 61 are draws, take 11.9 us a run, 28 ns a record (node 24.24.0, 32 bits, the median
+of nine processes' medians of 40; 10.9 to 12.0 among them).
+
+### The tables grow
+
+Objects' rows, the pages of shaders and descriptions, and the storages' ranges begin with room for 4,096,
+512 KB and 4,096, inside the arena. `larger(head)` says how many bytes tables of twice that want, of rows
+where under a quarter is free, of pages where that is so or no run is left for the longest shader; 0 where
+neither is short, they are as large as they go (65,536 rows, 2^20 pages), or a queue of receipts is open.
+`grow(head, at, bytes)` lays them out there and answers the place to give back. No number, page or range
+changes, and the arena stays where it is. `device.js` asks for it where a creation answered E_OUTOFMEMORY,
+and makes the call again. A number has 16 bits for its row and 15 for how often the row was had before.
+
+`growth.itest.js`: 20,000 objects with 2,000 shaders, both widths. A creation and a release with 4,000
+objects alive took 4.7 us while the free row was looked for from the first, and take 0.2. State blocks,
+devices, and DirectDraw's own table (`dd_open`) do not grow.
 
 ## Resources and storage
 
@@ -1032,7 +1049,8 @@ copies, successful draws and stats then remain committed.
 ## Wave 8 · DirectDraw
 
 `direct-draw.js` exports `createDirectDrawState(run, { rows, pointerSize, guestRange })`.
-Use one per process on the engine thread. This is a separate Cellar placement named
+`apart` opens it for surfaces that lie by the program's addresses (below), which is how the engine
+has it (`ddraw/table.js`). Use one per process on the engine thread. This is a separate Cellar placement named
 `ddraw` in the same memory, using the same two device builds. Use `join7` below
 to enable direct cross-placement access. No runtime registration. Setup returns
 `head`, `bytes`, `native` and `dispose()`. All calls below are direct wasm exports on
@@ -1062,21 +1080,35 @@ All slots and scalar operands are i32. Pass zero for unused fields.
 
 ### Placement, roots and references
 
-- `dd_bytes(rows)` accepts 1..4096 object rows. `dd_open(head, bytes, rows, width,
+- `dd_grow(head, at)` takes a piece of `dd_piece()` bytes at word `at` into the table: 64
+  rows more, up to 16384, or 4096 once joined, where a creation answered 0x40000000. At the
+  most it answers E_OUTOFMEMORY. Rows never move. `dd_whole`
+  tells a test whether every row, count and link is as the calls leave it; a call itself
+  looks at the placement's mark alone.
+- `dd_bytes(rows)` accepts 1..16384 object rows, rounded up to pieces of 64. `dd_open(head, bytes, rows, width,
   hostLo, hostHi, guestLo, guestHi, sizeLo, sizeHi)` takes a fresh placement. Layout
-  0x44440002 adds a footer of 1 + 2 × capacity words to the original 12-word
-  header and 532 words per row. The original rows include locks and gamma for a
+  0x44440004 has a header of 272 words, which names the pieces, and a piece 64 rows of
+  537 words with three words more of each after them. The original rows include locks and gamma for a
   surface, both palette representations for a palette, or the clip list for a clipper.
   A surface holds the low and high base at words 26..27, byte length at 28 and
   exclusive end at 530..531. The three must agree before a call uses the row.
-  At most 1048575 numbers can be issued, or 524287 after joining. Capacity
-  exhaustion gives E_OUTOFMEMORY. There is no global allocator.
+  A number is the row's place and how often the row was taken, which comes round after
+  131071 times: one is given again only then. There is no global allocator.
+- **Apart** (`width` with 256 added to `dd_open`, no guest range): a surface's base is the
+  program's own address, which the crate does not follow. `dd_create` takes no storage and
+  leaves each surface without, but what a descriptor names; the caller gives each its own by
+  `dd_place(head, id, 0, lo, hi)`. Before a blit it says where the pixels are in the memory,
+  `dd_place(head, id, 1, lo, hi)`. Results are checked against the memory's end alone. What
+  has gone stays in its row until `dd_left(head, heard)` has told its number, in the order it
+  went, and `heard` 1 forgets the one told.
+- `dd_named(head, id, field)` is the number of what a surface's row names by a field: a
+  chain's next, a level, a palette.
 - `dd_root(head, id, op, a, b, c, d, out)` op 0 with id zero creates a root and
   writes its DWORD number. Pass generation 1, 2, 4 or 7, native width, height,
   options. Bit 0 selects emulation, bit 1 enables the signed-pitch extension below.
   Op 1 applies cooperative flags in a and a puts-mode-back boolean in b. Op 2 sets
   width, height, bits (8, 16 or 32). Op 3 restores the initial 32-bit mode. Op 4
-  sets inactive (0/1). Op 5 restores all eligible surfaces, reporting WRONGMODE
+  sets inactive (0/1), with b 1 losing nothing by it. Op 5 restores all eligible surfaces, reporting WRONGMODE
   even when other surfaces came back. A size or depth change, acquiring exclusive
   mode or losing activation while exclusive takes video memory away. System and
   managed surfaces survive. Activation alone does not restore lost memory.
@@ -1188,7 +1220,7 @@ Restore follows implicit mip and flip links. RestoreAll visits every live member
   its palette's primary bit. Entry changes reach every bound primary immediately.
   A final Release clears remaining associations even after an extra Release.
 - `dd_clip(head, id, op, a, data)` op 0 creates a clipper, taking outer in a and a
-  number output. Op 1 sets a RECTs (up to 128), null for no list, non-null with zero
+  number output. Op 1 sets a RECTs (each 128 past the first take a row), null for no list, non-null with zero
   count for a listed empty region. Op 2 writes listed, count and those RECTs. Op 3
   returns and clears changed. Op 4 sets HWND in a. Op 5 supplies the window owner's
   already visible client RECT (a = 1) or none (a = 0). The explicit list survives.

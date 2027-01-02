@@ -30,7 +30,7 @@ const WRONG_LAYOUT: u32 = u32::MAX;
 const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_440c;
+const LAYOUT: u32 = 0x4433_440d;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;
@@ -160,7 +160,10 @@ const BLOCK_WORDS: u32 = SAVED + RECORD;
 // Object rows share NUMBER, REFS, ACTIVE and OWNER with blocks. Their payload pages
 // contain declarations, shader tokens or resource metadata. Pages are arena-relative.
 const OBJECT_BIT: u32 = 1 << 31;
+/// Rows at first, of objects and of their storages' ranges; and the slots a number has room for.
 const OBJECTS: u32 = 4096;
+const SLOT_BITS: u32 = 16;
+const SLOTS: u32 = 1 << SLOT_BITS;
 const KIND: u32 = 5;
 const HELD: u32 = 6;
 const POOL: u32 = 7;
@@ -186,11 +189,22 @@ const SWAP_CHAIN: u32 = 14;
 const NOT_FOUND: u32 = 0x8876_0866;
 const UNAVAILABLE: u32 = 0x8876_086a;
 const PAGES: u32 = 4096;
+const PAGES_MOST: u32 = 1 << 20;
 const PAGE_WORDS: u32 = 32;
-const PAGE_MAP: u32 = OBJECTS * OBJECT_WORDS;
-const PAYLOAD: u32 = PAGE_MAP + PAGES;
-const RANGES: u32 = PAYLOAD + PAGES * PAGE_WORDS;
-const MODES: u32 = RANGES + 1 + OBJECTS * 4;
+/// The tables that grow: how many words from here they lie, as the arena holds no place of its own,
+/// and the rows and pages they have. They are at its end until `grow` gives them another place.
+const TABLES: u32 = 0;
+const ROW_COUNT: u32 = 1;
+const PAGE_COUNT: u32 = 2;
+/// The lowest row with no object in it, the count of them where there is none.
+const FREE_ROW: u32 = 3;
+/// The words of their own place, 0 while they lie in the arena.
+const TABLE_WORDS: u32 = 4;
+/// What the records of Direct3D 7, 8 and 9 are made of (`record`), by version and method: looked up
+/// at every one, which a tree of compares costs more.
+const SHAPES: u32 = 5;
+const SHAPED: u32 = 128;
+const MODES: u32 = SHAPES + 3 * SHAPED;
 const MODE_LIMIT: u32 = 256;
 const CARD: u32 = MODES + 1 + MODE_LIMIT * 3;
 const FORMATS: u32 = CARD + 6;
@@ -230,11 +244,18 @@ const VERTEX_BUFFER: u32 = 6;
 const INDEX_BUFFER: u32 = 7;
 const SHADER_LIMIT: u32 = 65536;
 
+/// Rows, the page each payload's page belongs to, the pages, and the ranges with their count.
+fn table_words(rows: u32, pages: u32) -> Option<u32> {
+    rows.checked_mul(OBJECT_WORDS + 4)?.checked_add(pages.checked_mul(1 + PAGE_WORDS)?)?
+        .checked_add(1)
+}
+
 fn arena_bytes(devices: u32, blocks: u32) -> Option<u32> {
     if devices == 0 || blocks == 0 {
         return None;
     }
-    (HEAD + STORAGE).checked_add(devices.checked_mul(DEVICE_WORDS)?)?
+    (HEAD + STORAGE + table_words(OBJECTS, PAGES)?)
+        .checked_add(devices.checked_mul(DEVICE_WORDS)?)?
         .checked_add(blocks.checked_mul(BLOCK_WORDS)?)?
         .checked_mul(4)
         .filter(|&length| length <= i32::MAX as u32)
@@ -311,6 +332,14 @@ pub unsafe extern "C" fn open_guest(
     put(head + BLOCKS, blocks);
     put(head + WORDS, length / 4);
     let root = objects(head);
+    put(root + TABLES, STORAGE);
+    put(root + ROW_COUNT, OBJECTS);
+    put(root + PAGE_COUNT, PAGES);
+    for version in 7..=9 {
+        for slot in 0..SHAPED {
+            put(root + SHAPES + (version - 7) * SHAPED + slot, record(version, slot));
+        }
+    }
     put(root + CARD + 1, 0x10000); // Browser card, driver 1.0.0.0.
     put(root + FORMATS, HAS_INTZ | HAS_NULL | DEPTH_2D);
     put(root + ROOT_VS, 0x300);
@@ -343,7 +372,7 @@ unsafe fn local_device(head: u32) -> bool {
     }
     let size = bytes(get(head + DEVICES), get(head + BLOCKS));
     size != 0 && get(head + WORDS) == size / 4 && fits(head, size / 4)
-        && get(objects(head) + RANGES) <= OBJECTS && get(objects(head) + MODES) <= MODE_LIMIT
+        && get(ranges(head)) <= row_count(head) && get(objects(head) + MODES) <= MODE_LIMIT
         && get(objects(head) + FORMATS) < 128 && get(objects(head) + ROOT_PLANES) <= PLANE_LIMIT
         && get(objects(head) + ROOT_VS) <= 0x300 && get(objects(head) + ROOT_PS) <= 0x300
         && get(objects(head) + ROOT_VOLUME) != 0 && queue_valid(head)
@@ -555,12 +584,87 @@ unsafe fn objects(head: u32) -> u32 {
     first(head, true) + get(head + BLOCKS) * BLOCK_WORDS
 }
 
+unsafe fn rows(head: u32) -> u32 {
+    let root = objects(head);
+    root.wrapping_add(get(root + TABLES))
+}
+unsafe fn row_count(head: u32) -> u32 { get(objects(head) + ROW_COUNT) }
+unsafe fn page_count(head: u32) -> u32 { get(objects(head) + PAGE_COUNT) }
+unsafe fn page_map(head: u32) -> u32 { rows(head) + row_count(head) * OBJECT_WORDS }
+unsafe fn payload_pages(head: u32) -> u32 { page_map(head) + page_count(head) }
+unsafe fn ranges(head: u32) -> u32 { payload_pages(head) + page_count(head) * PAGE_WORDS }
+
+/// The bytes of tables twice as large in what is short, 0 where they are as large as they go.
+#[no_mangle]
+pub unsafe extern "C" fn larger(head: u32) -> u32 {
+    // The queue of receipts has a bit for each row there is at first.
+    if !valid(head) || get(inbox(head) + Q_COUNT) != 0 { return 0; }
+    let (rows, pages) = (more_rows(head), more_pages(head));
+    if rows == row_count(head) && pages == page_count(head) { return 0; }
+    table_words(rows, pages).and_then(|words| words.checked_mul(4)).unwrap_or(0)
+}
+
+/// How many of what there are `count` of there are to be, as `free` of them are: twice as many
+/// where less than a quarter is.
+fn more(count: u32, free: u32, most: u32) -> u32 {
+    if free < count / 4 { (count * 2).min(most) } else { count }
+}
+unsafe fn more_rows(head: u32) -> u32 {
+    let mut free = 0;
+    for i in 0..row_count(head) {
+        free += u32::from(get(rows(head) + i * OBJECT_WORDS + ACTIVE) == 0);
+    }
+    more(row_count(head), free, SLOTS)
+}
+/// Short of pages too where no run of them is left for the longest shader.
+unsafe fn more_pages(head: u32) -> u32 {
+    let (mut free, mut beside, mut longest) = (0, 0, 0);
+    for i in 0..page_count(head) {
+        beside = if get(page_map(head) + i) == 0 { beside + 1 } else { 0 };
+        free += u32::from(beside != 0);
+        longest = beside.max(longest);
+    }
+    let most = SHADER_LIMIT.div_ceil(PAGE_WORDS);
+    more(page_count(head), if longest < most { 0 } else { free }, PAGES_MOST)
+}
+
+/// Lays the tables out anew in `length` bytes from `at`, a word's number, as `larger` said. No
+/// number, page or range changes. Answers the place they had, a word's number, 0 for the arena's.
+///
+/// # Safety
+/// As for open: the caller owns a fresh placement, and gives the one answered back.
+#[no_mangle]
+pub unsafe extern "C" fn grow(head: u32, at: u32, length: u32) -> u32 {
+    if length == 0 || larger(head) != length || !fits(at, length / 4)
+        || !vacant(head, u64::from(at) * 4, u64::from(at) * 4 + u64::from(length)) {
+        return WRONG_LAYOUT;
+    }
+    let (count, pages) = (more_rows(head), more_pages(head));
+    let root = objects(head);
+    let (had_rows, had_pages) = (row_count(head), page_count(head));
+    let (from, map, store, index) = (rows(head), page_map(head), payload_pages(head), ranges(head));
+    clear(at, length / 4);
+    let to = at + count * OBJECT_WORDS;
+    copy_nonoverlapping(word(from), word(at), (had_rows * OBJECT_WORDS) as usize);
+    copy_nonoverlapping(word(map), word(to), had_pages as usize);
+    copy_nonoverlapping(word(store), word(to + pages), (had_pages * PAGE_WORDS) as usize);
+    copy_nonoverlapping(word(index), word(to + pages + pages * PAGE_WORDS),
+        (1 + get(index) * 4) as usize);
+    let old = if get(root + TABLE_WORDS) == 0 { 0 } else { from };
+    put(root + TABLES, at.wrapping_sub(root));
+    put(root + ROW_COUNT, count);
+    put(root + PAGE_COUNT, pages);
+    put(root + TABLE_WORDS, length / 4);
+    // Rows were added past the last, so what was free before is the lowest still.
+    old
+}
+
 unsafe fn object_row(head: u32, number: u32) -> u32 {
-    objects(head) + (number & (OBJECTS - 1)) * OBJECT_WORDS
+    rows(head) + (number & (SLOTS - 1)).min(row_count(head) - 1) * OBJECT_WORDS
 }
 
 unsafe fn body(head: u32, entry: u32) -> u32 {
-    objects(head) + PAYLOAD + get(entry + PAGE) * PAGE_WORDS
+    payload_pages(head) + get(entry + PAGE) * PAGE_WORDS
 }
 
 fn valid_pool(kind: u32, pool: u32, ex: u32) -> bool {
@@ -628,21 +732,20 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
     }
     let page = get(entry + PAGE);
     let pages = len.div_ceil(PAGE_WORDS);
-    if page > PAGES - pages || get(entry + HELD) > (get(head + BLOCKS) + 2) * 21 + 5 {
+    if page > page_count(head) - pages || get(entry + HELD) > (get(head + BLOCKS) + 2) * 21 + 5 {
         return false;
     }
     if pages == 0 {
         return page == 0 && (kind == SURFACE || kind >= SWAP_CHAIN || get(entry + FORMAT) == 0)
-            && get(objects(head) + PAGE_MAP) != number;
+            && get(page_map(head)) != number;
     }
-    let table = objects(head);
-    let map = table + PAGE_MAP;
+    let map = page_map(head);
     let end = page + pages;
     // Index the word preceding each boundary only for a nonzero boundary.
-    let preceding = table + (PAGE_MAP - 1);
+    let preceding = map - 1;
     get(map + page) == number && get(preceding + end) == number
         && (page == 0 || get(preceding + page) != number)
-        && (end == PAGES || get(map + end) != number)
+        && (end == page_count(head) || get(map + end) != number)
         && (kind > INDEX_BUFFER || valid_payload(head, row, entry))
 }
 
@@ -650,13 +753,13 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
 unsafe fn reserve(
     head: u32, row: u32, kind: u32, pool: u32, len: u32, implicit: bool,
 ) -> u32 {
-    let table = objects(head);
-    let map = table + PAGE_MAP;
+    let map = page_map(head);
+    let root = objects(head);
     let pages = len.div_ceil(PAGE_WORDS);
     let mut page = 0;
     let mut free = 0;
     while free < pages {
-        if page + free >= PAGES {
+        if page + free >= page_count(head) {
             return 0;
         }
         if get(map + page + free) == 0 {
@@ -666,8 +769,9 @@ unsafe fn reserve(
             free = 0;
         }
     }
-    for i in 0..OBJECTS {
-        let entry = table + i * OBJECT_WORDS;
+    let count = row_count(head);
+    for i in get(root + FREE_ROW)..count {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + ACTIVE) != 0 || in_flight(head, get(entry), false) {
             continue;
         }
@@ -677,7 +781,7 @@ unsafe fn reserve(
         }
         let number = if last == 0 {
             OBJECT_BIT + i
-        } else if let Some(next) = last.checked_add(OBJECTS) {
+        } else if let Some(next) = last.checked_add(SLOTS) {
             next
         } else {
             continue;
@@ -699,6 +803,14 @@ unsafe fn reserve(
         for index in 0..pages {
             put(map + page + index, number);
         }
+        // A free row passed over, its number spent or still named by the queue, stays the lowest.
+        if get(root + FREE_ROW) == i {
+            let mut next = i + 1;
+            while next < count && get(rows(head) + next * OBJECT_WORDS + ACTIVE) != 0 {
+                next += 1;
+            }
+            put(root + FREE_ROW, next);
+        }
         if !implicit && row != 0 {
             add_ref(row);
         }
@@ -707,24 +819,30 @@ unsafe fn reserve(
     0
 }
 
+unsafe fn vacate(head: u32, entry: u32) {
+    put(entry + ACTIVE, 0);
+    let lowest = objects(head) + FREE_ROW;
+    put(lowest, get(lowest).min((entry - rows(head)) / OBJECT_WORDS));
+}
+
 unsafe fn retire(head: u32, entry: u32) {
     if get(entry + KIND) <= INDEX_BUFFER && get(entry + PRIVATE_COUNT) != 0 {
-        for i in 0..OBJECTS {
-            let item = objects(head) + i * OBJECT_WORDS;
+        for i in 0..row_count(head) {
+            let item = rows(head) + i * OBJECT_WORDS;
             if get(item + ACTIVE) != 0 && get(item + KIND) == PRIVATE
                 && get(item + DETAIL) == get(entry) {
-                clear(objects(head) + PAGE_MAP + get(item + PAGE),
+                clear(page_map(head) + get(item + PAGE),
                     get(item + LENGTH).div_ceil(PAGE_WORDS));
-                put(item + ACTIVE, 0);
+                vacate(head, item);
             }
         }
     }
     if get(entry + KIND) <= INDEX_BUFFER && get(entry + LENGTH) != 0 {
         remove_range(head, body(head, entry));
     }
-    let map = objects(head) + PAGE_MAP;
+    let map = page_map(head);
     clear(map + get(entry + PAGE), get(entry + LENGTH).div_ceil(PAGE_WORDS));
-    put(entry + ACTIVE, 0);
+    vacate(head, entry);
 }
 
 unsafe fn take(row: u32, entry: u32) -> u32 {
@@ -887,8 +1005,8 @@ unsafe fn device_release(head: u32, row: u32) -> u32 {
         if get(row + RECORDING) != 0 {
             unbind_saved(head, row + PENDING);
         }
-        for i in 0..OBJECTS {
-            let entry = objects(head) + i * OBJECT_WORDS;
+        for i in 0..row_count(head) {
+            let entry = rows(head) + i * OBJECT_WORDS;
             if get(entry + OWNER) == get(row + NUMBER) && get(entry + ACTIVE) == 1
                 && get(entry + IMPLICIT) == 1 && get(entry + KIND) != PRIVATE {
                 retire(head, entry);
@@ -917,8 +1035,8 @@ unsafe fn can_release(head: u32, row: u32, ending_block: u32) -> bool {
             return false;
         }
     }
-    for i in 0..OBJECTS {
-        let entry = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + OWNER) == get(row + NUMBER) && get(entry + ACTIVE) != 0
             && (object_row(head, get(entry + NUMBER)) != entry
                 || !object_valid(head, row, get(entry + NUMBER), false)) {
@@ -1528,8 +1646,8 @@ unsafe fn set_fvf(head: u32, row: u32, fvf: u32) -> u32 {
             return OK;
         }
     }
-    for i in 0..OBJECTS {
-        let entry = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + OWNER) == get(row + NUMBER) && get(entry + ACTIVE) != 0
             && get(entry + KIND) == DECLARATION && get(entry + IMPLICIT) != 0
             && get(entry + FORMAT) == fvf {
@@ -1923,8 +2041,8 @@ unsafe fn reset9(
         return INVALID;
     }
     if !ex {
-        for i in 0..OBJECTS {
-            let entry = objects(head) + i * OBJECT_WORDS;
+        for i in 0..row_count(head) {
+            let entry = rows(head) + i * OBJECT_WORDS;
             if get(entry + OWNER) == get(row + NUMBER) && get(entry + ACTIVE) != 0
                 && get(entry + POOL) == 0 && refs(entry) != 0 {
                 put(row + STATUS, NOT_RESET);
@@ -2253,6 +2371,8 @@ const DRAWN_UP: u32 = 6;
 const DRAWN_INDEXED_UP: u32 = 7;
 /// A state block captured or applied by its pointer.
 const BY_BLOCK: u32 = 8;
+/// Direct3D 9's scene begun or ended, which its other states' way has not.
+const SCENES: u32 = 9;
 
 const fn shape(form: u32, words: u32, data: u32, object: u32) -> u32 {
     form | words << WORDS_SHIFT | data << DATA_SHIFT | object << OBJECT_SHIFT
@@ -2271,10 +2391,10 @@ const fn drawn(words: u32) -> u32 {
 }
 
 /// The records a run may hold, by the version's own numbers of methods.
-#[inline(always)]
 fn record(version: u32, slot: u32) -> u32 {
     match (version, slot) {
-        (9, 41 | 42) | (8, 34 | 35) | (7, 5 | 6) => call(0),
+        (9, 41 | 42) => shape(SCENES, 0, 0, NO_OBJECT),
+        (8, 34 | 35) | (7, 5 | 6) => call(0),
         (9, 44) | (8, 37) | (7, 11) => copied(2, 16),
         (9, 47) | (8, 40) | (7, 13) => copied(1, 6),
         (9, 49) | (8, 42) | (7, 16) => copied(1, 17),
@@ -2331,10 +2451,23 @@ pub unsafe extern "C" fn play(
     let version = if row == 0 { 0 } else { get(row + VERSION) };
     // An interface before Direct3D 7's has a ring of other methods.
     if row == 0 || (version == 7 && get(row + BEHAVIOUR) != 7) || !fits(names, 0)
-        || !fits(end, 0) || !fits(told, PLAYED) {
+        || !fits(end, 4) || !fits(told, PLAYED) {
         return run;
     }
     clear(told, PLAYED);
+    match version {
+        9 => walk::<9>(head, id, row, pointers, run, end, told),
+        8 => walk::<8>(head, id, row, pointers, run, end, told),
+        _ => walk::<7>(head, id, row, pointers, run, end, told),
+    }
+}
+
+/// `play` for one version, made for each: what a record is asked at every one is then known.
+#[inline(always)]
+unsafe fn walk<const VERSION: u32>(
+    head: u32, id: u32, row: u32, pointers: u32, run: u32, end: u32, told: u32,
+) -> u32 {
+    let shapes = objects(head) + SHAPES + (VERSION - 7) * SHAPED;
     let mut at = run;
     while at < end {
         let slot = get(at);
@@ -2344,7 +2477,7 @@ pub unsafe extern "C" fn play(
         }
         let args = at + 2;
         // What a record names first, all of it in the record.
-        let of = record(version, slot);
+        let of = if slot < SHAPED { get(shapes + slot) } else { HOSTS };
         let form = of & 15;
         let need = of >> WORDS_SHIFT & 255;
         let data = of >> DATA_SHIFT & 15;
@@ -2352,30 +2485,32 @@ pub unsafe extern "C" fn play(
         if form == HOSTS || length - 2 < need {
             break;
         }
-        let number = if object == NO_OBJECT { 0 } else {
-            let Some(number) = numbered(pointers, get(args + object)) else { break };
-            number
-        };
-        let word = |k: u32| {
-            if k >= need { 0 } else if k == object { number } else { get(args + k) }
-        };
+        // Its first words, those past its own among them, which its method does not read.
+        let mut a = get(args);
+        let mut b = get(args + 1);
+        if object != NO_OBJECT {
+            let Some(number) = numbered(pointers, if object == 0 { a } else { b }) else { break };
+            if object == 0 { a = number } else { b = number }
+        }
         let status = match form {
             CALL | COPIED | REGISTERS | BOOLEANS => {
                 // One call of each version's methods, which are made in place here.
-                let counted = matches!(form, REGISTERS | BOOLEANS);
-                let each = if form == BOOLEANS { 1 } else { 4 };
-                if counted && word(2) > (length - 2 - need) / each {
-                    break;
-                }
-                let scalars = form == CALL;
-                let a = if data == 1 { 0 } else { word(0) };
-                let b = if scalars { word(1) } else if counted { word(2) } else { 0 };
-                let c = if scalars { word(2) } else { 0 };
-                let d = if scalars { word(3) } else { 0 };
                 let from = if data == 0 { 0 } else { u64::from(args + data) * 4 };
-                match version {
-                    9 if slot == 41 || slot == 42 => state_slots(
-                        head, id, row, slot, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                if data == 1 {
+                    a = 0;
+                }
+                if form == REGISTERS || form == BOOLEANS {
+                    b = get(args + 2);
+                    let words = if form == BOOLEANS { u64::from(b) } else { u64::from(b) * 4 };
+                    if words > u64::from(length - 2 - need) {
+                        break;
+                    }
+                } else if data != 0 {
+                    b = 0;
+                }
+                let c = get(args + 2);
+                let d = get(args + 3);
+                match VERSION {
                     9 => device_slots(head, row, slot, a, b, c, from, d, u32::MAX, 4),
                     8 => slots8(head, id, row, slot, a, b, c, d, 0, 0, from as u32,
                         (from >> 32) as u32, u32::MAX, 0, 0, 0),
@@ -2386,6 +2521,7 @@ pub unsafe extern "C" fn play(
                 put(told + PASSED, get(told + PASSED) + 1);
                 OK
             }
+            SCENES => state_slots(head, id, row, slot, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
             DRAWN_UP | DRAWN_INDEXED_UP => {
                 put(told + PASSED, get(told + PASSED) + 1);
                 let live = row + LIVE;
@@ -2396,14 +2532,14 @@ pub unsafe extern "C" fn play(
                 if form == DRAWN_INDEXED_UP {
                     rebind(head, get(live + INDICES), 0);
                     put(live + INDICES, 0);
-                    if version == 8 {
+                    if VERSION == 8 {
                         put(live + BASE8, 0);
                     }
                 }
                 OK
             }
             _ => {
-                let Some(block) = find(head, number, true, false) else { break };
+                let Some(block) = find(head, a, true, false) else { break };
                 if get(block + OWNER) != id || !valid_record(block + SAVED) {
                     INVALID
                 } else {
@@ -2832,14 +2968,14 @@ unsafe fn vacant(head: u32, at: u64, end: u64) -> bool {
 }
 
 unsafe fn local_free(head: u32, at: u64, end: u64) -> bool {
-    let index = objects(head) + RANGES;
+    let index = ranges(head);
     let next = lower_bound(index, at);
     (next == index + 1 || pair(next - 4).saturating_add(u64::from(get(next - 2))) <= at)
         && (next == index + 1 + get(index) * 4 || pair(next) >= end)
 }
 
 unsafe fn insert_range(head: u32, meta: u32, number: u32) {
-    let index = objects(head) + RANGES;
+    let index = ranges(head);
     let count = get(index);
     let at = lower_bound(index, pair(meta));
     let end = index + 1 + count * 4;
@@ -2850,7 +2986,7 @@ unsafe fn insert_range(head: u32, meta: u32, number: u32) {
 }
 
 unsafe fn remove_range(head: u32, meta: u32) {
-    let index = objects(head) + RANGES;
+    let index = ranges(head);
     let count = get(index);
     let at = lower_bound(index, pair(meta));
     let last = index + 1 + (count - 1) * 4;
@@ -3115,7 +3251,7 @@ unsafe fn valid_payload(head: u32, row: u32, entry: u32) -> bool {
         || (pool != 1 && (get(meta + PRIORITY) | get(meta + LOD)) != 0) {
         return false;
     }
-    let map = objects(head) + PAGE_MAP + get(entry + PAGE);
+    let map = page_map(head) + get(entry + PAGE);
     for page in 1..length.div_ceil(PAGE_WORDS) {
         if get(map + page) != get(entry + NUMBER) {
             return false;
@@ -3123,7 +3259,7 @@ unsafe fn valid_payload(head: u32, row: u32, entry: u32) -> bool {
     }
     let at = pair(meta);
     let span = get(meta + SPAN);
-    let index = objects(head) + RANGES;
+    let index = ranges(head);
     let range = lower_bound(index, at);
     let Some(end) = at.checked_add(u64::from(span)) else { return false };
     if span == 0 || span != storage_size(kind, w, h, d, levels, format, options)
@@ -3241,7 +3377,7 @@ pub unsafe extern "C" fn make_resource(
         return INVALID;
     }
     let size = storage_size(kind, w, h, d, levels, format, options);
-    if size == 0 || get(objects(head) + RANGES) == OBJECTS {
+    if size == 0 || get(ranges(head)) == row_count(head) {
         return OUT_OF_MEMORY;
     }
     let base = address(lo, hi);
@@ -4248,7 +4384,7 @@ unsafe fn available_texture_mem(head: u32, row: u32) -> u32 {
     if get(row + EX) != 0 {
         return left & !0xfffff;
     }
-    let index = objects(head) + RANGES;
+    let index = ranges(head);
     for i in 0..get(index) {
         let number = get(index + 4 + i * 4);
         let entry = object_row(head, number);
@@ -4390,12 +4526,12 @@ unsafe fn surface_count(at: u64, tail: u32) -> u32 {
 
 // Exactly the zero-page rows reserve can use. Nothing claims them between check and commit.
 unsafe fn free_objects(head: u32, mut need: u32) -> bool {
-    for i in 0..OBJECTS {
-        let entry = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         let last = get(entry);
         if get(entry + ACTIVE) == 0 && !in_flight(head, last, false)
             && (last == 0 || (last >= OBJECT_BIT
-            && object_row(head, last) == entry && last <= u32::MAX - OBJECTS)) {
+            && object_row(head, last) == entry && last <= u32::MAX - SLOTS)) {
             need -= 1;
             if need == 0 {
                 return true;
@@ -5761,7 +5897,7 @@ pub unsafe extern "C" fn backing9(
         return INVALID;
     }
     let size = storage_size(SURFACE, w, h, 1, 1, format, options);
-    if size == 0 || get(objects(head) + RANGES) == OBJECTS {
+    if size == 0 || get(ranges(head)) == row_count(head) {
         return OUT_OF_MEMORY;
     }
     let at = address(lo, hi);
@@ -5771,12 +5907,12 @@ pub unsafe extern "C" fn backing9(
     if capacity < size || resident < size {
         return NEED_BYTES | size;
     }
-    let map = objects(head) + PAGE_MAP;
+    let map = page_map(head);
     let mut page = 0;
-    while page < PAGES && get(map + page) != 0 {
+    while page < page_count(head) && get(map + page) != 0 {
         page += 1;
     }
-    if page == PAGES {
+    if page == page_count(head) {
         return OUT_OF_MEMORY;
     }
     put(map + page, number);
@@ -6096,8 +6232,8 @@ unsafe fn reset8(
         return INVALID;
     }
     let mut held = false;
-    for i in 0..OBJECTS {
-        let entry = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + OWNER) == get(row) && get(entry + ACTIVE) != 0 {
             if !object_valid(head, row, get(entry), false)
                 || object_row(head, get(entry)) != entry {
@@ -6452,9 +6588,8 @@ unsafe fn declaration8(
 // of recordings. A saved handle can outlive the declaration it used to name.
 unsafe fn shader8(head: u32, row: u32, kind: u32, handle: u32) -> u32 {
     if handle & 1 == 0 { return 0; }
-    let table = objects(head);
-    for i in 0..OBJECTS {
-        let entry = table + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + ACTIVE) != 1 || get(entry + OWNER) != get(row)
             || get(entry + KIND) != kind || get(entry + FORMAT) != handle {
             continue;
@@ -6463,7 +6598,7 @@ unsafe fn shader8(head: u32, row: u32, kind: u32, handle: u32) -> u32 {
             return 0;
         }
         for page in 0..get(entry + LENGTH).div_ceil(PAGE_WORDS) {
-            if get(table + PAGE_MAP + get(entry + PAGE) + page) != get(entry) {
+            if get(page_map(head) + get(entry + PAGE) + page) != get(entry) {
                 return 0;
             }
         }
@@ -7477,8 +7612,8 @@ unsafe fn page7(head: u32, owner: u32, number: u32, kind: u32) -> u32 {
     let page = get(entry + PAGE);
     if number < OBJECT_BIT || get(entry) != number || get(entry + OWNER) != owner
         || get(entry + KIND) != kind || get(entry + ACTIVE) != 1
-        || get(entry + LENGTH) != PAGE_WORDS || page >= PAGES
-        || get(objects(head) + PAGE_MAP + page) != number {
+        || get(entry + LENGTH) != PAGE_WORDS || page >= page_count(head)
+        || get(page_map(head) + page) != number {
         return 0;
     }
     body(head, entry)
@@ -7496,7 +7631,7 @@ unsafe fn list7(head: u32, live: u32, kind: u32) -> u32 {
 unsafe fn locate7(head: u32, row: u32, kind: u32, key: u32) -> u32 {
     let mut n = get(list7(head, row + LIVE, kind));
     let owner = if shared7(kind) { 0 } else { get(row) };
-    let mut left = OBJECTS;
+    let mut left = row_count(head);
     while n != 0 {
         let p = page7(head, owner, n, kind);
         if p == 0 || left == 0 { return 0; }
@@ -7595,8 +7730,8 @@ unsafe fn drop_image7(head: u32, number: u32) -> u32 {
 unsafe fn handle7(head: u32, cell: u32, out: u64) -> u32 {
     if get(cell) == 0 {
         let mut serial = 0;
-        for i in 0..OBJECTS {
-            let entry = objects(head) + i * OBJECT_WORDS;
+        for i in 0..row_count(head) {
+            let entry = rows(head) + i * OBJECT_WORDS;
             if get(entry + ACTIVE) != 0 && get(entry + KIND) == SERIAL7 {
                 serial = page7(head, 0, get(entry), SERIAL7);
                 if serial == 0 { return BAD7; }
@@ -7623,8 +7758,8 @@ unsafe fn resolve7(head: u32, key: u32) -> u32 {
     if key == 0 { return 0; }
     let dd = direct_draw::resolve(linked7(head), key);
     if dd != 0 { return dd; }
-    for i in 0..OBJECTS {
-        let entry = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + ACTIVE) == 1 && get(entry + KIND) == IMAGE7 {
             let number = get(entry);
             let p = image7(head, number);
@@ -7718,7 +7853,7 @@ unsafe fn device7(head: u32, id: u32) -> u32 {
     if get(row) != id || get(row + VERSION) != 7 || get(row + ACTIVE) != 1
         || !matches!(get(row + BEHAVIOUR), 1..=3 | 7) || get(row + SCENE) > 1
         || refs(row) == 0 || get(row + CHAIN) > refs(row)
-        || get(row + CHAIN) > OBJECTS || get(live + BLEND7) > 1
+        || get(row + CHAIN) > row_count(head) || get(live + BLEND7) > 1
         || get(live + BY_HANDLE7) > u32::from(get(row + BEHAVIOUR) != 7)
         || (get(live + BY_HANDLE7) == 0 && get(live + WEAK7) != 0)
         || (get(live + BY_HANDLE7) != 0 && get(row + TARGETS + 1) != 0)
@@ -7754,7 +7889,7 @@ unsafe fn device7(head: u32, id: u32) -> u32 {
         let next = if shared { get(objects(head) + SERIALS7 + (kind - MATRIX7)) } else { 0 };
         let mut last = 0;
         let mut n = get(list7(head, live, kind));
-        let mut remaining = OBJECTS;
+        let mut remaining = row_count(head);
         while n != 0 {
             let p = page7(head, owner, n, kind);
             if p == 0 || remaining == 0 || (kind == LAMP7 && get(p + ENABLED) > 1)
@@ -8691,7 +8826,7 @@ unsafe fn buffer_page7(head: u32, row: u32, number: u32, kind: u32) -> u32 {
     let base = pair(p);
     if base == 0 || span == 0 || base.saturating_add(u64::from(span)) > memory_bytes()
         || overlaps(base, span, u64::from(head) * 4, get(head + WORDS) * 4) { return 0; }
-    let table = objects(head) + RANGES;
+    let table = ranges(head);
     let at = lower_bound(table, base);
     if at == table + 1 + get(table) * 4 || pair(at) != base || get(at + 2) != span
         || get(at + 3) != number { return 0; }
@@ -8739,7 +8874,7 @@ unsafe fn allocate_buffer7(
     let out = address(lo, hi);
     let base = address(low, high);
     let hr = span7(head, out, ready, 4);
-    if hr == BAD7 || get(objects(head) + RANGES) >= OBJECTS || (base != 0
+    if hr == BAD7 || get(ranges(head)) >= row_count(head) || (base != 0
         && (!range7(head, base, u64::from(bytes)) || overlaps(out, 4, base, bytes))) {
         return BAD7;
     }
@@ -9864,7 +9999,7 @@ pub unsafe extern "C" fn pixels7(
         || !valid_image7(head, number) || get(p + PIXELS7 + SPAN) != 0 || unit == 0
         || entries > 256
         || u64::from(unit) * u64::from(get(p)) > u64::from(pitch)
-        || get(objects(head) + RANGES) >= OBJECTS { return BAD7; }
+        || get(ranges(head)) >= row_count(head) { return BAD7; }
     if next != 0 {
         let q = image7(head, next);
         if !valid_image7(head, next) || get(q + BPP7) != unit
@@ -9874,7 +10009,7 @@ pub unsafe extern "C" fn pixels7(
     let size = u64::from(pitch) * u64::from(get(p + 1)) + u64::from(entries * 4);
     let base = address(lo, hi);
     if !range7(head, base, size) { return BAD7; }
-    if size.div_ceil(SLICE7) > u64::from(OBJECTS - get(objects(head) + RANGES)) {
+    if size.div_ceil(SLICE7) > u64::from(row_count(head) - get(ranges(head))) {
         return OUT_OF_MEMORY;
     }
     if short_prefix7(ready, size) { return short7(size); }
@@ -10122,7 +10257,7 @@ unsafe fn valid_build7(head: u32, row: u32) -> bool {
 
 unsafe fn valid_ranges7(head: u32, p: u32, number: u32, size: u64) -> bool {
     let base = pair(p);
-    let index = objects(head) + RANGES;
+    let index = ranges(head);
     let mut pos = lower_bound(index, base);
     if base == 0 || size == 0
         || get(p + SPAN) != size.min(SLICE7) as u32 || base.saturating_add(size) > memory_bytes()
@@ -10158,7 +10293,7 @@ pub unsafe extern "C" fn immediate7(
     if start {
         if used != 0 { return DD7 + 770; }
         if fvf & 14 == 0 { return DD7 + 737; }
-        if get(objects(head) + RANGES) == OBJECTS { return OUT_OF_MEMORY; }
+        if get(ranges(head)) == row_count(head) { return OUT_OF_MEMORY; }
     } else if used == 0 || (op < 5 && get(p + 3) != op - 2) { return DD7 + 771; }
     let format = if start { fvf } else { get(p + 5) };
     let stride = field7(format, 19);
@@ -10170,7 +10305,7 @@ pub unsafe extern "C" fn immediate7(
     let extra = if op == 4 { 2 } else { bytes };
     let size = used.max(20) + extra;
     let needed = size.div_ceil(SLICE7) - used.div_ceil(SLICE7);
-    if needed > u64::from(OBJECTS - get(objects(head) + RANGES)) { return OUT_OF_MEMORY; }
+    if needed > u64::from(row_count(head) - get(ranges(head))) { return OUT_OF_MEMORY; }
     let base = pair(p);
     if used == 0 || out != base {
         if !range7(head, out, size) { return BAD7; }
@@ -10325,7 +10460,7 @@ mod direct_draw {
         NEED_BYTES, OK, OUT_OF_MEMORY as FULL, PALETTED7, UNSUPPORTED, WRONG_LAYOUT};
     use core::ptr::{copy, copy_nonoverlapping, read_unaligned, write_unaligned};
 
-    const MAGIC: u32 = 0x4444_0002;
+    const MAGIC: u32 = 0x4444_0004;
     const PINS: u32 = 8; // Surface count groups start at one.
     const MAX_ID: u32 = super::OBJECT_BIT - 1;
     const COUNT: u32 = 1;
@@ -10336,14 +10471,32 @@ mod direct_draw {
     const GUEST: u32 = 7;
     const RANGE: u32 = 9;
     const SIZE: u32 = 11;
-    const HEADER: u32 = 12;
-    const ROW: u32 = 532;
-    const LIMIT: u32 = 4096;
+    /// Where each piece of the table lies, by word, and the device joined to it (`join7`).
+    const PIECES: u32 = 12;
+    const FOOT: u32 = PIECES + LIMIT / PIECE;
+    /// Whether surfaces lie by the program's own addresses, which the crate does not follow: who
+    /// calls says where the pixels are (`dd_place`), and gives each its memory and takes it back.
+    const APART: u32 = FOOT + 1;
+    /// Objects gone that the caller has not heard of (`dd_left`), by word, in the order they went.
+    const LEFT_FIRST: u32 = APART + 1;
+    const LEFT_LAST: u32 = APART + 2;
+    const HEADER: u32 = APART + 3;
+    const ROW: u32 = 537;
+    const LIMIT: u32 = 16384;
+    /// A table joined to a device has no more: the device marks its rows by bits (`dd_queued`).
+    const JOINED: u32 = super::OBJECTS;
+    /// Rows come by so many, and after them three words of each that outlive what it holds: two for
+    /// the device joined, and how often it was taken. A row never moves, as others name it by its
+    /// place.
+    const PIECE: u32 = 64;
+    const PIECE_WORDS: u32 = PIECE * (ROW + 3);
     const KIND: u32 = 1;
     const ROOT: u32 = 1;
     const SURFACE: u32 = 2;
     const PALETTE: u32 = 3;
     const CLIP: u32 = 4;
+    const LEFT: u32 = 5; // gone, and kept until the caller has heard
+    const MORE: u32 = 6; // rectangles of a clip list past the clipper's own row
     const REFS: u32 = 2;
     const OWNER: u32 = 3;
     const VERSION: u32 = 4;
@@ -10368,6 +10521,7 @@ mod direct_draw {
     const WINDOW: u32 = 9;
     const WINDOW_SET: u32 = 10;
     const WINDOW_AREA: u32 = 11;
+    const IN_ROW: u32 = 128; // rectangles a row holds, the next row in its word ABOVE
 
     const CAPS2: u32 = 16;
     const PF: u32 = 17;
@@ -10414,7 +10568,13 @@ mod direct_draw {
     const GAMMA_SET: u32 = 145;
     const GAMMA: u32 = 146;
     const PAST: u32 = GAMMA + 384;
-    const _: () = assert!(PAST + 2 == ROW);
+    const PLACE: u32 = PAST + 2; // where the pixels lie, by the memory's own address
+    const ABOVE: u32 = PLACE + 2; // the level it is the next smaller of
+    const AFTER: u32 = ABOVE + 1; // the next of those gone
+    const ORDER: u32 = AFTER + 1; // which creation made it, as they are counted
+    const _: () = assert!(ORDER + 1 == ROW);
+    /// No rows for what is asked: one more piece is wanted (`dd_grow`).
+    const NEED_ROWS: u32 = NEED_BYTES;
 
     const BACK: u32 = 4;
     const COMPLEX: u32 = 8;
@@ -10441,7 +10601,27 @@ mod direct_draw {
 
     #[no_mangle]
     pub extern "C" fn dd_bytes(count: u32) -> u32 {
-        if count == 0 || count > LIMIT { 0 } else { (HEADER + 1 + count * (ROW + 2)) * 4 }
+        if count == 0 || count > LIMIT { 0 }
+        else { (HEADER + count.div_ceil(PIECE) * PIECE_WORDS) * 4 }
+    }
+
+    /// What one more piece of the table takes, in bytes.
+    #[no_mangle]
+    pub extern "C" fn dd_piece() -> u32 { PIECE_WORDS * 4 }
+
+    /// Takes the piece at word `at` into the table: room for `PIECE` objects more.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_grow(h: u32, at: u32) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        if !fits(at, PIECE_WORDS) || span(h, at as u64 * 4, u32::MAX, PIECE_WORDS * 4, false) != OK {
+            return BAD;
+        }
+        let have = get(h + COUNT);
+        if have == if get(h + FOOT) == 0 { LIMIT } else { JOINED } { return FULL; }
+        clear(at, PIECE_WORDS);
+        put(h + PIECES + have / PIECE, at);
+        put(h + COUNT, have + PIECE);
+        OK
     }
 
     #[no_mangle]
@@ -10449,13 +10629,16 @@ mod direct_draw {
         h: u32, bytes: u32, count: u32, width: u32, hl: u32, hh: u32, gl: u32, gh: u32,
         sl: u32, sh: u32,
     ) -> u32 {
-        if bytes == 0 || bytes != dd_bytes(count) || !fits(h, bytes / 4)
+        let (apart, width) = (width >> 8, width & 255);
+        if bytes == 0 || bytes != dd_bytes(count) || !fits(h, bytes / 4) || apart > 1
+            || (apart != 0 && sl | sh != 0)
             || !valid_guest(h, bytes, width, address(hl, hh), address(gl, gh), address(sl, sh)) {
             return WRONG_LAYOUT;
         }
         clear(h, bytes / 4);
         put(h, MAGIC);
-        put(h + COUNT, count);
+        for i in 0..count.div_ceil(PIECE) { put(h + PIECES + i, h + HEADER + i * PIECE_WORDS); }
+        put(h + COUNT, count.div_ceil(PIECE) * PIECE);
         put(h + WIDTH, width);
         put(h + HOST, hl);
         put(h + HOST + 1, hh);
@@ -10464,6 +10647,7 @@ mod direct_draw {
         put(h + RANGE, sl);
         put(h + RANGE + 1, sh);
         put(h + SIZE, bytes);
+        put(h + APART, apart);
         OK
     }
 
@@ -10471,26 +10655,42 @@ mod direct_draw {
 
     fn surface_version(v: u32) -> bool { v == 3 || version(v) }
 
-    fn row(h: u32, index: u32) -> u32 { h + HEADER + index * ROW }
-
-    unsafe fn end(h: u32) -> u32 { row(h, get(h + USED)) }
+    unsafe fn row(h: u32, index: u32) -> u32 {
+        get(h + PIECES + index / PIECE) + index % PIECE * ROW
+    }
 
     unsafe fn link(h: u32, p: u32, kind: u32) -> bool {
-        p >= row(h, 0) && p < end(h) && (p - row(h, 0)) % ROW == 0 && get(p + KIND) == kind
+        for i in 0..get(h + COUNT) / PIECE {
+            let at = p.wrapping_sub(row(h, i * PIECE));
+            if at < PIECE * ROW {
+                return at % ROW == 0 && i * PIECE + at / ROW < get(h + USED)
+                    && get(p + KIND) == kind;
+            }
+        }
+        false
+    }
+
+    /// Whether `size` bytes at `at` lie in none of the table's pieces.
+    unsafe fn apart(h: u32, at: u64, size: u32) -> bool {
+        if overlaps(at, size, h as u64 * 4, get(h + SIZE)) { return false; }
+        for i in 0..get(h + COUNT) / PIECE {
+            if overlaps(at, size, row(h, i * PIECE) as u64 * 4, PIECE_WORDS * 4) { return false; }
+        }
+        true
     }
 
     unsafe fn find(h: u32, id: u32, kind: u32) -> u32 {
         let i = id % LIMIT;
         if id == 0 || i >= get(h + USED) { return 0; }
         let p = row(h, i);
-        if get(p) == id && (kind == 0 || get(p + KIND) == kind) { p } else { 0 }
+        if get(p) == id && (get(p + KIND) == kind || (kind == 0 && get(p + KIND) != LEFT)) { p }
+        else { 0 }
     }
 
     unsafe fn number(p: u32) -> u32 { if p == 0 { 0 } else { get(p) } }
 
     unsafe fn room(h: u32, n: u32) -> bool {
-        let max = if get(footer(h)) == 0 { u32::MAX } else { MAX_ID };
-        if n > get(h + COUNT) || get(h + SERIAL) > max / LIMIT - n { return false; }
+        if n > get(h + COUNT) { return false; }
         let mut free = get(h + COUNT) - get(h + USED);
         for i in 0..get(h + USED) {
             free += (get(row(h, i)) == 0
@@ -10499,16 +10699,26 @@ mod direct_draw {
         free >= n
     }
 
+    /// What is said where `room` is not: whether more of the table would be.
+    unsafe fn short(h: u32, n: u32) -> u32 {
+        let most = if get(h + FOOT) == 0 { LIMIT } else { JOINED };
+        if get(h + COUNT) < most && n <= most { NEED_ROWS } else { FULL }
+    }
+
     unsafe fn make(h: u32, kind: u32, owner: u32, v: u32) -> u32 {
         let mut i = 0;
         while i < get(h + USED) && (get(row(h, i)) != 0
             || super::dd_queued(get(footer(h)), i)) { i += 1; }
         let p = row(h, i);
         clear(p, ROW);
-        clear(extra(h, p), 2);
-        put(h + SERIAL, get(h + SERIAL) + 1);
+        clear(extra_at(h, i), 2);
+        put(h + SERIAL, get(h + SERIAL).wrapping_add(1));
+        put(p + ORDER, get(h + SERIAL));
         put(h + USED, get(h + USED).max(i + 1));
-        put(p, get(h + SERIAL) * LIMIT + i);
+        // The row's own count of its uses, before its place: a number comes again after 131,071.
+        let uses = get(h + PIECES + i / PIECE) + PIECE * (ROW + 2) + i % PIECE;
+        put(uses, get(uses) % (MAX_ID / LIMIT) + 1);
+        put(p, get(uses) * LIMIT + i);
         put(p + KIND, kind);
         put(p + OWNER, owner);
         put(p + VERSION, v);
@@ -10521,13 +10731,17 @@ mod direct_draw {
 
     unsafe fn outside(h: u32, at: u64, size: u32) -> bool {
         at != 0 && at.checked_add(size as u64).is_some_and(|past| past <= memory_bytes())
-            && !overlaps(at, size, h as u64 * 4, dd_bytes(get(h + COUNT)))
+            && apart(h, at, size)
             && device_free(get(footer(h)), at, size)
     }
 
     // Only two program-owned pixel allocations may overlap. Control structures, scratch
     // and granted runtime buffers must stay outside every live surface.
     unsafe fn span(h: u32, at: u64, ready: u32, size: u32, user: bool) -> u32 {
+        if get(h + APART) != 0 {
+            return if at == 0 || at + size as u64 > memory_bytes() { BAD }
+                else if ready < size { NEED_BYTES | size } else { OK };
+        }
         if !outside(h, at, size) { return BAD; }
         for i in 0..get(h + USED) {
             let p = row(h, i);
@@ -10539,6 +10753,7 @@ mod direct_draw {
 
     unsafe fn guest(h: u32, at: u64, size: u32) -> u64 {
         let len = pair(h + RANGE);
+        if get(h + APART) != 0 { return at; }
         let value = if len == 0 { at } else {
             let Some(off) = at.checked_sub(pair(h + HOST)) else { return 0 };
             if off >= len || len - off < size as u64 { return 0; }
@@ -10581,9 +10796,10 @@ mod direct_draw {
         let rows = if b == 0 { height } else { height.div_ceil(4) };
         dimensions(w, height) && bits <= 32 && b != 1 && get(p + USER) <= 1
             && pitch_allowed(get(p + OWNER), stride)
-            && pitch >= line(w, bits, b) && size <= MAX_SPAN
-            && (b == 0 || get(p + PITCH) == line(w, bits, b))
-            && pitch as u64 * rows as u64 <= size as u64 && outside(h, pair(p + BASE), size)
+            && size <= MAX_SPAN && (get(h + APART) != 0 || (pitch >= line(w, bits, b)
+                && (b == 0 || get(p + PITCH) == line(w, bits, b))))
+            && pitch as u64 * rows as u64 <= size as u64
+            && (get(h + APART) != 0 || outside(h, pair(p + BASE), size))
             && pair(p + BASE) + size as u64 == pair(p + PAST)
     }
 
@@ -11110,11 +11326,13 @@ mod direct_draw {
         OK
     }
 
-    unsafe fn footer(h: u32) -> u32 { row(h, get(h + COUNT)) }
+    unsafe fn footer(h: u32) -> u32 { h + FOOT }
 
-    unsafe fn extra(h: u32, p: u32) -> u32 {
-        footer(h) + 1 + 2 * ((p - row(h, 0)) / ROW)
+    unsafe fn extra_at(h: u32, index: u32) -> u32 {
+        get(h + PIECES + index / PIECE) + PIECE * ROW + index % PIECE * 2
     }
+
+    unsafe fn extra(h: u32, p: u32) -> u32 { extra_at(h, get(p) % LIMIT) }
 
     unsafe fn device_free(d: u32, at: u64, size: u32) -> bool {
         d == 0 || (!overlaps(at, size, d as u64 * 4, get(d + super::WORDS) * 4)
@@ -11122,8 +11340,7 @@ mod direct_draw {
     }
 
     pub(super) unsafe fn free(h: u32, at: u64, past: u64) -> bool {
-        let start = h as u64 * 4;
-        if at < start + get(h + SIZE) as u64 && past > start { return false; }
+        if !apart(h, at, (past - at).min(u32::MAX as u64) as u32) { return false; }
         for i in 0..get(h + USED) {
             let p = row(h, i);
             if get(p + KIND) == SURFACE && at < pair(p + PAST) && past > pair(p + BASE) {
@@ -11152,7 +11369,7 @@ mod direct_draw {
         if !super::local_device(d) || !valid(h) { return WRONG_LAYOUT; }
         let root = super::objects(d);
         if get(root + super::DRAW_LINK) != 0 || get(footer(h)) != 0
-            || get(h + SERIAL) > MAX_ID / LIMIT || !same_mapping(d, h)
+            || get(h + COUNT) > JOINED || !same_mapping(d, h)
             || !device_free(d, h as u64 * 4, get(h + SIZE)) { return BAD; }
         for i in 0..get(h + USED) {
             let p = row(h, i);
@@ -11165,17 +11382,24 @@ mod direct_draw {
         OK
     }
 
-    unsafe fn valid(h: u32) -> bool {
-        if !fits(h, HEADER) || get(h) != MAGIC { return false; }
-        let size = dd_bytes(get(h + COUNT));
-        if size == 0 || get(h + SIZE) != size || !fits(h, size / 4)
-            || get(h + USED) > get(h + COUNT)
-            || get(h + SERIAL) > u32::MAX / LIMIT
+    unsafe fn valid(h: u32) -> bool { fits(h, HEADER) && get(h) == MAGIC }
+
+    /// Whether the table is as its own calls leave it: every row, count and link. A test's, as it
+    /// goes over each object for each.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_whole(h: u32) -> u32 { whole(h) as u32 }
+
+    unsafe fn whole(h: u32) -> bool {
+        if !valid(h) { return false; }
+        let (size, count) = (get(h + SIZE), get(h + COUNT));
+        if count == 0 || count % PIECE != 0 || count > LIMIT || !fits(h, size / 4)
+            || (0..count / PIECE).any(|i| !fits(row(h, i * PIECE), PIECE_WORDS))
+            || get(h + USED) > count
             || !valid_guest(h, size, get(h + WIDTH), pair(h + HOST), pair(h + GUEST),
                 pair(h + RANGE)) { return false; }
         let d = get(footer(h));
         if d != 0 && (!super::local_device(d) || get(super::objects(d) + super::DRAW_LINK) != h
-            || get(h + SERIAL) > MAX_ID / LIMIT || !same_mapping(d, h)
+            || get(h + COUNT) > JOINED || !same_mapping(d, h)
             || !device_free(d, h as u64 * 4, size)) {
             return false;
         }
@@ -11188,7 +11412,8 @@ mod direct_draw {
                 if get(p) != 0 { return false; }
                 continue;
             }
-            if get(p) < LIMIT || get(p) % LIMIT != i || get(p) / LIMIT > get(h + SERIAL)
+            if kind == LEFT || kind == MORE { continue; }
+            if get(p) < LIMIT || get(p) % LIMIT != i || get(p) / LIMIT > MAX_ID / LIMIT
                 || (kind != ROOT && get(p + REFS) == 0) || get(p + REFS) > 0x7fff_ffff
                 || !version(get(p + VERSION)) { return false; }
             if kind == SURFACE || kind == ROOT {
@@ -11213,7 +11438,7 @@ mod direct_draw {
                 continue;
             }
             if kind == CLIP {
-                if get(p + RECT_COUNT) > 128 || get(p + LISTED) > 1 || get(p + CHANGED) > 1
+                if get(p + LISTED) > 1 || get(p + CHANGED) > 1
                     || get(p + WINDOW_SET) > 1
                     || (get(p + LISTED) == 0 && get(p + RECT_COUNT) != 0) { return false; }
                 continue;
@@ -11237,7 +11462,7 @@ mod direct_draw {
                 if !link(h, q, SURFACE) || q == p || get(q + OWNER) != get(p + OWNER)
                     || (field == NEXT && get(q + PREV) != p)
                     || (field == PREV && get(q + NEXT) != p)
-                    || (field <= SIBLING && (get(q) <= get(p) || get(q + IMPLICIT) != 1)) {
+                    || (field <= SIBLING && (get(q + ORDER) <= get(p + ORDER) || get(q + IMPLICIT) != 1)) {
                     return false;
                 }
             }
@@ -11307,7 +11532,7 @@ mod direct_draw {
             if id != 0 || !version(a) || !dimensions(b, c) || d > 3 { return BAD; }
             let hr = span(h, out, ready, 4, false);
             if hr != OK { return hr; }
-            if !room(h, 1) { return FULL; }
+            if !room(h, 1) { return short(h, 1); }
             let root = make(h, ROOT, 0, a);
             put(root + W, b);
             put(root + H, c);
@@ -11345,7 +11570,7 @@ mod direct_draw {
             4 => {
                 if a > 1 { return BAD; }
                 put(r + INACTIVE, a);
-                lose = inactive(r);
+                lose = b == 0 && inactive(r);
             }
             5 => {
                 if inactive(r) { return WRONG_MODE; }
@@ -11354,6 +11579,8 @@ mod direct_draw {
             6 | 7 => {
                 let hr = span(h, out, ready, if op == 6 { 32 } else { 4 }, false);
                 if hr != OK { return hr; }
+                let after = if op == 7 { find(h, a, SURFACE) } else { 0 };
+                let order = if after == 0 { 0 } else { get(after + ORDER) };
                 let mut count = 0;
                 let mut primary = 0;
                 let mut bytes = 0u64;
@@ -11362,20 +11589,22 @@ mod direct_draw {
                     let p = row(h, i);
                     if get(p + KIND) != SURFACE || get(p + OWNER) != r { continue; }
                     count += 1;
-                    if get(p + CAPS) & PRIMARY != 0 && (primary == 0 || get(p) < primary) {
-                        primary = get(p);
+                    if get(p + CAPS) & PRIMARY != 0 && (primary == 0 || get(p + ORDER) < get(primary + ORDER)) {
+                        primary = p;
                     }
                     if get(p + CAPS) & VIDEO != 0 {
                         bytes += (get(p + PITCH) as i32).unsigned_abs() as u64 * get(p + H) as u64;
                     }
-                    if get(p) > a && (found == 0 || get(p) < found) { found = get(p); }
+                    if get(p + ORDER) > order && (found == 0 || get(p + ORDER) < get(found + ORDER)) {
+                        found = p;
+                    }
                 }
                 if op == 7 {
                     if found == 0 { return DD + 255; }
-                    output(out, 0, found);
+                    output(out, 0, get(found));
                 } else {
                     output(out, 0, count);
-                    output(out, 1, primary);
+                    output(out, 1, number(primary));
                     pointer(out + 8, bytes, 8);
                     output(out, 4, get(r + W));
                     output(out, 5, get(r + H));
@@ -11465,12 +11694,20 @@ mod direct_draw {
         put(p + PAST + 1, (past >> 32) as u32);
         put(p + LENGTH, length);
         put(p + USER, user);
+        place(p, base);
     }
 
-    unsafe fn origin(p: u32) -> u64 {
+    unsafe fn place(p: u32, at: u64) {
+        put(p + PLACE, at as u32);
+        put(p + PLACE + 1, (at >> 32) as u32);
+    }
+
+    unsafe fn origin(p: u32) -> u64 { pair(p + BASE) + first_row(p) }
+
+    /// Where the first row is from the lowest byte: at the other end where the pitch is negative.
+    unsafe fn first_row(p: u32) -> u64 {
         let pitch = get(p + PITCH) as i32;
-        pair(p + BASE) + if pitch < 0 { (get(p + H) - 1) as u64 * pitch.unsigned_abs() as u64 }
-            else { 0 }
+        if pitch < 0 { (get(p + H) - 1) as u64 * pitch.unsigned_abs() as u64 } else { 0 }
     }
 
     unsafe fn key(p: u32, which: u32, remove: bool, low: u32, high: u32) -> u32 {
@@ -11582,8 +11819,10 @@ mod direct_draw {
         let faces = (c2 & FACES).count_ones().max(1);
         let chain = levels.max(1);
         let tops = faces * chain;
-        if backs > LIMIT || !room(h, tops + backs) || owner_full(root, v) { return FULL; }
+        if backs > LIMIT || owner_full(root, v) { return FULL; }
+        if !room(h, tops + backs) { return short(h, tops + backs); }
         let align = if width == 8 && c & SYSTEM != 0 { 3 } else { 7 };
+        let apart = get(h + APART) != 0;
         let mut front = 0;
         let mut previous = 0;
         let mut face_tail = 0;
@@ -11604,7 +11843,9 @@ mod direct_draw {
                 let len = (stride as i32).unsigned_abs() as u64 * rows as u64;
                 if pass != 0 {
                     let p = make(h, SURFACE, root, v);
-                    assign(p, base + total, len as u32, provided as u32);
+                    let from = if !apart { base + total }
+                        else if provided { user_pointer(at, width) } else { 0 };
+                    assign(p, from, len as u32, provided as u32);
                     put(p + W, x);
                     put(p + H, y);
                     put(p + PITCH, stride);
@@ -11633,7 +11874,10 @@ mod direct_draw {
                         } else if level == 0 {
                             put(face_tail, p);
                             face_tail = p + SIBLING;
-                        } else { put(previous + MIP, p); }
+                        } else {
+                            put(previous + MIP, p);
+                            put(p + ABOVE, previous);
+                        }
                         if level + 1 == chain { mask &= mask.wrapping_sub(1); }
                     }
                     previous = p;
@@ -11644,6 +11888,8 @@ mod direct_draw {
             if pass == 0 {
                 let length = total as u32;
                 if b != OK { return b; }
+                // The program's memory is where its descriptor says, and the rest is not given yet.
+                if apart { continue; }
                 if base == 0 { return NEED_BYTES | length; }
                 let hr = span(h, base, resident, length, user && tops == 1);
                 if hr == BAD || overlaps(at, size, base, length) || overlaps(out, 4, base, length) {
@@ -11774,7 +12020,7 @@ mod direct_draw {
             for i in 0..get(h + USED) {
                 let p = row(h, i);
                 let kind = get(p + KIND);
-                if kind == 0 || get(p + REFS) != 0 || (kind == ROOT && get(p + CHILDREN) != 0) {
+                if kind == 0 || kind == LEFT || kind == MORE || get(p + REFS) != 0 || (kind == ROOT && get(p + CHILDREN) != 0) {
                     continue;
                 }
                 if kind == SURFACE {
@@ -11801,6 +12047,7 @@ mod direct_draw {
                         q = get(q + SIBLING);
                     }
                 }
+                if kind == CLIP { shorten(p); }
                 if kind == SURFACE || kind == PALETTE {
                     let root = get(p + OWNER);
                     let v = get(p + VERSION);
@@ -11821,11 +12068,50 @@ mod direct_draw {
                     } else if kind == PALETTE && get(q + PAL) == p { put(q + PAL, 0); }
                     else if kind == CLIP && get(q + CLIPPER) == p { put(q + CLIPPER, 0); }
                 }
-                clear(p, ROW);
+                if get(h + APART) != 0 {
+                    let last = get(h + LEFT_LAST);
+                    put(if last == 0 { h + LEFT_FIRST } else { last + AFTER }, p);
+                    put(h + LEFT_LAST, p);
+                    put(p + KIND, LEFT);
+                } else { clear(p, ROW); }
                 changed = true;
             }
             if !changed { break; }
         }
+    }
+
+    /// The number of what has gone and is not spoken of yet, its row as it was; with `heard`, the
+    /// first of them is forgotten before. 0 where there is none.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_left(h: u32, heard: u32) -> u32 {
+        let p = get(h + LEFT_FIRST);
+        if heard == 0 || p == 0 { return number(p); }
+        let next = get(p + AFTER);
+        put(h + LEFT_FIRST, next);
+        if next == 0 { put(h + LEFT_LAST, 0); }
+        clear(p, ROW);
+        number(next)
+    }
+
+    /// The number of the object a surface's row names by its field: a chain's next, a palette.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_named(h: u32, id: u32, field: u32) -> u32 {
+        let p = find(h, id, SURFACE);
+        if p == 0 || !(matches!(field, PAL | CLIPPER | ABOVE) || (MIP..=NEXT).contains(&field)) {
+            return 0;
+        }
+        number(get(p + field))
+    }
+
+    /// Gives a surface its memory, `what` 0, by the program's address; or says where its pixels
+    /// lie while a blit is made, `what` 1. For a table whose surfaces lie apart.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_place(h: u32, id: u32, what: u32, lo: u32, hi: u32) -> u32 {
+        let p = find(h, id, SURFACE);
+        if p == 0 || get(h + APART) == 0 { return BAD; }
+        if what == 0 { assign(p, address(lo, hi), get(p + LENGTH), get(p + USER)); }
+        else { place(p, address(lo, hi)); }
+        OK
     }
 
     #[no_mangle]
@@ -11890,7 +12176,8 @@ mod direct_draw {
             if dst == BAD || (bytes != 0 && overlaps(at, bytes, out, 4)) { return BAD; }
             if src != OK { return src; }
             if dst != OK { return dst; }
-            if !room(h, 1) || owner_full(root, v) { return FULL; }
+            if owner_full(root, v) { return FULL; }
+            if !room(h, 1) { return short(h, 1); }
             let p = make(h, PALETTE, root, v);
             put(p + CAPS, a);
             for i in 0..n { entry(p, i, if i < count { input(at, i) } else { 0 }); }
@@ -11919,6 +12206,24 @@ mod direct_draw {
         OK
     }
 
+    /// Where a clip list's rectangle is, by word.
+    unsafe fn clip_rect(clip: u32, i: u32) -> u32 {
+        let mut p = clip;
+        for _ in 0..i / IN_ROW { p = get(p + ABOVE); }
+        p + ENTRIES + i % IN_ROW * 4
+    }
+
+    /// Gives back the rows a list had past its clipper's own.
+    unsafe fn shorten(clip: u32) {
+        let mut p = get(clip + ABOVE);
+        put(clip + ABOVE, 0);
+        while p != 0 {
+            let next = get(p + ABOVE);
+            clear(p, ROW);
+            p = next;
+        }
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn dd_clip(
         h: u32, id: u32, op: u32, a: u32, lo: u32, hi: u32, ready: u32,
@@ -11929,7 +12234,7 @@ mod direct_draw {
             if a != 0 { return AGGREGATE; }
             let hr = span(h, at, ready, 4, false);
             if hr != OK { return hr; }
-            if !room(h, 1) { return FULL; }
+            if !room(h, 1) { return short(h, 1); }
             output(at, 0, get(make(h, CLIP, 0, 7)));
             return OK;
         }
@@ -11938,27 +12243,41 @@ mod direct_draw {
         if op == 1 || op == 5 {
             if op == 1 && get(p + WINDOW) != 0 { return DD + 567; }
             if op == 5 && (get(p + WINDOW) == 0 || a > 1) { return BAD; }
-            if a > 128 { return FULL; }
+            if a > LIMIT * IN_ROW { return FULL; }
             if a != 0 {
                 let hr = span(h, at, ready, a * 16, false);
                 if hr != OK { return hr; }
-                let dest = if op == 5 { WINDOW_AREA } else { ENTRIES };
-                copy_nonoverlapping(at as *const u8, word(p + dest).cast(), (a * 16) as usize);
             }
             if op == 5 {
+                if a != 0 {
+                    copy_nonoverlapping(at as *const u8, word(p + WINDOW_AREA).cast(), 16);
+                }
                 put(p + WINDOW_SET, a);
             } else {
+                let more = a.div_ceil(IN_ROW).saturating_sub(1);
+                if !room(h, more) { return short(h, more); }
+                shorten(p);
+                let mut last = p;
+                for _ in 0..more {
+                    let next = make(h, MORE, 0, 7);
+                    put(last + ABOVE, next);
+                    last = next;
+                }
+                for i in (0..a).step_by(IN_ROW as usize) {
+                    copy_nonoverlapping((at + i as u64 * 16) as *const u8,
+                        word(clip_rect(p, i)).cast(), ((a - i).min(IN_ROW) * 16) as usize);
+                }
                 put(p + LISTED, (at != 0) as u32);
                 put(p + RECT_COUNT, a);
+                put(p + CHANGED, 1);
             }
-            put(p + CHANGED, 1);
         } else if op == 2 {
             let n = get(p + RECT_COUNT);
             let hr = span(h, at, ready, 8 + n * 16, false);
             if hr != OK { return hr; }
             output(at, 0, get(p + LISTED));
             output(at, 1, n);
-            answer(at + 8, p + ENTRIES, n * 4);
+            for i in 0..n { answer(at + 8 + i as u64 * 16, clip_rect(p, i), 4); }
         } else if op == 3 {
             let value = get(p + CHANGED);
             put(p + CHANGED, 0);
@@ -12196,6 +12515,7 @@ mod direct_draw {
         let f = format_offset(width);
         let flags = input(at, 1);
         let ptr = user_pointer(at, width);
+        let apart = get(h + APART) != 0;
         if flags & !0x180f != 0 || flags & 0x800 == 0 || ptr == 0 { return BAD; }
         if flags & 1 != 0 && input(at, f + 8) != 0 { return INVALID_CAPS; }
         let w = if flags & 4 != 0 { input(at, 3) } else { get(p + W) };
@@ -12205,18 +12525,23 @@ mod direct_draw {
         let bits = if named { input(at, f + 3) } else { get(p + BITS) };
         let b = if named { block(input(at, f + 1), input(at, f + 2)) } else { blocks(p) };
         if !dimensions(w, height) || bits > 32 || b == 1 || (flags & 4 == 0) != (flags & 8 == 0)
-            || pitch & 3 != 0 || !pitch_allowed(get(p + OWNER), pitch)
-            || pitch.unsigned_abs() < line(w, bits, b)
-            || (b != 0 && pitch as u32 != line(w, bits, b)) { return BAD; }
+            || pitch & 3 != 0 || (flags & 8 != 0 && pitch == 0)
+            || !pitch_allowed(get(p + OWNER), pitch)
+            || (!apart && (pitch.unsigned_abs() < line(w, bits, b)
+                || (b != 0 && pitch as u32 != line(w, bits, b)))) { return BAD; }
         let rows = if b == 0 { height } else { height.div_ceil(4) };
-        let length = pitch.unsigned_abs() as u64 * rows as u64;
+        // The pitch is the program's word, and the last row is whole all the same.
+        let length = pitch.unsigned_abs() as u64 * (rows - 1) as u64
+            + pitch.unsigned_abs().max(line(w, bits, b)) as u64;
         if length > MAX_SPAN as u64 { return FULL; }
         let size_needed = length as u32;
+        let base = if apart { ptr } else { base };
         if base == 0 { return NEED_BYTES | size_needed; }
-        let hr = span(h, base, resident, size_needed, true);
+        let hr = if apart { OK } else { span(h, base, resident, size_needed, true) };
         let first = guest(h, base, size_needed);
         let off = if pitch < 0 { (height - 1) as u64 * pitch.unsigned_abs() as u64 } else { 0 };
-        if first == 0 || first + off != ptr || overlaps(base, size_needed, at, size) { return BAD; }
+        if first == 0 || first + off != ptr
+            || (!apart && overlaps(base, size_needed, at, size)) { return BAD; }
         if hr != OK { return hr; }
         storage_changed(h, p);
         assign(p, base, size_needed, 1);
@@ -12315,7 +12640,7 @@ mod direct_draw {
         let first = guest(h, pair(p + BASE), len);
         let offset = (origin(p) - pair(p + BASE)) as i64
             + y as i64 * get(p + PITCH) as i32 as i64 + x as i64 * get(p + BITS).div_ceil(8) as i64;
-        if first == 0 || offset < 0 || offset >= len as i64 { return BAD; }
+        if get(h + APART) == 0 && (first == 0 || offset < 0 || offset >= len as i64) { return BAD; }
         if resident < len { return NEED_BYTES | len; }
         let slot = p + AREAS + n * 5;
         for i in 0..4 { put(slot + i, coord(rect, p, i) as u32); }
@@ -12336,9 +12661,9 @@ mod direct_draw {
                     let q = row(h, i);
                     if get(q + KIND) == SURFACE && get(q + OWNER) == get(p + OWNER)
                         && get(q + CAPS) & PRIMARY != 0 && get(q + PAL) != 0
-                        && (first == 0 || get(q) < first) {
+                        && (first == 0 || get(q + ORDER) < first) {
                         palette = get(q + PAL);
-                        first = get(q);
+                        first = get(q + ORDER);
                     }
                 }
             }
@@ -12460,7 +12785,8 @@ mod direct_draw {
             15 => {
                 if get(p + DC) != 0 { return DD + 620; }
                 if get(p + LOST) != 0 { return GONE; }
-                if get(p + FLAGS) & 0x60 == 0 || a == 0 { return DD + 587; }
+                // With a place for the palette and no handle: what a DC would be made of.
+                if get(p + FLAGS) & 0x60 == 0 || (a == 0 && at == 0) { return DD + 587; }
                 if at != 0 {
                     let hr = span(h, at, ready, 1028, false);
                     if hr != OK { return hr; }
@@ -12809,9 +13135,8 @@ mod direct_draw {
     unsafe fn visible(clip: u32, x: u32, y: u32) -> bool {
         let count = clip_count(clip);
         if count == 0 { return true; }
-        let start = if get(clip + WINDOW) != 0 { WINDOW_AREA } else { ENTRIES };
         for i in 0..count {
-            let at = clip + start + i * 4;
+            let at = if get(clip + WINDOW) != 0 { clip + WINDOW_AREA } else { clip_rect(clip, i) };
             if x as i32 >= get(at) as i32 && y as i32 >= get(at + 1) as i32
                 && (x as i32) < get(at + 2) as i32 && (y as i32) < get(at + 3) as i32 {
                 return true;
@@ -12847,13 +13172,14 @@ mod direct_draw {
     }
 
     unsafe fn pixel_address(p: u32, x: u32, y: u32, bpp: u32) -> u64 {
-        origin(p).wrapping_add_signed(y as i64 * get(p + PITCH) as i32 as i64) + (x * bpp) as u64
+        (pair(p + PLACE) + first_row(p)).wrapping_add_signed(y as i64 * get(p + PITCH) as i32 as i64)
+            + (x * bpp) as u64
     }
 
     unsafe fn texel(p: u32, x: u32, y: u32, bpp: u32) -> u32 {
         let block = blocks(p);
         if block == 0 { return read_pixel(pixel_address(p, x, y, bpp), bpp); }
-        let at = pair(p + BASE) + ((y / 4) * get(p + PITCH) + (x / 4) * block) as u64;
+        let at = pair(p + PLACE) + ((y / 4) * get(p + PITCH) + (x / 4) * block) as u64;
         decode(at, (get(p + CODE) >> 24) - 48, (y % 4) * 4 + x % 4)
     }
 
@@ -12901,9 +13227,8 @@ mod direct_draw {
         if count == 0 {
             return area::<P>(job, 0, 0, job.dw, job.dh);
         }
-        let start = if get(clip + WINDOW) != 0 { WINDOW_AREA } else { ENTRIES };
         for i in 0..count {
-            let at = clip + start + i * 4;
+            let at = if get(clip + WINDOW) != 0 { clip + WINDOW_AREA } else { clip_rect(clip, i) };
             let edge = |k: u32, from: u32, most: u32| {
                 (get(at + k) as i32 as i64 - from as i64).clamp(0, most as i64) as u32
             };
@@ -13012,7 +13337,7 @@ mod direct_draw {
             while left < dx + dw {
                 let at = if block == 0 { pixel_address(dst, left, top, bpp) }
                     else {
-                        pair(dst + BASE) + (top / 4 * get(dst + PITCH) + left / 4 * block) as u64
+                        pair(dst + PLACE) + (top / 4 * get(dst + PITCH) + left / 4 * block) as u64
                     };
                 for k in 0..step * step {
                     let x = (left + k % step).min(get(dst + W) - 1);
@@ -13334,8 +13659,8 @@ unsafe fn revised(entry: u32) {
 }
 
 unsafe fn managed(head: u32, row: u32, commit: bool) -> u32 {
-    for i in 0..OBJECTS {
-        let entry = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + ACTIVE) == 0 || get(entry + OWNER) != get(row) || get(entry + POOL) != 1
             || get(entry + KIND) > INDEX_BUFFER || get(entry + LENGTH) == 0 { continue; }
         if !commit {
@@ -13844,14 +14169,14 @@ const PRIVATE_LIMIT: u32 = (PAGES * PAGE_WORDS - 4) * 4;
 
 unsafe fn private_valid(head: u32, row: u32, entry: u32) -> bool {
     let mut count = 0;
-    for i in 0..OBJECTS {
-        let p = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let p = rows(head) + i * OBJECT_WORDS;
         if get(p + ACTIVE) != 0 && get(p + KIND) == PRIVATE && get(p + DETAIL) == get(entry) {
             if object_row(head, get(p)) != p || !object_valid(head, row, get(p), false) {
                 return false;
             }
             for page in 0..get(p + LENGTH).div_ceil(PAGE_WORDS) {
-                if get(objects(head) + PAGE_MAP + get(p + PAGE) + page) != get(p) { return false; }
+                if get(page_map(head) + get(p + PAGE) + page) != get(p) { return false; }
             }
             count += 1;
         }
@@ -13881,8 +14206,8 @@ pub unsafe extern "C" fn private89(
     let place = view * (1 + face * 32 + level);
     let mut found = 0;
     if !private_valid(head, row, entry) { return INVALID; }
-    for i in 0..OBJECTS {
-        let item = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let item = rows(head) + i * OBJECT_WORDS;
         if get(item + ACTIVE) == 0 || get(item + KIND) != PRIVATE
             || get(item + DETAIL) != number || get(item + DETAIL + 1) != place { continue; }
         let mut same = true;
@@ -14123,12 +14448,12 @@ unsafe fn reset_space(
         if size == 0 { return OUT_OF_MEMORY; }
         bytes += u64::from(size) * u64::from(if usage == 1 { count } else { 1 });
     }
-    if bytes > MAX_SPAN as u64 || get(objects(head) + RANGES) > OBJECTS - needed {
+    if bytes > MAX_SPAN as u64 || get(ranges(head)) > row_count(head) - needed {
         return OUT_OF_MEMORY;
     }
     let mut pages = 0;
-    for i in 0..PAGES {
-        pages += u32::from(get(objects(head) + PAGE_MAP + i) == 0);
+    for i in 0..page_count(head) {
+        pages += u32::from(get(page_map(head) + i) == 0);
         if pages == needed { break; }
     }
     if pages < needed { return OUT_OF_MEMORY; }
@@ -14137,7 +14462,7 @@ unsafe fn reset_space(
 }
 
 unsafe fn reset_attach(head: u32, row: u32, mut base: u64) {
-    let map = objects(head) + PAGE_MAP;
+    let map = page_map(head);
     let mut page = 0;
     for i in BACK..=AUTO_Z {
         let number = get(row + i);
@@ -14234,8 +14559,8 @@ pub unsafe extern "C" fn open_share9(
     if get(row + VERSION) != 9 || key == 0 || target > 1 { return INVALID; }
     let expected = if levels != 0 { levels } else { 32 - width.max(height).leading_zeros() };
     let mut matched = false;
-    for i in 0..OBJECTS {
-        let entry = objects(head) + i * OBJECT_WORDS;
+    for i in 0..row_count(head) {
+        let entry = rows(head) + i * OBJECT_WORDS;
         if get(entry + ACTIVE) != 1 || get(entry + SHARE) != key
             || get(entry + SHARE_OPEN) == 0 { continue; }
         let Some(owner) = find(head, get(entry + OWNER), false, false) else { return INVALID };
@@ -14285,7 +14610,7 @@ unsafe fn old_list(head: u32, entry: u32) -> bool {
     }
     if (get(entry + OWNER) == 0) != (get(entry + HELD) == 0) { return false; }
     let mut next = get(port + FIRST_LAMP);
-    let mut left = OBJECTS;
+    let mut left = row_count(head);
     while next != 0 {
         let lamp = old_entry(head, next, LAMP7);
         if lamp == 0 || left == 0 || get(lamp + OWNER) != get(entry + OWNER)
@@ -14398,7 +14723,7 @@ unsafe fn material_aliases7(head: u32, entry: u32) -> bool {
         || get(data + SOURCE_MAT7) != source { return false; }
     let mut next = get(list7(head, 0, MAT7));
     let mut found = false;
-    let mut left = OBJECTS;
+    let mut left = row_count(head);
     while next != 0 {
         let p = page7(head, 0, next, MAT7);
         if p == 0 || left == 0 { return false; }
@@ -15400,7 +15725,7 @@ unsafe fn queue_valid(head: u32) -> bool {
         || len != count * stride || done > sent || sent - done > count || get(q + Q_EPOCH) == 0
         || base == 0 || base.saturating_add(u64::from(len)) > memory_bytes()
         || overlaps(base, len, u64::from(head) * 4, get(head + WORDS) * 4) { return false; }
-    let index = objects(head) + RANGES;
+    let index = ranges(head);
     let pos = lower_bound(index, base);
     if pos >= index + 1 + get(index) * 4 || pair(pos) != base || get(pos + 2) != len
         || get(pos + 3) != 0 { return false; }
@@ -15451,7 +15776,7 @@ pub unsafe extern "C" fn receipts(
     let q = inbox(head);
     let bytes = receipt_bytes(count, payload);
     if bytes == 0 || epoch == 0 || get(q + Q_EPOCH) != 0
-        || get(objects(head) + RANGES) == OBJECTS { return INVALID; }
+        || get(ranges(head)) == row_count(head) { return INVALID; }
     let hr = check_bytes(head, address(lo, hi), ready, bytes);
     if hr != OK { return hr; }
     put(q, lo);

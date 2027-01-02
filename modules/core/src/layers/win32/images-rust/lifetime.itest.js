@@ -11,17 +11,18 @@ import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
 import { decodeGifIndexed } from '../../media/internal/gif.js';
 import { PICTURES } from '../../media/internal/pictures.fixture.js';
 import { decodeTiff } from '../../media/internal/tiff.js';
-import { piecesVolume } from '../../win32/common/guest.fixture.js';
-import { deviceRig } from '../../win32/d3dx9/device.fixture.js';
-import { FMT, layoutOf } from '../../win32/d3dx9/pixels.js';
-import { D3DX_DEFAULT } from '../../win32/d3dx9/texture.js';
-import { createTextureTools } from '../../win32/d3dx9/texture-tools.js';
-import { createComRegistry } from '../../win32/ole32/objects.js';
-import { convertRow, FORMATS } from '../../win32/windowscodecs/formats.js';
-import { CONTAINERS, WINCODEC } from '../../win32/windowscodecs/frames.js';
-import { INTERFACES } from '../../win32/windowscodecs/layout.js';
-import { createCodecs } from '../../win32/windowscodecs/objects.js';
-import { flippedSource, heldSource } from '../../win32/windowscodecs/sources.js';
+import { piecesVolume } from '../common/guest.fixture.js';
+import { deviceRig } from '../d3dx9/device.fixture.js';
+import { FMT, layoutOf } from '../d3dx9/formats.js';
+import { D3DX_DEFAULT } from '../d3dx9/texture.js';
+import { createTextureTools } from '../d3dx9/texture-tools.js';
+import { createComRegistry } from '../ole32/objects.js';
+import { FORMATS } from '../windowscodecs/formats.js';
+import { convertRow } from '../windowscodecs/reference/codecs.js';
+import { turned } from '../windowscodecs/reference/geometry.js';
+import { CONTAINERS, WINCODEC } from '../windowscodecs/frames.js';
+import { INTERFACES } from '../windowscodecs/layout.js';
+import { createCodecs } from '../windowscodecs/objects.js';
 import { SOURCE_SHA256 } from './images.bytes.js';
 import { createImages } from './images.js';
 
@@ -124,7 +125,7 @@ function fixture(run, at){
 function reference(pointerSize){
     const rig = deviceRig({ pointerSize, viewport: [0, 0, 8, 8] });
     const { guest } = rig.host;
-    /** @typedef {import('../../win32/windowscodecs/kit.js').CodecsHost} Host */
+    /** @typedef {import('../windowscodecs/kit.js').CodecsHost} Host */
     const api = createCodecs({ ...rig.host, registry: createComRegistry(),
         objectAt: rig.published, mapSection: section=>section, unmapSection: ()=>1,
         files: /** @type {Host['files']} */ (/** @type {unknown} */ (piecesVolume({}))) });
@@ -139,7 +140,7 @@ function reference(pointerSize){
     /** @param {number} id @param {string} name @param {number[]} [args] */
     const call = async(id, name, args = [])=>{
         const entry = rig.objects.get(id);
-        /** @type {import('../../win32/ole32/objects.js').ComObject} */
+        /** @type {import('../ole32/objects.js').ComObject} */
         const object = entry.object;
         const record = object.interfaceFor(entry.id);
         const method = record?.methods.find(m=>m.name === name);
@@ -196,15 +197,12 @@ async function regressions(side, js){
     assert.deepEqual(all.slice(OUTPUT, OUTPUT + 1), expected);
 
     const bytes = random(48);
-    const held = { bytes, stride: 16 };
-    const source = heldSource({ width: 4, height: 3, format: FORMATS[16].guid,
-        dpiX: 96, dpiY: 96 }, ()=>null, ()=>held);
     for (const mode of [4, 0x80000004, 0xffffffe5, 0x40b])
     {
         const width = mode & 1 ? 3 : 4;
         const height = mode & 1 ? 4 : 3;
         const rect = { x: 0, y: 0, width, height };
-        const target = await flippedSource(source, mode).copy(null, rect);
+        const target = turned(FORMATS[16], bytes, 16, { width: 4, height: 3 }, mode, rect);
         begin('WIC_FLIP', { ...rect, columns: 4, rows: 3, pitch: 16, from: 17, to: 17,
             mode, stride: width * 4, size: bytes.length });
         all.set(bytes, INPUT);

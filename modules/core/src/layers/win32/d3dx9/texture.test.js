@@ -12,7 +12,8 @@ import { openRunCache } from '../../../process/run-cache.js';
 import { cacheSpace } from '../../cache/module.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { D3DX_DEFAULT, D3DX_FROM_FILE, createTextureLoader } from './texture.js';
-import { FMT } from './pixels.js';
+import { FMT } from './formats.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { createTextureTools } from './texture-tools.js';
 import { deviceRig } from './device.fixture.js';
 import { writeDds } from './save-texture.fixture.js';
@@ -918,6 +919,7 @@ test('a cache loan outlives the source and its name without staging another file
     const at = textures.get(guest.u32(out)).data[0];
     assert.deepEqual([...memory.subarray(at, at + 4)], [1, 2, 3, 255]);
     assert.equal(images.look(key), null);
+    texelsOf(run).dispose();
     run.close();
 });
 
@@ -1107,12 +1109,15 @@ test('each native mip releases its decode before the next, generated mips reuse 
     async()=>{
         const { r, call } = exported({});
         const run = await trackedRun();
+        texelsOf(run);
+        const kept = run.count();
         const { place } = run;
-        /** @type {number[][]} */
+        /** What the loader keeps, beside what its texels are lent for a call.
+         * @type {number[][]} */
         const requests = [];
-        run.place = size=>{
-            requests.push([size, run.count()]);
-            return place(size);
+        run.place = (/** @type {number} */ size, /** @type {any} */ how)=>{
+            how?.name === 'texels' || requests.push([size, run.count() - kept]);
+            return place(size, how);
         };
         const guest = r.host.guest;
         guest.run = run;
@@ -1138,7 +1143,7 @@ test('each native mip releases its decode before the next, generated mips reuse 
         assert.deepEqual(colours, [0xf800, 0x001f, 0x001f, 0x001f, 0x001f]);
         assert.deepEqual(requests, [[1032, 0], [520, 1], [264, 1], [136, 2],
             [40, 3], [16, 4], [10, 5]]);
-        assert.equal(run.count(), 0);
+        assert.equal(run.count(), kept);
 
         const raw = dds([Array.from({ length: 64 }, (_, n)=>n)], 4);
         r.memory.set(raw, at);
@@ -1146,6 +1151,7 @@ test('each native mip releases its decode before the next, generated mips reuse 
             [r.device, at, raw.length, 4, 4, 3, 0, FMT.R5G6B5, 1, 0, 0, 0, 0, 0, out]), 0);
         assert.deepEqual(r.memory.subarray(at, at + raw.length), raw,
             'the input BGRA bytes are never a reusable plane');
+        texelsOf(run).dispose();
         run.close();
     });
 
@@ -1164,12 +1170,14 @@ test('a 64x64x8 BGRA volume converts directly into one RGB565 level in the run',
     view.setUint32(112, 0x200000, true);
     const { r, call } = exported({});
     const run = await trackedRun();
+    texelsOf(run);
+    const kept = run.count();
     const { place } = run;
     /** @type {number[]} */
     const sizes = [];
-    run.place = size=>{
-        sizes.push(size);
-        return place(size);
+    run.place = (/** @type {number} */ size, /** @type {any} */ how)=>{
+        how?.name === 'texels' || sizes.push(size);
+        return place(size, how);
     };
     const guest = r.host.guest;
     guest.run = run;
@@ -1184,11 +1192,12 @@ test('a 64x64x8 BGRA volume converts directly into one RGB565 level in the run',
     assert.deepEqual(sizes, [65536 + 8], 'one final level and its allocation link');
     assert.equal(r.view.getUint16(level.data, true), 0xf800);
     assert.equal(r.view.getUint16(level.data + 65534, true), 0xf800);
-    assert.equal(run.count(), 0);
+    assert.equal(run.count(), kept);
     r.memory[at + 128]++;
     run.place = size=>{ throw new NoRoom('volume', size, 'after'); };
     assert.equal(await call('D3DXCreateVolumeTextureFromFileInMemoryEx', request), 0x8007000e);
     assert.equal(guest.ptr(out), 0);
+    texelsOf(run).dispose();
     run.close();
 });
 
