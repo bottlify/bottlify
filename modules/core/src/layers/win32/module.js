@@ -5658,7 +5658,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     // The zone a URL is in: the .NET runtime asks it of each assembly.
-                    ...createSecurityManager({ guest,
+                    ...createSecurityManager({ guest, registry: com,
                         vtables: comVtables, makeObject: createComObject,
                         divergence: config?.divergence }),
                 }),
