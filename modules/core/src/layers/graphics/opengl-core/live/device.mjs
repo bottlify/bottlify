@@ -1321,8 +1321,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         end('a copy');
         transferOffset === 65536 && early('transfer parameters full');
         ends.length = 0;
-        const src = w[i] ? imageView(w[i], ends, deep)
-            : deep ? deepen(reader).depthRead : reader.surface.view;
+        // The window's colour is filtered, so what is loaded of it is its depth.
+        const src = w[i] ? imageView(w[i], ends, how > 1)
+            : how > 1 ? deepen(reader).depthRead : reader.surface.view;
         const dst = w[i+1] ? imageView(w[i+1], ends) : deep ? depthView : surface.view;
         destination.depthSlice = w[i+1] && spot.image.solid ? spot.layer : undefined;
         ends.forEach(note);

@@ -43,6 +43,24 @@ test('a device\'s passes, submits and writes are counted, and reach it as they w
     assert.deepEqual(made.map(([what])=>what),
         ['pass', 'pass', 'copy', 'submit', 'write', 'write', 'texture']);
     assert.deepEqual(made[4].slice(4), [0, 1 << 17]);
-    assert.match(told(), /^2 passes, 1 submits, 2 writeBuffer of 1\.0 MB, 1 writeTexture, 1 texel copies of 0\.5 MB;/);
+    assert.match(told(), new RegExp('^2 passes, 1 submits, 2 writeBuffer of 1\\.0 MB, 1 write'
+        + 'Texture, 1 texel copies of 0\\.5 MB, 0 shader modules and 0 pipelines;'));
     assert.match(told(), /sent before a frame's end: a reason 1; draws with an index past their vertices: an API 1; right and refused in Rust: a call 2$/);
+});
+
+test('what a device compiles is counted, made at once or later', async()=>{
+    /** @type {any[]} */
+    const asked = [];
+    const made = (/** @type {string} */ kind)=>(/** @type {any} */ descriptor)=>{
+        asked.push([kind, descriptor]);
+        return kind;
+    };
+    const device = { createShaderModule: made('module'), createRenderPipeline: made('now'),
+        createRenderPipelineAsync: made('later') };
+    const told = countWork(device);
+    assert.equal(device.createShaderModule(1), 'module');
+    assert.equal(device.createRenderPipeline(2), 'now');
+    assert.equal(device.createRenderPipelineAsync(3), 'later');
+    assert.deepEqual(asked, [['module', 1], ['now', 2], ['later', 3]]);
+    assert.match(told(), /, 1 shader modules and 2 pipelines;/);
 });

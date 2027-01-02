@@ -278,6 +278,8 @@ export function placeLending(run, stash = reservedOf(run)){
  *     much free it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
+ * @property {(address: number, length: number, kind: string) => number} lendKept  a lend of bytes
+ *     nobody writes before they are read: no page held, its frames kept until then; -1 as `lend`
  * @property {() => string} whyRefused  why `lend` answered -1 last
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
  *     range as runs of frames that lie together in the memory, an address and a length
@@ -349,6 +351,8 @@ export function placeLending(run, stash = reservedOf(run)){
  *     sent: a claim then waits for no lend not sent, which would never be read
  * @param {import('./read-back.js').Outside} [options.outside]  how a wait for the played side is
  *     made: what is lent stays, its pages held (`holdPages` pins their frames)
+ * @param {KeepRead} [options.keepRead]  the memory layer's: the frames of what is lent with no
+ *     page held stay in the memory until it is read. Without it they are to stay by themselves
  * @param {() => number} [options.clock]  the clock both threads read: with it and a place to
  *     (`lending.watch`), the longest waits for room are kept with what the played side did
  * @param {{ place: (bytes: number, options?: { name?: string }) => number,
@@ -358,7 +362,8 @@ export function placeLending(run, stash = reservedOf(run)){
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
     entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
-    clock, outside = wait=>wait(), run = null })
+    clock, outside = wait=>wait(), run = null,
+    keepRead = (address, length, _reader, lend, kind)=>lend(address, length, kind) })
 {
     const watch = clock && lending.watch !== undefined
         ? watchWaits(lending.memory, lending.watch, clock) : null;
@@ -813,7 +818,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         },
         look: null,
     };
-    return {
+    /** @type {Lender} */
+    const self = {
         lend(address, length, kind = 'other', ahead = false, stashed = false){
             if (length <= 0 || length > LEND_MOST)
             {
@@ -859,6 +865,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             return lend;
         },
+        lendKept: (address, length, kind)=>keepRead(address, length, reader, lendOpen, kind),
         whyRefused: ()=>whyRefused,
         pieces(address, length, pieces){
             pieces.clear();
@@ -969,6 +976,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 apart.forEach(({ at })=>run?.give(at));
                 apart = [];
                 giveRead();
+                // What it kept in the memory is let go of: it reads nothing now.
+                reader.look?.();
                 // The rings close after this one: until then the place is the lending's.
                 atEnd = figures();
             }
@@ -976,7 +985,17 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         watch,
         diagnostics: ()=>atEnd ?? figures(),
     };
+    /** `lend` of bytes whose frames are kept. @param {number} address @param {number} length
+     * @param {string} kind */
+    const lendOpen = (address, length, kind)=>self.lend(address, length, kind);
+    return self;
 }
+
+/**
+ * @typedef {(address: number, length: number, reader: PageReader,
+ *     lend: (address: number, length: number, kind: string) => number, kind: string) => number}
+ *     KeepRead  the memory layer's `keepRead`
+ */
 
 /** @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places

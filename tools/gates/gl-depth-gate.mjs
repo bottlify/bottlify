@@ -7,7 +7,8 @@
 /**
  * Depths as textures in the OpenGL renderer in Rust: given by the program in each of its formats,
  * whole and in part, between two draws of a frame, a stencil beside it; copied and blitted from
- * the window and a framebuffer object; compared with a coordinate by each of the eight functions.
+ * the window and a framebuffer object; compared with a coordinate by each of the eight functions;
+ * read back (4.3.2 and 6.1.4) from both and from an image, in each type, and shown as it was read.
  * Every pixel is held against the answer computed here from OpenGL 2.1 (3.8.5, 3.8.14):
  * JavaScript's renderer copies no depth and compares none outside GLSL.
  *
@@ -92,6 +93,19 @@ const offscreen = (depth, made)=>[
 ];
 const COPIED = [['glClear', COLOUR_BIT], ['glDisable', DEPTH_TEST]];
 
+const [PACK, UNPACK] = [0x88eb, 0x88ec];
+/** A depth read into a buffer, which is then given as an image of greys and shown.
+ * @param {any[]} read  the call, its place in the buffer last @param {number} type */
+const readBack = (read, type)=>[
+    ['glPixelStorei', 0xd05, 1], ['glGenBuffersARB', 1, { bytes: [0, 0, 0, 0] }],
+    ['glBindBufferARB', PACK, 9], ['glBufferDataARB', PACK, SIZE * SIZE * 4,
+        { bytes: new Array(SIZE * SIZE * 4).fill(0) }, 0x88e1], read,
+    ['glBindBufferARB', PACK, 0], ['glBindFramebuffer', FRAMEBUFFER, 0], ...COPIED,
+    ['glBindBufferARB', UNPACK, 9], ...bound(8),
+    ['glTexImage2D', TEXTURE_2D, 0, 0x1909, SIZE, SIZE, 0, 0x1909, type, 0],
+    ['glBindBufferARB', UNPACK, 0], ...SHOWN];
+const TYPES = { bytes: 0x1401, shorts: 0x1403, integers: 0x1405, floats: 0x1406 };
+
 /** What GL_NEVER and the seven after it say of a coordinate beside a depth. */
 const COMPARISONS = [()=>false, (/** @type {number} */ r, /** @type {number} */ d)=>r < d,
     (/** @type {number} */ r, /** @type {number} */ d)=>r === d,
@@ -151,6 +165,21 @@ export function cases(){
                 Uint32Array.from(RAMP, (_, k)=>k % 2 ? 7 : 3)))), ['glClear', COLOUR_BIT],
             ['glEnable', 0xb90], ['glStencilFunc', 0x202, 7, 255], ...quad(WHOLE, 0),
             ['glDisable', 0xb90], ['glBindFramebuffer', FRAMEBUFFER, 0], ...bound(3), ...SHOWN] },
+        ...Object.entries(TYPES).flatMap(([name, type])=>[
+            { name: `read from the window as ${name}`, at: stepAt,
+                calls: [...FRESH, ...STEPS, ...readBack(['glReadPixels', 0, 0, SIZE, SIZE,
+                    DEPTH_COMPONENT, type, 0], type)] },
+            { name: `an image read as ${name}`, at: ramp,
+                calls: [...FRESH, ...bound(1), RAMP_IMAGE, ...readBack(['glGetTexImage', TEXTURE_2D,
+                    0, DEPTH_COMPONENT, type, 0], type)] }]),
+        { name: 'read from a framebuffer object', at: stepAt,
+            calls: [...FRESH, ...offscreen(4, image(INTERNAL, FORMAT, TYPE, 0)),
+                ['glClear', COLOUR_BIT | DEPTH_BIT], ...STEPS, ...readBack(['glReadPixels', 0, 0,
+                    SIZE, SIZE, DEPTH_COMPONENT, TYPE, 0], TYPE)] },
+        { name: 'read from a part past the window\'s corner',
+            at: (x, y)=>(x < 5 && y < 4 ? stepAt(x + 11, y + 12) : 0),
+            calls: [...FRESH, ...STEPS, ...readBack(['glReadPixels', 11, 12, SIZE, SIZE,
+                DEPTH_COMPONENT, 0x1401, 0], 0x1401)] },
         ...COMPARISONS.map((holds, k)=>({ name: `compared by 0x${(0x200 + k).toString(16)}`,
             at: (/** @type {number} */ x, /** @type {number} */ y)=>
                 Number(holds(100 / 255, ramp(x, y))),

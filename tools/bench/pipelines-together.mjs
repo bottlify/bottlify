@@ -10,7 +10,9 @@
  * with the processor time of each thread of that process taken from /proc around it (Linux). Then
  * each arm once more under Chrome's own trace, for how long each step was and on how many threads.
  *
- *     node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3]
+ *     node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]
+ *
+ * `--card` opens a window and asks Chrome for Vulkan, which on Linux it gives a real card by.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
@@ -67,7 +69,8 @@ async function main(argv){
     const rounds = number(argv, '--rounds', 3);
     const server = await serveStatic({ sandboxDir: fileURLToPath(new URL('./', import.meta.url)),
         srcDir: fileURLToPath(new URL('../../modules/core/src/', import.meta.url)), coi: true });
-    const browser = await launchWithGpu().catch(async error=>{
+    const browser = await launchWithGpu(argv.includes('--card') ? { headed: true, hardware: true,
+        extraFlags: ['--enable-features=Vulkan', '--use-angle=vulkan'] } : {}).catch(async error=>{
         await server.close();
         throw error;
     });
