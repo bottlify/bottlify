@@ -43,15 +43,14 @@
 
 import { loseToRoom } from '../internal/lost-rooms.js';
 import {
-    commandSet, commandWord, placedRecords, walkWords, wordBase,
+    commandSet, commandWord, walkWords, wordBase,
 } from '../d3d8/commands.js';
 import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND, GL_RECORD_BYTES } from '../seam/block.js';
-import { BytePieces, ByteWindow } from '../internal/guest-span.js';
+import { ByteWindow, RunMarks } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
-import { indicesAsTheyLie } from './gpu-layout.js';
-import { indexKind } from './kept-ranges.js';
+import { RING_HANDED } from './kept-ranges.js';
 import { OTHER_NAMES, PROOFS, REPEATS } from './proofs.js';
 
 /** @param {number} word */
@@ -798,17 +797,19 @@ function indexElements(){
 }
 indexElements();
 
-/** What a run may write into of what is bound, a bit a kind, and the bits of each call by slot. */
+/** What a run may write into of what is bound, a bit a kind. */
 const WRITES = Object.freeze({ buffer: 1, texture: 2 });
-const WRITING = Uint8Array.from({ length: NAMES.length + 3 });
-function markWriting(){
-    for (const [name, { writes }] of Object.entries(TABLE))
+/** What the core is told of each call to play a run by (`play_ring`, ring_words.rs), by its slot: a
+ * bit a kind it writes into, and where the count of a draw by indices is among its arguments. */
+export const RING_WALK = Uint8Array.from({ length: NAMES.length + 3 });
+function markWalk(){
+    for (const [name, { writes, elements }] of Object.entries(TABLE))
     {
-        WRITING[GL_COMMANDS.commandSlot(name)] = writes === undefined ? 0
-            : WRITES[/** @type {keyof typeof WRITES} */ (writes)];
+        RING_WALK[GL_COMMANDS.commandSlot(name)] = (writes === undefined ? 0
+            : WRITES[/** @type {keyof typeof WRITES} */ (writes)]) | (elements?.count ?? 0) << 2;
     }
 }
-markWriting();
+markWalk();
 
 /**
  * What the engine's own context leaves to the one that draws of a run its routines had no
@@ -822,9 +823,22 @@ export const PASSED = {
         kind=>(bits & WRITES[/** @type {keyof typeof WRITES} */ (kind)]) !== 0)),
 };
 
-/** How a ring's elements draw names its indices by the program's address (`markRing`). */
-export const RING_KEPT = 1;
-export const RING_HANDED = 2;
+/**
+ * `RING_WALK` over two bits of what a run leaves to its twin, a table for each mix of kinds a run
+ * has written into, where that matters.
+ *
+ * @param {Uint8Array | Uint8Array[] | null} passed  one of `PASSED`, null where nothing is left
+ */
+export function ringTable(passed){
+    const all = Array.isArray(passed) ? passed : [passed];
+    const slots = RING_WALK.length;
+    const table = new Uint8Array(all.length * slots);
+    for (let at = 0; at < table.length; at++)
+    {
+        table[at] = RING_WALK[at % slots] << 2 | (all[Math.floor(at / slots)]?.[at % slots] ?? 0);
+    }
+    return table;
+}
 
 /**
  * The words of the shortest record whose indices are kept and named by address: of bytes, so
@@ -833,110 +847,17 @@ export const RING_HANDED = 2;
  * the engine's thread more than the bytes do: Doom 3's play is 4 to 6 % faster without
  * (roadmap/trade-offs.md). A list of 16 KB is dearer for the worker to take than to bind.
  */
-const KEPT_RECORD_WORDS = 512;
+export const KEPT_RECORD_WORDS = 512;
 
-/** Where `markRing`'s run lies. */
-const PLACED = { words: new Int32Array(0), at: 0 };
-const NO_INTS = new Int32Array(0);
+/** What a marked draw's record is read through (`playMarked`). */
+const MARKED_DRAW = lastingSpanWords();
 
-/**
- * The long elements draws of a ring's run whose copied indices are still the bytes at the
- * program's address, unwritten since `since` (`kept-ranges.js` stillAt), as pairs: word
- * offset, then `RING_KEPT` (both sides keep the range) or `RING_HANDED` (the copy goes with
- * the address). Only draws that may go as they lie are asked; the play decides by state.
- * @param {import('../internal/guest-span.js').ByteSource} records  whole records
- * @param {number} since @param {import('./kept-ranges.js').Keep | null | undefined} keep
- * @returns {{ draws: number[], count: number, written: number, writes: number }} the first
- *     `count` of `draws`; `written`: those written since; `writes`: `WRITES`; filled again
- */
-export function markRing(records, since, keep){
-    const draws = MARKED.draws;
-    MARKED.count = 0;
-    MARKED.written = 0;
-    // Not looked at: any of them.
-    MARKED.writes = keep ? 0 : WRITES.buffer | WRITES.texture;
-    if (!keep)
-    {
-        return MARKED;
-    }
-    const near = placedRecords(records, records.byteLength, PLACED) ? null
-        : WALKED.of(/** @type {import('../internal/guest-span.js').GuestSpan} */ (records));
-    const placed = PLACED.words;
-    const all = near ?? placed;
-    const base = near ? 0 : PLACED.at;
-    const words = Math.floor(records.byteLength / 4);
-    for (let at = 0; at < words;)
-    {
-        // In their order: the words are copied from the one asked for on (`SpanWords`).
-        const slot = near ? near.at(at) : placed[base + at];
-        const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
-        if (length === 0 || at + length > words)
-        {
-            break;
-        }
-        MARKED.writes |= WRITING[slot];
-        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
-        const elements = entry?.elements;
-        if (entry && elements)
-        {
-            const args = base + at + HEADER;
-            const count = commandWord(all, args + elements.count) | 0;
-            const type = commandWord(all, args + elements.type) >>> 0;
-            const address = commandWord(all, args + elements.indices) >>> 0;
-            // 16- or 32-bit indices, by `indicesAsTheyLie`.
-            const bytes = count > 0 ? count * (type === GL.UNSIGNED_INT ? 4 : 2) : 0;
-            const how = indicesAsTheyLie(commandWord(all, args) >>> 0, type, address, false,
-                false, null) && bytes > 0 && (length - HEADER - entry.args) * 4 >= bytes
-                ? keep.stillAt(indexKind(type), address, bytes, since) : null;
-            if (how === 'written')
-            {
-                MARKED.written++;
-            }
-            else if (how)
-            {
-                // Written over rather than emptied: an emptied list gives back its room.
-                draws[MARKED.count++] = at;
-                draws[MARKED.count++] = how === 'kept' ? RING_KEPT : RING_HANDED;
-            }
-        }
-        at += length;
-    }
-    PLACED.words = NO_INTS;
-    return MARKED;
-}
-
-/** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = lastingSpanWords();
-const PIECES = lastingSpanWords();
-
-/** `markRing`'s answer, its own. */
-const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0,
-    writes: 0 };
+/** The marks of each run being played, one made inside another's call having its own. */
+const RUN = { marks: [new RunMarks()], playing: 0 };
 
 /**
- * `playRing`'s own run, filled again by each: its pieces, and each kept draw's whole record
- * by its piece (offset, end, in words). The run's call takes the pieces' bytes as it is made -
- * the wire copies them, a context here reads them - and keeps none of them.
- */
-const RUN = {
-    pieces: new BytePieces(NO_RECORDS, new Uint32Array(64), new Uint8Array(32), 0),
-    /** @type {number[]} */
-    whole: [],
-    /** @type {import('../internal/guest-span.js').ByteSource} */
-    records: NO_RECORDS,
-    playing: 0,
-    /** A kept draw's whole record, for a play that makes it from its copy. */
-    copies: {
-        /** @param {number} piece */
-        record: piece=>RUN.records.subarray(RUN.whole[piece * 2] * 4,
-            RUN.whole[piece * 2 + 1] * 4),
-    },
-};
-
-/**
- * Plays a run of a context's ring as one `commands` call, which a remote context sends whole.
- * A draw still at the program's address (`markRing`) is a marked piece named by address, its
- * copy left out where both sides keep it; one `ringByAddress` refuses is made from its record.
+ * Plays a run of a context's ring as one `commands` call, which a remote context sends whole, its
+ * long lists of indices marked as it is played here (`RunMarks`).
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records  whole
  * @param {number} since  `keptLooks` before the ring was last read: every record is newer
  * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
@@ -944,209 +865,114 @@ const RUN = {
  * @returns {number}  the calls made
  */
 export function playRing(context, records, since, named, passed = null){
-    // A direct WASM context consumes the complete, ordered copy. It has
-    // neither a recording twin nor any need for address-only wire cuts.
+    // A direct WASM context has no twin to be told.
     if ('takeRing' in context)
     {
         return context.takeRing(records);
     }
-    RUN.playing++;
+    context.leaves(passed, since, named);
+    const marks = RUN.marks[RUN.playing++] ??= new RunMarks();
+    marks.count = 0;
     try
     {
-        return ringRun(context, records, since, named, passed);
+        return context.commands(records, marks);
     }
     finally
     {
         RUN.playing--;
-        // Nothing of the run is held past it.
-        if (RUN.playing === 0)
-        {
-            RUN.pieces.records = NO_RECORDS;
-            RUN.records = NO_RECORDS;
-        }
     }
 }
 
 /**
- * `RUN.copies` of a nested run. Apart from `ringRun`: the closure there had every run make a
- * scope for it.
- *
- * @param {import('../internal/guest-span.js').ByteSource} records
- * @param {number[]} whole  as `RUN`'s
- */
-const copiesOf = (records, whole)=>({
-    /** @param {number} piece */
-    record: piece=>records.subarray(whole[piece * 2] * 4, whole[piece * 2 + 1] * 4),
-});
-
-/**
- * `playRing`'s run.
- *
+ * Makes a ring's run: a marked draw takes its list into the ranges both sides keep, at its turn.
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
- * @param {number} since @param {{ kept: number, handed: number, written: number }} named
- * @param {Uint8Array | Uint8Array[] | null} passed
- */
-function ringRun(context, records, since, named, passed){
-    const marked = context.ringMarks(records, since);
-    context.leaves(Array.isArray(passed) ? passed[marked.writes] : passed);
-    named.written += marked.written;
-    const draws = marked.draws;
-    const marks = marked.count;
-    // At most a piece before each draw, the draw's, and one after the last.
-    const most = marks + 1;
-    // Its own while it is the only run: a run made inside another (a call that drains a ring)
-    // has lists of its own.
-    const nested = RUN.playing > 1;
-    const pieces = nested ? new BytePieces(records, new Uint32Array(most * 2),
-        new Uint8Array(most), 0) : RUN.pieces;
-    if (pieces.marks.length < most)
-    {
-        pieces.cuts = new Uint32Array(most * 4);
-        pieces.marks = new Uint8Array(most * 2);
-    }
-    pieces.records = records;
-    const cuts = pieces.cuts;
-    const kinds = pieces.marks;
-    if (marks === 0)
-    {
-        cuts[0] = 0;
-        cuts[1] = records.byteLength;
-        kinds[0] = 0;
-        pieces.count = 1;
-        return context.commands(pieces, null);
-    }
-    const all = walkWords(records, WALKED);
-    const base = wordBase(records);
-    const words = records.byteLength >>> 2;
-    /** @type {number[]} */
-    const whole = nested ? [] : RUN.whole;
-    let count = 0;
-    let from = 0;
-    for (let i = 0; i < marks; i += 2)
-    {
-        const at = draws[i];
-        const how = draws[i + 1];
-        const end = at + (commandWord(all, base + at + 1) >>> 2);
-        if (at > from)
-        {
-            kinds[count] = 0;
-            cuts[count * 2] = from * 4;
-            cuts[count * 2 + 1] = at * 4;
-            count++;
-        }
-        kinds[count] = how;
-        cuts[count * 2] = at * 4;
-        if (how === RING_KEPT)
-        {
-            named.kept++;
-            const entry = /** @type {import('../d3d8/commands.js').CommandEntry} */ (
-                ELEMENTS[commandWord(all, base + at)]);
-            whole[count * 2] = at;
-            whole[count * 2 + 1] = end;
-            cuts[count * 2 + 1] = (at + HEADER + entry.args) * 4;
-        }
-        else
-        {
-            named.handed++;
-            cuts[count * 2 + 1] = end * 4;
-        }
-        count++;
-        from = end;
-    }
-    if (from < words)
-    {
-        kinds[count] = 0;
-        cuts[count * 2] = from * 4;
-        cuts[count * 2 + 1] = records.byteLength;
-        count++;
-    }
-    pieces.count = count;
-    if (nested)
-    {
-        return context.commands(pieces, copiesOf(records, whole));
-    }
-    RUN.records = records;
-    return context.commands(pieces, RUN.copies);
-}
-
-/**
- * Makes a ring's run as `playRing` gives it, the same on either side.
- * @param {any} context
- * @param {BytePieces} pieces  each marked 0, `RING_KEPT` or `RING_HANDED`
- * @param {{ record: (piece: number) => import('../internal/guest-span.js').ByteSource } | null}
- *     copies  a kept draw's whole record
- * @param {(name: string, hr: number) => void} refused
+ * @param {RunMarks | null} marks @param {(name: string, hr: number) => void} refused
  * @param {Uint8Array | null} [passed]  by slot, the calls this side leaves to its twin
+ * @param {number} [from] @param {number} [to]  where in the records the run lies, in bytes
  * @returns {number} how many calls were made
  */
-export function playPieces(context, pieces, copies, refused, passed = null){
+export function playMarked(context, records, marks, refused, passed = null, from = 0,
+    to = records.byteLength)
+{
     let made = 0;
-    const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
-    // The words and where the first lies in them are asked together: a span read by its place
-    // begins past the first of its memory's. A walker of its own where a run is made inside
-    // another, which walks its words on after it.
-    const all = walkWords(records, RUN.playing > 1 ? new SpanWords() : PIECES);
-    const first = wordBase(records);
-    for (let piece = 0; piece < pieces.count; piece++)
+    let at = from;
+    for (let k = 0; k < (marks?.count ?? 0); k++)
     {
-        const from = base + cuts[cutsAt + piece * 2];
-        const to = base + cuts[cutsAt + piece * 2 + 1];
-        const how = marks[marksAt + piece];
-        if (how !== RING_KEPT && how !== RING_HANDED)
+        const { words, at: first } = /** @type {RunMarks} */ (marks);
+        const start = from + words[first + k * 2] * 4;
+        if (start > at)
         {
-            made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to,
+            made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, at, start,
                 passed);
-            continue;
         }
-        const at = first + (from >>> 2);
-        const entry = ELEMENTS[commandWord(all, at)];
-        const elements = entry?.elements;
-        if (!entry || !elements || ((to - from) >>> 2) < HEADER + entry.args)
+        at = start + drawMarked(context, records, start, to, words[first + k * 2 + 1], refused,
+            passed);
+        if (at === start)
         {
-            refused('commands', 0);
-            break;
+            return made;
         }
-        if (!context.ringByAddress(commandWord(all, at + HEADER) >>> 0,
-            commandWord(all, at + HEADER + elements.type) >>> 0,
-            commandWord(all, at + HEADER + elements.indices) >>> 0))
-        {
-            made += how === RING_HANDED
-                ? GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to)
-                : GL_COMMANDS.runCommands(context,
-                    /** @type {NonNullable<typeof copies>} */ (copies).record(piece), NO_OBJECTS,
-                    refused);
-            continue;
-        }
-        AT_ADDRESS.records = records;
-        AT_ADDRESS.from = from;
-        AT_ADDRESS.all = all;
-        AT_ADDRESS.at = at;
-        AT_ADDRESS.bytes = how === RING_HANDED ? to - from - (HEADER + entry.args) * 4 : 0;
-        AT_ADDRESS.arguments = entry.args;
-        AT_ADDRESS.handed = how === RING_HANDED;
-        try
-        {
-            // The list of kept ranges is both sides': what is handed is taken here, whatever
-            // becomes of the draw, which the engine leaves to its twin.
-            AT_ADDRESS.taken = context.keepRing(
-                commandWord(all, at + HEADER + elements.count) | 0,
-                commandWord(all, at + HEADER + elements.type) >>> 0,
-                commandWord(all, at + HEADER + elements.indices) >>> 0,
-                AT_ADDRESS.handed ? records : undefined, dataOf());
-            if (passed === null)
-            {
-                /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
-            }
-        }
-        catch (e){
-            loseToRoom(e);
-        }
-        AT_ADDRESS.taken = AT_INDICES.taken = null;
-        AT_ADDRESS.records = NO_RECORDS;
-        AT_ADDRESS.all = NO_WORDS;
-        AT_INDICES.copy = undefined;
-        AT_PART.source = NO_RECORDS;
         made++;
     }
-    return made;
+    return at < to ? made + GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, at, to,
+        passed) : made;
+}
+
+/**
+ * A marked draw made by the program's address, or from its record where that is not how this state
+ * has it.
+ *
+ * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
+ * @param {number} from  its first byte @param {number} to  the run's end @param {number} how
+ * @param {(name: string, hr: number) => void} refused @param {Uint8Array | null} passed
+ * @returns {number}  its bytes, 0 where it is no such draw
+ */
+function drawMarked(context, records, from, to, how, refused, passed){
+    // A walker of its own where a run is made inside another, which walks its words on after it.
+    const all = walkWords(records, RUN.playing > 1 ? new SpanWords() : MARKED_DRAW);
+    const at = wordBase(records) + (from >>> 2);
+    const entry = ELEMENTS[commandWord(all, at)];
+    const elements = entry?.elements;
+    const bytes = commandWord(all, at + 1);
+    if (!entry || !elements || bytes < (HEADER + entry.args) * 4 || from + bytes > to)
+    {
+        refused('commands', 0);
+        return 0;
+    }
+    if (!context.ringByAddress(commandWord(all, at + HEADER) >>> 0,
+        commandWord(all, at + HEADER + elements.type) >>> 0,
+        commandWord(all, at + HEADER + elements.indices) >>> 0))
+    {
+        GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, from + bytes);
+        return bytes;
+    }
+    AT_ADDRESS.records = records;
+    AT_ADDRESS.from = from;
+    AT_ADDRESS.all = all;
+    AT_ADDRESS.at = at;
+    AT_ADDRESS.bytes = how === RING_HANDED ? bytes - (HEADER + entry.args) * 4 : 0;
+    AT_ADDRESS.arguments = entry.args;
+    AT_ADDRESS.handed = how === RING_HANDED;
+    try
+    {
+        // The list of kept ranges is both sides': what is handed is taken here, whatever
+        // becomes of the draw, which the engine leaves to its twin.
+        AT_ADDRESS.taken = context.keepRing(
+            commandWord(all, at + HEADER + elements.count) | 0,
+            commandWord(all, at + HEADER + elements.type) >>> 0,
+            commandWord(all, at + HEADER + elements.indices) >>> 0,
+            AT_ADDRESS.handed ? records : undefined, dataOf());
+        if (passed === null)
+        {
+            /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+        }
+    }
+    catch (e){
+        loseToRoom(e);
+    }
+    AT_ADDRESS.taken = AT_INDICES.taken = null;
+    AT_ADDRESS.records = NO_RECORDS;
+    AT_ADDRESS.all = NO_WORDS;
+    AT_INDICES.copy = undefined;
+    AT_PART.source = NO_RECORDS;
+    return bytes;
 }

@@ -14,7 +14,7 @@ import { createReader, OP } from '../../modules/core/src/layers/graphics/remote/
 import { RUST_APIS } from '../../modules/core/src/layers/graphics/remote/apis.js';
 import { playedOpengl } from '../../modules/core/src/layers/graphics/remote/opengl.js';
 import { createOpenglRoot } from '../../modules/core/src/layers/graphics/opengl/root.js';
-import { GL_COMMANDS, RING_KEPT } from '../../modules/core/src/layers/graphics/opengl/commands.js';
+import { GL_COMMANDS } from '../../modules/core/src/layers/graphics/opengl/commands.js';
 import { createGpuRenderer } from '../../modules/core/src/layers/graphics/opengl/gpu.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 
@@ -33,31 +33,24 @@ const names = new Map(Object.keys(GL_COMMANDS.COMMANDS).map(name=>
     [GL_COMMANDS.commandSlot(name), name]));
 
 /**
- * A kept draw has its original length in the header, but the indices aren't on the wire.
- * @param {any} pieces @param {(name: string)=>void} add
+ * @param {Uint8Array} records @param {(name: string)=>void} add
  * @param {(name: string, view: DataView, at: number, length: number)=>void} [observe]
+ * @param {number} [from] @param {number} [to]  where the run lies in them
  */
-export function countRing(pieces, add, observe){
-    const { records, base, cuts, cutsAt, marks, marksAt, count } = pieces;
+export function countRing(records, add, observe, from = 0, to = records.byteLength){
     const words = new DataView(records.buffer, records.byteOffset, records.byteLength);
-    for (let piece = 0; piece < count; piece++)
+    for (let at = from; at < to;)
     {
-        const first = cutsAt + piece * 2;
-        const end = base + cuts[first + 1];
-        for (let at = base + cuts[first]; at < end;)
+        const slot = words.getUint32(at, true);
+        const name = names.get(slot);
+        const length = words.getUint32(at + 4, true);
+        if (!name || length < 8 || length % 4 || at + length > to)
         {
-            const slot = words.getUint32(at, true);
-            const name = names.get(slot);
-            const length = marks[marksAt + piece] === RING_KEPT ? end - at
-                : words.getUint32(at + 4, true);
-            if (!name || length < 8 || length % 4 || at + length > end)
-            {
-                throw new Error(`unrecognised GL record: slot ${slot}, length ${length}`);
-            }
-            add(name);
-            observe?.(name, words, at, length);
-            at += length;
+            throw new Error(`unrecognised GL record: slot ${slot}, length ${length}`);
         }
+        add(name);
+        observe?.(name, words, at, length);
+        at += length;
     }
 }
 
@@ -90,7 +83,7 @@ export async function playGL(chunks, { mode, settle, begin, end, observe }){
                 {
                     if (call.m === 'commands')
                     {
-                        countRing(call.a[0], add, observe);
+                        countRing(call.a[0], add, observe, call.a[2], call.a[3]);
                     }
                     else if (/^gl[A-Z]/.test(call.m))
                     {

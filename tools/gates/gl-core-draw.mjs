@@ -163,9 +163,7 @@ export async function buildProbe(device){
     const b = await prepare(device, data);
     let used = 0;
     let calls = 0;
-    const records = new Uint8Array(memory.buffer, base + INPUT, 0);
-    const pieces = { records, base: 0, cuts: new Uint32Array(2), marks: new Uint8Array(1),
-        cutsAt: 0, marksAt: 0, count: 1 };
+    let records = new Uint8Array(memory.buffer, base + INPUT, 0);
     /** @param {string} name @param {number[]} args */
     function record(name, ...args){
         // Those a program does not give - a draw's vertices, which the guest may carry - are 0.
@@ -180,11 +178,10 @@ export async function buildProbe(device){
         calls++;
     }
     function seal(){
-        pieces.records = new Uint8Array(memory.buffer, base + INPUT, used * 4);
-        pieces.cuts[1] = used * 4;
+        records = new Uint8Array(memory.buffer, base + INPUT, used * 4);
     }
     function runA(){
-        if (a.gl.commands(pieces, null) !== calls)
+        if (a.gl.commands(records, null) !== calls)
         {
             throw new Error('incomplete GL ring');
         }
@@ -478,7 +475,7 @@ export async function projection(){
     }
     /** @param {any} batch */
     function runA(batch){
-        if (gl.commands(batch, null) !== batch.calls)
+        if (gl.commands(batch.records, null) !== batch.calls)
         {
             throw new Error('incomplete state replay');
         }
@@ -515,9 +512,7 @@ export async function projection(){
         const at = glRun.place(size);
         new Uint32Array(memory.buffer, at, words.length).set(words);
         const batch = { records: new Uint8Array(memory.buffer, at, size), at, calls,
-            words: words.length, base: 0, cuts: new Uint32Array([0, size]),
-            marks: new Uint8Array(1),
-            cutsAt: 0, marksAt: 0, count: 1 };
+            words: words.length };
         batches.push(batch);
         runA(batch);
         runB(batch);

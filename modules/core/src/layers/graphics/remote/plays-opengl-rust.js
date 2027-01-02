@@ -14,5 +14,6 @@ export { compressedDigest, compressedDigests, imageDigests, pixelDigests }
     from '../opengl/texel-digests.js';
 
 /** The played device of a root, by its API. @type {Record<string, (services: any) => any>} */
+// cold: once a device.
 export const PLAY = { opengl: services=>rustPlayer({ ...services, translator: FILE }, openglRust,
     createDevice) };

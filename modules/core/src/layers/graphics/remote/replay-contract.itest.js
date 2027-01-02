@@ -2374,102 +2374,205 @@ test('Direct3D 9 and 8: runs of the command ring that bind objects and draw play
     });
 });
 
-/** What it does between two draws: a lock of each kind, and a move to a storage nobody reads. */
-const LOCKED = /** @type {const} */ (['append', 'append', 'append', 'discard', 'plain', 'move']);
-for (const seed of [1, 2, 3, 4])
-{
-    test('Direct3D 9: a dynamic buffer locked with DISCARD, with NOOVERWRITE, with neither and'
-        + ' moved between the draws of the ring\'s runs is drawn as it was at each, with the twin'
-        + ` playing nothing till it must, seed ${seed}`, async()=>{
-        // Beside the way that lends: what no draw reads of a buffer is another's to send or not.
-        assert.deepEqual(await divergences(9, async run=>{
-            const roll = seeded(seed);
-            const { device } = await device9(run);
-            const quads = 8;
-            /** @type {{ buffer?: any }} */
-            const out = {};
-            await run.call('CreateVertexBuffer', ()=>device.CreateVertexBuffer(
-                4 * quads * STRIDE, D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, FVF_LIT,
-                D3DPOOL.DEFAULT, out), [out]);
-            const { buffer } = out;
-            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
-            await run.call('SetRenderState LIGHTING',
-                ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
-            /** Storages it is not on, the one it left first. @type {number[]} */
-            const spare = [];
-            /** Those a draw the twin has to make may read. @type {Set<number>} */
-            const read = new Set();
-            buffer.renamed = (/** @type {number} */ left)=>{
-                read.add(left);
-                run.on.whenRead(left, ()=>void read.delete(left));
-                spare.push(left);
-            };
-            for (const name of ['one', 'two'])
+/** What it does between two draws: a lock of each kind, and a move to a storage nobody reads: by a
+ * record of the ring, as the guest's routine makes it, or by a call between two runs, as the host
+ * does. Or one of those storages is given back, and another had. */
+const LOCKED = /** @type {const} */ (['append', 'append', 'append', 'discard', 'plain', 'move',
+    'move', 'moved here', 'moved here', 'given back']);
+
+/**
+ * A dynamic buffer written and drawn from in the ring's runs, the twin playing nothing till it
+ * must.
+ *
+ * @param {ReturnType<typeof runner>} run @param {8 | 9} version @param {number} seed
+ * @returns {Promise<number[]>}  the quads drawn in their order, by their colour (`writeVertices`)
+ */
+async function lockedAndMoved(run, version, seed){
+    /** @type {number[]} */
+    const drawn = [];
+    /** What lies at each quad of each storage, by its address. @type {Map<number, number>} */
+    const there = new Map();
+    const roll = seeded(seed);
+    const { device } = version === 8 ? await device8(run) : await device9(run);
+    const slot = version === 8 ? D3D8_COMMANDS.commandSlot : commandSlot;
+    const quads = 8;
+    /** @type {{ buffer?: any }} */
+    const out = {};
+    await run.call('CreateVertexBuffer', ()=>device.CreateVertexBuffer(
+        4 * quads * STRIDE, D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, FVF_LIT,
+        D3DPOOL.DEFAULT, out), [out]);
+    const { buffer } = out;
+    await run.call('SetFVF', ()=>(version === 8 ? device.SetVertexShader(FVF_LIT)
+        : device.SetFVF(FVF_LIT)));
+    await run.call('SetRenderState LIGHTING',
+        ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
+    /** Storages it is not on, the one it left first. @type {number[]} */
+    const spare = [];
+    /** Those a draw the twin has to make may read. @type {Set<number>} */
+    const read = new Set();
+    buffer.renamed = (/** @type {number} */ left)=>{
+        read.add(left);
+        run.on.whenRead(left, ()=>void read.delete(left));
+        spare.push(left);
+    };
+    for (const name of ['one', 'two'])
+    {
+        await run.call(`AddStorage ${name}`, ()=>spare.push(buffer.AddStorage()));
+    }
+    let colour = 3;
+    let next = 0;
+    for (let frame = 0; frame < 3; frame++)
+    {
+        // At one go: the twin plays nothing but what something here waits for.
+        await run.call('BeginScene', ()=>device.BeginScene());
+        await run.call(`frame ${frame}`, ()=>{
+            for (let step = 0; step < 30; step++)
             {
-                await run.call(`AddStorage ${name}`, ()=>spare.push(buffer.AddStorage()));
-            }
-            let colour = 3;
-            let next = 0;
-            for (let frame = 0; frame < 3; frame++)
-            {
-                // At one go: the twin plays nothing but what something here waits for.
-                await run.call(`frame ${frame}`, ()=>{
-                    for (let step = 0; step < 30; step++)
+                let how = LOCKED[roll(LOCKED.length)];
+                how = how === 'append' && next === quads || step === 0 ? 'discard' : how;
+                if (how === 'given back')
+                {
+                    const at = spare.findIndex(one=>!read.has(one));
+                    if (at >= 0 && buffer.DropStorage(spare[at]))
                     {
-                        let how = LOCKED[roll(LOCKED.length)];
-                        how = how === 'append' && next === quads || step === 0 ? 'discard' : how;
-                        /** @type {number[]} */
-                        const words = [];
-                        let { base } = buffer;
-                        if (how === 'move')
-                        {
-                            base = /** @type {number} */ (spare.shift());
-                            // As the guest's routine finds it, or the host waits.
-                            for (let n = 0; n < 50 && read.has(base); n++)
-                            {
-                                run.on.playAll();
-                            }
-                            assert.ok(!read.has(base));
-                            words.push(...record(commandSlot('Buffer.Rename'), [0x1000, base]));
-                        }
-                        else
-                        {
-                            const first = how === 'append' ? next : 0;
-                            buffer.Lock(4 * first * STRIDE, how === 'append' ? 4 * STRIDE : 0, {},
-                                { append: D3DLOCK.NOOVERWRITE, discard: D3DLOCK.DISCARD,
-                                    plain: 0 }[how]);
-                        }
-                        // One quad appended, or the whole buffer anew.
-                        const all = how !== 'append';
-                        for (let quad = all ? 0 : next; quad < (all ? quads : next + 1); quad++)
-                        {
-                            writeVertices(run, base + 4 * quad * STRIDE, ++colour);
-                        }
-                        words.length === 0 && buffer.Unlock();
-                        const draws = all ? 1 + roll(3) : 1;
-                        const from = all ? 0 : next;
-                        next = from + draws;
-                        words.push(...record(commandSlot('SetStreamSource'), [0, 0x1000, 0,
-                            STRIDE]));
-                        for (let quad = from; quad < next; quad++)
-                        {
-                            words.push(...record(commandSlot('DrawPrimitive'),
-                                [D3DPT.TRIANGLESTRIP, 4 * quad, 2]));
-                        }
-                        run.on.commands(device, new Uint8Array(new Uint32Array(words).buffer),
-                            how === 'move' ? [buffer, buffer] : [buffer]);
+                        spare.splice(at, 1, buffer.AddStorage());
                     }
-                    return 0;
-                });
-                await run.call('Present', ()=>device.Present());
-                await run.call('idle', ()=>device.idle());
-                await run.look(`frame ${frame}`);
+                    continue;
+                }
+                /** @type {number[]} */
+                const words = [];
+                let { base } = buffer;
+                if (how === 'move' || how === 'moved here')
+                {
+                    base = /** @type {number} */ (spare.shift());
+                    // As the guest's routine finds it, or the host waits.
+                    for (let n = 0; n < 50 && read.has(base); n++)
+                    {
+                        run.on.playAll();
+                    }
+                    assert.ok(!read.has(base));
+                    how === 'move' ? words.push(...record(slot('Buffer.Rename'),
+                        [0x1000, base])) : buffer.Rename(base);
+                }
+                if (how !== 'move')
+                {
+                    const first = how === 'append' ? next : 0;
+                    buffer.Lock(4 * first * STRIDE, how === 'append' ? 4 * STRIDE : 0, {},
+                        { append: D3DLOCK.NOOVERWRITE, discard: D3DLOCK.DISCARD,
+                            plain: 0, 'moved here': D3DLOCK.DISCARD }[how]);
+                }
+                // One quad appended, or the whole buffer anew.
+                const all = how !== 'append';
+                for (let quad = all ? 0 : next; quad < (all ? quads : next + 1); quad++)
+                {
+                    writeVertices(run, base + 4 * quad * STRIDE, ++colour);
+                    there.set(base + 4 * quad * STRIDE, colour);
+                }
+                words.length === 0 && buffer.Unlock();
+                const draws = all ? 1 + roll(3) : 1;
+                const from = all ? 0 : next;
+                next = from + draws;
+                words.push(...record(slot('SetStreamSource'), [0, 0x1000,
+                    ...version === 8 ? [] : [0], STRIDE]));
+                for (let quad = from; quad < next; quad++)
+                {
+                    drawn.push(/** @type {number} */ (there.get(base + 4 * quad * STRIDE)));
+                    words.push(...record(slot('DrawPrimitive'),
+                        [D3DPT.TRIANGLESTRIP, 4 * quad, 2]));
+                }
+                run.on.commands(device, new Uint8Array(new Uint32Array(words).buffer),
+                    how === 'move' ? [buffer, buffer] : [buffer]);
             }
-            await run.call('Release buffer', ()=>buffer.release());
-            await run.call('Release', ()=>device.release());
-            await run.look('end');
-        }, ['ring, draws in place'], {}, 'ring, in place'), []);
-    });
+            return 0;
+        });
+        await run.call('EndScene', ()=>device.EndScene());
+        await run.call('Present', ()=>device.Present(null, null, 0, null));
+        await run.call('idle', ()=>device.idle());
+        await run.look(`frame ${frame}`);
+    }
+    await run.call('Release buffer', ()=>buffer.release());
+    await run.call('Release', ()=>device.release());
+    await run.look('end');
+    return drawn;
+}
+
+/**
+ * The quads the GPU draws, by the colour of the vertices it has as the draw is submitted: what it
+ * draws from, whoever brought it there, and no more of a device than that.
+ *
+ * @param {any} gpu @returns {number[]}  filled as it goes, a quad drawn on from counted once
+ */
+function quadsOf(gpu){
+    /** @type {number[]} */
+    const quads = [];
+    let seen = 0;
+    /** @type {any} */
+    let [vertices, indices] = [null, null];
+    /** @param {number} vertex */
+    const corner = vertex=>{
+        const { bytes } = vertices.buffer;
+        const word = new DataView(bytes.buffer, bytes.byteOffset).getUint32(
+            (vertices.offset ?? 0) + vertex * STRIDE + 12, true);
+        const quad = Math.floor((word - 0xff102030 >>> 0) / 0x010203);
+        quads.at(-1) === quad || quads.push(quad);
+    };
+    const { reset } = gpu;
+    gpu.reset = ()=>{
+        seen = 0;
+        reset();
+    };
+    const submit = gpu.queue.submit.bind(gpu.queue);
+    gpu.queue.submit = (/** @type {any} */ buffers)=>{
+        const answer = submit(buffers);
+        for (; seen < gpu.calls.length; seen++)
+        {
+            const call = gpu.calls[seen];
+            vertices = call.op === 'setVertexBuffer' && call.slot === 0 ? call : vertices;
+            indices = call.op === 'setIndexBuffer' ? call : indices;
+            const [count, , first = 0, from = 0] = call.args ?? [];
+            for (let k = 0; k < count && call.op === 'draw'; k++)
+            {
+                corner(first + k);
+            }
+            for (let k = 0; k < count && call.op === 'drawIndexed'; k++)
+            {
+                const { bytes } = indices.buffer;
+                const wide = indices.format === 'uint32';
+                const view = new DataView(bytes.buffer, bytes.byteOffset + (indices.offset ?? 0));
+                corner(from + (wide ? view.getUint32((first + k) * 4, true)
+                    : view.getUint16((first + k) * 2, true)));
+            }
+        }
+        return answer;
+    };
+    return quads;
+}
+
+for (const version of /** @type {const} */ ([8, 9]))
+{
+    for (const seed of [1, 2, 3, 4, 5, 6])
+    {
+        test(`Direct3D ${version}: a dynamic buffer locked with DISCARD, with NOOVERWRITE, with`
+            + ' neither, and moved by the ring and by the host between the draws of its runs is'
+            + ` drawn by the core in Rust as the program had it at each, seed ${seed}`, async()=>{
+            for (const way of WAYS)
+            {
+                const run = runner(await rig(version, way, { rustTwin: true, reuse: true }));
+                try
+                {
+                    const quads = quadsOf(run.on.gpu);
+                    const drawn = await lockedAndMoved(run, version, seed);
+                    const once = drawn.filter((quad, at)=>quad !== drawn[at - 1]);
+                    assert.deepEqual([...run.on.losses, ...run.on.gpu.errors], []);
+                    assert.deepEqual(quads, once, way);
+                }
+                finally
+                {
+                    run.on.close();
+                }
+            }
+        });
+    }
 }
 
 test('Direct3D 9: the filters StretchRect takes in the guest are those the device takes', async()=>{

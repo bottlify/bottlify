@@ -48,7 +48,7 @@ test('TEXM3x2DEPTH divides the first dot by the second and writes one for zero',
             const { length, meta, text } = compile([0xffff0100 + minor, ...words.slice(1)], layout);
             assert.ok(length > 0, 'compile_shader returned ' + length);
             assert.deepEqual([...meta.slice(0, 4)], [0, 1, 4, 0x10001]);
-            assert.equal(meta[8], 0x200);
+            assert.equal(meta[8], 0x180200);
             assert.equal(meta[40], 0b11100);
             assert.ok(meta[6] & (1 << (84 - 64)));
             assert.match(text, /@builtin\(frag_depth\) depth:f32/);
@@ -67,7 +67,7 @@ test('depth consumes its row, leaving normal texture matrix instructions indepen
     assert.ok(text.includes('saturate(row3/last)'));
     assert.ok(text.includes('let s0=vec4f(row9,last,0.0,0.0);'));
     assert.ok(text.includes('textureSample(tex3,samp3,s0.xy)'));
-    assert.deepEqual([...meta.slice(8, 8 + meta[1])], [0x200, 0x203]);
+    assert.deepEqual([...meta.slice(8, 8 + meta[1])], [0x180200, 0x180203]);
 });
 
 test('depth preserves the original destination and each source modifier', ()=>{

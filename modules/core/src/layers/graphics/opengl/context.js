@@ -90,7 +90,7 @@ import {
     LEGACY_CALLS_IN_BEGIN, LEGACY_CALLS_NOT_COMPILED, installLegacyCalls,
 } from './context-legacy.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
-import { playPieces } from './commands.js';
+import { playMarked } from './commands.js';
 
 /** The words of `GL_BOUND` by their places among them, the first at 0. */
 const BOUND = /** @type {typeof GL_BOUND} */ (Object.freeze(Object.fromEntries(
@@ -277,6 +277,8 @@ const UNPACK_OTHERS = [GL.UNPACK_SWAP_BYTES, GL.UNPACK_LSB_FIRST, GL.UNPACK_SKIP
 /** How many pushes the attribute stacks take. */
 const ATTRIB_STACK_LIMIT = 16;
 
+/** The last of `PASSED.bound`: every kind is written into. */
+const ALL_WRITTEN = 3;
 /** What `submittedPrimitives` answers for a context that keeps none. */
 const NOTHING_KEPT = Object.freeze(/** @type {{ mode: number, vertices: any[] }[]} */ ([]));
 const EMPTY_BYTES = new Uint8Array(0);
@@ -331,6 +333,7 @@ const EMPTY_BYTES = new Uint8Array(0);
  *           Where the processor path hands the levels no draw samples to the texel
  *           store (`processor-levels.js`), shared by the root's contexts; absent,
  *           nothing moves.
+ * @property {typeof import('./mark-run.fixture.js').markRun} [markRun]  a test's (`commands`)
  * @property {import('./kept-ranges.js').Keep} [keep]
  *           The client ranges the side that draws keeps by their range, where its
  *           twin elsewhere draws (`kept-ranges.js`).
@@ -872,7 +875,11 @@ export function createGlContext(options = {}){
 
     const bound = new Uint32Array(BOUND.END);
     /** The calls of a run this context leaves to its twin (`PASSED`), null for none. */
-    let passed = /** @type {Uint8Array | null} */ (null);
+    let passed = /** @type {Uint8Array | Uint8Array[] | null} */ (null);
+    /** And how that run's lists of indices are looked at (`playRing`). */
+    let keptSince = 0;
+    /** @type {any} */
+    let keptNamed = null;
     const boundWords = ()=>{
         const { matrices, side } = kernel;
         bound[BOUND.ACTIVE_UNIT] = side.activeUnit();
@@ -916,10 +923,13 @@ export function createGlContext(options = {}){
         /**
          * Which calls the next runs leave to the twin that draws: none here without one.
          *
-         * @param {Uint8Array | null} slots
+         * @param {Uint8Array | Uint8Array[] | null} slots  by what a run writes into, if several
+         * @param {number} since @param {any} named  as `playRing` has them
          */
-        leaves(slots){
+        leaves(slots, since, named){
             passed = drawsElsewhere ? slots : null;
+            keptSince = since;
+            keptNamed = named;
         },
         /**
          * Takes over what the block says is bound and where the arrays are: a run was played
@@ -1082,16 +1092,23 @@ export function createGlContext(options = {}){
         },
 
         /**
-         * The calls a run of the command ring carried, made in order as `playRing` gives
-         * them (`playPieces`). None answers anything, so only a record the routines could
-         * not have written is worth saying.
+         * The calls a run of the command ring carried, made in order (`playMarked`). None answers
+         * anything, so only a record the routines could not have written is worth saying.
          *
-         * @param {import('../internal/guest-span.js').BytePieces} pieces
-         * @param {Parameters<typeof playPieces>[2]} copies
+         * @param {import('../internal/guest-span.js').ByteSource} records
+         * @param {import('../internal/guest-span.js').RunMarks | null} marks  for the twin to be
+         *     told, or as told of
+         * @param {number} [from] @param {number} [to]  where the run lies in them, in bytes
          * @returns {number} how many calls were made
          */
-        commands(pieces, copies){
-            return playPieces(context, pieces, copies, refusedRun, passed);
+        commands(records, marks, from = 0, to = records.byteLength){
+            // What only a test's context finds, for a run that leaves a bind to its twin only if it
+            // writes into nothing of the kind.
+            const writes = drawsElsewhere && marks && options.markRun
+                ? options.markRun(records, keptSince, kernel.keep, marks, keptNamed)
+                : ALL_WRITTEN;
+            return playMarked(context, records, marks, refusedRun,
+                Array.isArray(passed) ? passed[writes] : passed, from, to);
         },
 
         // --- the error flag ---

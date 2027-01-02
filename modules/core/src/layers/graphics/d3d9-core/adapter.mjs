@@ -2110,7 +2110,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             const slot = entry.reads[i] & 255;
             const bits = refs[first + 2*i+1], boundHere = refs[first + 2*i];
-            const dimension = boundHere.kind === entry.reads[i] >> 8 ? 0 : boundHere.kind;
+            const dimension = boundHere.kind === (entry.reads[i] >> 8 & 255) ? 0 : boundHere.kind;
             styles[slot] = bits >>> 17 & 127 | (bits & 3 ? 0 : 4) | (bits & 12 ? 0 : 8)
                 | (bits & 48 ? 0 : 16) | bits >>> 30 << 12 | boundHere.lod << 7 | dimension << 24;
         }
@@ -2202,7 +2202,7 @@ export function createProbeSync(device, compiledModule, width, height,
             checked(result);
         },
         /** @param {number} api */
-        legacyStamp: api=>core.legacy_stamp(api) >>> 0,
+        openLegacy: api=>core.open_legacy(api) >>> 0,
         legacyStride: core.legacy_stride,
         legacyNormals: core.legacy_normals,
         /** @param {number} id @param {number | null} value */

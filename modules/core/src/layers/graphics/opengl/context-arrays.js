@@ -32,7 +32,6 @@ import { GL_ARRAY_BIT, GL_BLOCK, GL_POINTERS } from '../seam/block.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode, indicesAsTheyLie } from './gpu-layout.js';
 import { TESS, tessellationTakes } from './context-tessellation.js';
-import { markRing } from './commands.js';
 import { indexKind } from './kept-ranges.js';
 import { canonicalAttribName } from './arb-program.js';
 
@@ -2686,19 +2685,6 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
-         * The draws of a ring's run whose copied indices are still the bytes at the
-         * program's address, by this side's write watch since `since` (`markRing`): made
-         * on this side alone (a pure getter), before the run is.
-         *
-         * @param {import('../internal/guest-span.js').ByteSource} records
-         * @param {number} since  a count of looks (`keptLooks`) taken before the routines
-         *     made the copies
-         */
-        ringMarks(records, since){
-            return markRing(records, since, kernel.keep);
-        },
-
-        /**
          * Takes the indices of a ring's draw into the kept ranges, on both sides at the record's
          * turn: a draw may be left before it reaches its renderer, or be the twin's alone.
          *
@@ -2723,7 +2709,7 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
-         * Whether a ring's elements draw marked by `markRing` names its indices by the
+         * Whether a ring's elements draw a run marks (`RunMarks`) names its indices by the
          * program's address at its turn in the run: it reads no client array, no element
          * buffer is bound, and its indices go to the device as they lie under this state.
          *
