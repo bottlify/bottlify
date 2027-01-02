@@ -1008,7 +1008,6 @@
  "modules/core/src/process/layer-config.js": 1,
  "modules/core/src/process/libraries.js": 11,
  "modules/core/src/process/library-loader.js": 10,
- "modules/core/src/process/live-dump.js": 2,
  "modules/core/src/process/module-table.js": 2,
  "modules/core/src/process/process-layout.js": 1,
  "modules/core/src/process/run-cache.js": 5,

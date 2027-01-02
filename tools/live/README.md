@@ -23,20 +23,8 @@ ones need the graphics worker.
 
 | switch | what it does |
 |---|---|
-| `dumpFrames(n)`, then `dumped()` | the next n frames written down, every draw with its shaders, stages and state, and every clear with its colour, rectangles and target; `dumped()` is the last |
-| `snapshot('t4414')`, then `snapped('t4414')` | a texture as the GPU holds it at the end of the next frame, or a target that is no texture by the name a dump gives it (`s12`, after a dump); what could not be read says why in `info`, and one past 48 KB comes as every so many texels, the mean of all beside |
-| `shader('ps585')` | a shader the program drew with, by the id a dump names it: its bytecode and every WGSL translation made of it, each under its variant (fog, sampling, alpha test); `live.mjs shader` prints the bytecode disassembled beside them |
-| `pick(x, y)` | which draw painted that pixel: the program paused while the frame is taken apart |
-| `freeze(on)` | shows the last frame over and over, the program paused (a running one is paused here and `freeze(false)` resumes it), so a cut or a switch is seen on a still picture |
-| `maxDraws(n)` | keeps the first n draws of every frame (-1 all): bisects which draw paints a region |
-| `skipTexture('t12,t40')` | drops every draw sampling those textures (names as a dump gives them) |
-| `skipShader('vs12,ps40')` | drops every draw made with those shaders |
-| `srgb(false)` | reads and writes every texel as stored, D3DSAMP_SRGBTEXTURE and D3DRS_SRGBWRITEENABLE ignored; `srgb()` back |
-| `stageLimit(n)` | keeps the first n texture stages of fixed-function draws |
+| `pick(x, y)` | which draws painted that pixel of the shown frame (the centre by default), in their order: `painted` has for each its pass, its call, its pipeline, its target and the texel before and after (`NaN` said as such), a clear or a copy between passes among them. The next whole frame of the running program is taken apart as it is drawn, every draw of it in a pass of its own; a target of another size is read at the same share of its width and height; `unread` names the targets that could not be read. In a build with its instruments alone: `BOTTLIFY_DIAGNOSTICS=1 npm run build` |
 | `divide(name)` | leaves out a part of the GPU's work, in either renderer, so that the frame time says what it costs: `'no fixed'` (draws without a pixel shader), `'flat fixed'`, `'flat shaded'`, `'flat'` (their pixels, or all, one colour), `'no small'` (viewports up to 256 pixels), `'no pixels'` (the vertices alone); `divide()` back. The picture breaks, and counts of samples with it |
-| `textureStats('t642')` | adds to each dump what that texture's top level holds in guest memory, its first bytes among it |
-| `occlusion(mode)` | how occlusion counts are answered from now on ('' as measured) |
-| `bufferLocks(mode)` | how buffer locks are taken ('' as asked, 'rename' renaming at each) |
 | `checkDraws(on)` | every draw from a buffer compares what it reads with what the graphics worker was sent, from now on; the report's `drawChecks` gains an entry each time it is turned on (`stale` draws, the first ones as samples; `sentAgain` of `sentBytes` were there already) |
 | `captureFrames(n)`, then `captured()` | in a run whose graphics worker captures what it is sent (`game.mjs --graphics-capture`): the frames to measure begin here and the capture ends n presents later; `captured()` ends it if it has not ended and answers `{ counts }`, how many batches, presents and bytes it saw and kept, and why it stopped early if it did; the file is the driver's |
 | `handleWords(on)` | `false`: every wait on an event, mutex or semaphore, SetEvent, ResetEvent, ReleaseMutex and ReleaseSemaphore crosses into the host, as with `win32.handleWords: false`; `true` gives the guest its answers back |
@@ -55,6 +43,25 @@ ones need the graphics worker.
 | `registry`, `exported(lib, name)` | the program's registry; whether a system library exports a name |
 | `start(commandLine)` | a program of the bottle started beside the running one as its `CreateProcess` would start it, e.g. `ngen.exe install "C:\App\Game.exe"`; answers the child's process id (null when the line names no image). Its writes reach the session like the program's own |
 
+These are read by the renderers of Direct3D 7 to 9 in JavaScript alone, which are in the tree for
+the gates and in no package (`graphics.rust: false`, run from the source). In a run that draws in
+Rust each answers with an error that says so, never with silence:
+
+| switch | what it does |
+|---|---|
+| `dumpFrames(n)`, then `dumped()` | the next n frames written down, every draw with its shaders, stages and state, and every clear with its colour, rectangles and target; `dumped()` is the last |
+| `snapshot('t4414')`, then `snapped('t4414')` | a texture as the GPU holds it at the end of the next frame, or a target that is no texture by the name a dump gives it (`s12`, after a dump); what could not be read says why in `info`, and one past 48 KB comes as every so many texels, the mean of all beside |
+| `shader('ps585')` | a shader the program drew with, by the id a dump names it: its bytecode and every WGSL translation made of it, each under its variant (fog, sampling, alpha test); `live.mjs shader` prints the bytecode disassembled beside them |
+| `freeze(on)` | shows the last frame over and over, the program paused (a running one is paused here and `freeze(false)` resumes it), so a cut or a switch is seen on a still picture |
+| `maxDraws(n)` | keeps the first n draws of every frame (-1 all): bisects which draw paints a region |
+| `skipTexture('t12,t40')` | drops every draw sampling those textures (names as a dump gives them) |
+| `skipShader('vs12,ps40')` | drops every draw made with those shaders |
+| `srgb(false)` | reads and writes every texel as stored, D3DSAMP_SRGBTEXTURE and D3DRS_SRGBWRITEENABLE ignored; `srgb()` back |
+| `stageLimit(n)` | keeps the first n texture stages of fixed-function draws |
+| `textureStats('t642')` | adds to each dump what that texture's top level holds in guest memory, its first bytes among it |
+| `occlusion(mode)` | how occlusion counts are answered from now on ('' as measured) |
+| `bufferLocks(mode)` | how buffer locks are taken ('' as asked, 'rename' renaming at each) |
+
 One more is on `app.log` rather than `app.debug`, since it reads the profiler's frames:
 `app.log.drops(n)` (default 1000; the engine keeps the last 240, about four seconds) answers
 the mean frame rate, the slowest 1% and 0.1% as rates, the worst frames, and every frame over 16.7 ms
@@ -71,31 +78,18 @@ The person at the game holds the pause; nothing here presses resume or reloads t
 1. Start `live.mjs console > dbg/console.log` before anything else and read it grouped by kind: a
    WebGPU validation error drops a whole frame, and Chrome stops printing them after a few
    hundred per device, so a log started late shows nothing.
-2. `dumpFrames(2)`, then `dumped()`: the first frame may be caught half-way, the second is whole
-   (a frame submitted in parts is joined with `-- submitted (N draws)` lines). Find the draw by
-   its target, its textures and its state; ids (`ps585`, `t698`) last until the tab reloads.
-3. `live.mjs snapshot` on the textures that draw reads and the target it writes: an input already
-   wrong points before the draw, inputs right and output wrong point at the draw.
-4. `live.mjs shader ps585`: the bytecode disassembled beside its WGSL, read for the instruction that
-   came out wrong (a component, a register, a coordinate).
-5. To prove which draw it is: `skipShader('ps585')` (or `skipTexture`) and look; on a paused
-   game `freeze(true)` first, which plays the shown frame again with the switch applied.
-6. Never mix frames: a dump of one frame and textures of another disagree by however much the
-   camera moved and by whatever the program regenerates only some frames (shadow cascades, cached
-   maps), and the disagreement looks like a bug. Take the dump and the textures of one frame:
-   paused, `freeze(true)` then `maxDraws(n)` and `snapshot(...)` -- the frozen frame's lines
-   (`dumped()`) carry each draw's pass, target and the constants its recorded blocks hold. A
-   program that destroys its targets every frame breaks the frozen replay (the console says
-   `Destroyed texture used in a submit` and the snapshots come back zero); then let it run with
-   the player standing still and take `dumpFrames(1)` and `snapshot` together.
-7. A visual bisect is the person's to judge, not a screenshot's (a VM's GPU driver distorts
-   them): switch a group off and leave it, say what is off, wait for the verdict; keep what
-   is off off and add the next group. Per-draw groups come from what a draw reads:
-   `skipTexture('t727')` drops the one draw of a cascade's shadow mask that samples its map.
-8. Before blaming the data, run the shader on it: a small script that executes the dump's
-   bytecode line by line on the snapshots (`live.mjs shader` gives the bytecode) says whether the
-   GPU's answer follows from its inputs. If it does, the inputs or the state around the draw
-   (stencil, which pixels it reaches) are wrong; if not, the translation is.
+2. `live.mjs eval "window.__bottlify__.app.debug.pick(x, y)"` at a wrong pixel and at a right one
+   beside it, the program running: the first draw whose texel comes out otherwise is the one, and
+   what it read was written by an earlier line or by none. A `NaN` spreads from the line it first
+   stands in.
+3. Ask again a few times: a target painted in every other frame, a shadow cascade or a cached map,
+   is in one answer and not in the next.
+4. `divide('flat shaded')` and the other parts, to see what is left of the picture without them.
+5. A visual bisect is the person's to judge, not a screenshot's (a VM's GPU driver distorts
+   them): switch a group off and leave it, say what is off, wait for the verdict.
+6. Before blaming the data, work the shader out on what it read: if the GPU's answer follows from
+   its inputs, they or the state around the draw (stencil, which pixels it reaches) are wrong;
+   if not, the translation is.
 
 `app.debug.tables()` is the whole engine's account (what a report holds), and two reports of
 one run diffed (`live.mjs diff`) are a scene's window.
