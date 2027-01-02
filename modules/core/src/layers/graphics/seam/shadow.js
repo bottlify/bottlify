@@ -1647,7 +1647,7 @@ export function createShadow(deps){
             else if (mine && blocks.get(block) === mine)
             {
                 (mine.spares ??= []).push(left);
-                spared.add(mine);
+                spared = true;
             }
         };
         commandReader === null ? free() : commandReader.whenRead(left, free);
@@ -1741,32 +1741,33 @@ export function createShadow(deps){
         ringReads.moves++;
         ringReads.movedBytes += offset + Math.max(0, buffer.length - end);
     };
-    /** Those with storages to move to beside the two their blocks name.
-     * @type {Set<NonNullable<ReturnType<typeof blocks.get>>>} */
-    const spared = new Set();
+    /** Whether a buffer has storages to move to beside the two its block names. */
+    let spared = false;
     let frames = 0;
     /**
      * What no DISCARD needed all through the last frames goes back to the heap: `idle` is the least
      * an entry had to spare in them.
+     *
+     * @param {NonNullable<ReturnType<typeof blocks.get>>} entry
      */
-    const giveBackIdle = ()=>{
-        for (const entry of spared)
+    const giveBackIdle = entry=>{
+        const { buffer, spares } = entry;
+        if (spares === null || spares.length === 0)
         {
-            const { buffer } = entry;
-            const spares = entry.spares ?? [];
-            for (let at = spares.length - 1; at >= 0 && entry.idle > 0; at--)
-            {
-                if (buffer.DropStorage?.(spares[at]))
-                {
-                    spares.splice(at, 1);
-                    entry.idle--;
-                    moved.back++;
-                    ringReads.back++;
-                }
-            }
-            entry.idle = spares.length;
-            spares.length === 0 && spared.delete(entry);
+            return;
         }
+        for (let at = spares.length - 1; at >= 0 && entry.idle > 0; at--)
+        {
+            if (buffer.DropStorage?.(spares[at]))
+            {
+                spares.splice(at, 1);
+                entry.idle--;
+                moved.back++;
+                ringReads.back++;
+            }
+        }
+        entry.idle = spares.length;
+        spared ||= spares.length > 0;
     };
     /** `moveOff`, the device's lock held. @type {typeof moveOff} */
     const movedOff = (block, entry, offset, size)=>{
@@ -1864,8 +1865,6 @@ export function createShadow(deps){
         if (isGone(entry.buffer))
         {
             lostWith(block, entry);
-            const gone = blocks.get(block);
-            gone && spared.delete(gone);
             blocks.delete(block);
             return;
         }
@@ -2001,8 +2000,6 @@ export function createShadow(deps){
         const entry = blocks.get(block);
         if (entry && isGone(entry.buffer))
         {
-            const gone = blocks.get(block);
-            gone && spared.delete(gone);
             blocks.delete(block);
             lockedInGuest.delete(block);
             return undefined;
@@ -3026,9 +3023,10 @@ export function createShadow(deps){
 
         /** A frame of the device's was presented. */
         presented(){
-            if (spared.size > 0 && ++frames % SPARE_FRAMES === 0)
+            if (spared && ++frames % SPARE_FRAMES === 0)
             {
-                giveBackIdle();
+                spared = false;
+                blocks.forEach(giveBackIdle);
             }
         },
 

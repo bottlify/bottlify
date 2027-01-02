@@ -268,7 +268,7 @@ export class DeviceBuffer {
      */
     DropStorage(address){
         const at = this.storages.indexOf(address);
-        if (at < 1 || address === this.base)
+        if (at < 1 || address === this.base || this.destroyed)
         {
             return false;
         }

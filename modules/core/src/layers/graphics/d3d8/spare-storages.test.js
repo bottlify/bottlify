@@ -58,6 +58,7 @@ test('storages beyond three are 32 MB of a device together, and one given back m
     // A buffer's end gives its share back.
     small[1].release();
     assert.equal(freed.length, 9);
+    assert.equal(small[1].DropStorage(small[1].storages[3]), false, 'gone already');
     assert.deepEqual([last.AddStorage(), last.AddStorage(), last.AddStorage()].map(at=>at !== 0),
         [true, true, false]);
     for (const buffer of [...small, held])
