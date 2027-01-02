@@ -3971,7 +3971,7 @@ GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has no
 the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
 back, whose last bit is the machine's. *2027-01-02.*
 
-**A392. Direct3D 9's UpdateTexture reads its source as the ring is played.** The guest answers it and writes a
+**A394. Direct3D 9's UpdateTexture reads its source as the ring is played.** The guest answers it and writes a
 record, so the texels are read some time after the call, before any lock of either texture is answered. A
 program that writes the source through a pointer kept from a lock it has let go of may have those bytes
 carried too, where Windows copies within the call. The interface forbids such a write, and nothing but a
