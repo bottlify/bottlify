@@ -229,7 +229,8 @@ export function layoutProgram(program, module, entry, fail){
     /** @param {string} name @param {import('../../win32/d3dx9/hlsl-parser.js').Register | null} register @param {0 | 1} kind */
     const newBuffer = (name, register, kind)=>{
         /** @type {ConstantBuffer} */
-        const buffer = { name, slot: -1, explicit: register && /^b\d+$/i.test(register.name)
+        const buffer = { name, slot: -1, explicit: register
+            && (kind === 1 ? /^t\d+$/i : /^b\d+$/i).test(register.name)
             ? Number(register.name.slice(1)) : null, size: 0, variables: [], used: false, kind,
         order: order++ };
         buffers.push(buffer);
@@ -336,7 +337,7 @@ export function layoutProgram(program, module, entry, fail){
     {
         if (decl.kind === 'cbuffer')
         {
-            const buffer = newBuffer(decl.name, decl.register, 0);
+            const buffer = newBuffer(decl.name, decl.register, decl.tbuffer ? 1 : 0);
             const cursor = { at: 0 };
             for (const member of decl.members)
             {

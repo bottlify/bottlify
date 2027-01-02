@@ -628,10 +628,13 @@ pub fn copied(from: (&Shape, u32, Option<[u32; 6]>), to: (&Shape, u32, [u32; 3])
     if source.samples != image.samples || (source.samples > 1 && !(whole && alike)) {
         return refused("textures of other samples");
     }
-    // A depth a GPU gives out, to a colour of as many bytes; and takes none in.
-    let given = matches!(source.kept.format, Format::Depth32 | Format::Depth16)
-        && !image.kept.depth();
-    if (source.kept.depth() || image.kept.depth()) && !(whole && (alike || mapped || given)) {
+    let depths = [source.kept.depth(), image.kept.depth()];
+    // A depth a GPU gives out, to a colour kept as floats.
+    let given = matches!(source.kept.format, Format::Depth32 | Format::Depth16) && !depths[1];
+    // Between the two kinds its words go by way of a buffer, which has those of no eight bytes.
+    let words = depths[0] != depths[1] && source.kept.bytes <= 4
+        && source.kept.made == image.kept.made;
+    if depths.contains(&true) && !(whole && (alike || mapped || given || words)) {
         return refused("a depth texture and another, or a part of one");
     }
     if source.kept.bytes != image.kept.bytes {

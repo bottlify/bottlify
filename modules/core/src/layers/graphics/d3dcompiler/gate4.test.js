@@ -366,6 +366,23 @@ O main(float4 p : POSITION, int4 which : BLENDINDICES)
     o.c += sum;
     return o;
 }`],
+    ['texture buffers: a register known, computed, of integers, beside a texture', 'vs_4_0', `
+Buffer<float4> before : register(t0);
+tbuffer Instances { float4x4 worlds[3]; row_major float3x4 rows[2]; int4 whole; bool on; }
+tbuffer Named : register(t4) { float2 pad; float2 tail; }
+cbuffer C { float4 tint; int base; }
+struct O { float4 pos : SV_Position; float4 c : COLOR0; nointerpolation int4 i : TEXCOORD0; };
+O main(float4 p : POSITION, int4 which : BLENDINDICES)
+{
+    O o;
+    o.pos = mul(p, worlds[which.x & 1]);
+    o.pos.xyz += mul(rows[1], p);
+    o.c = -abs(worlds[2][1]) * tint + before.Load(which.y & 7) + float4(tail, pad);
+    for (int i = 0; i < 3; i++)
+        o.c += worlds[i][i & 3].wzyx;
+    o.i = on ? whole : whole.yxwz + base;
+    return o;
+}`],
     ['texture methods', 'ps_4_1', `
 Texture2D t0; Texture2DArray t1 : register(t3); Texture3D t2; TextureCube t3;
 Texture2D<float> depth; Buffer<float4> buf;
@@ -433,6 +450,63 @@ float4 main(float4 p : TEXCOORD0) : SV_Target
     int j = 0;
     while (j < n * 2) { acc.y += 0.5; j += 3; }
     return acc;
+}`],
+    ['a loop of no test, left by what is not known, too large to unroll', 'ps_4_0', `
+float4 step4;
+float4 taken(float4 v, float4 p)
+{
+    ${Array.from({ length: 24 }, (_, i)=>`v = v.yzwx * 0.5 + p * ${i}.25;`).join('\n    ')}
+    if (v.a <= 0) return v;
+    v.a *= 0.5;
+    return v - step4;
+}
+float4 main(float4 p : TEXCOORD0) : SV_Target
+{
+    float4 acc = 0;
+    float gone = 0;
+    for (;;)
+    {
+        float4 s = taken(acc, p);
+        if (s.a > 0)
+        {
+            acc += s * 0.125;
+            if (acc.a > 40) break;
+        }
+        gone += 1 + abs(step4.x);
+        if (gone > 9) break;
+    }
+    return acc + gone;
+}`],
+    ['textures of an array, read by a loop of no known end told how often to unroll', 'ps_4_0', `
+Texture2D maps[2]; SamplerState s; int4 count; int first;
+float4 main(float4 p : TEXCOORD0) : SV_Target
+{
+    float4 acc = 0;
+    [unroll(2)] for (int i = 0; i < (count[first & 3] & 1) + 1; i++)
+    {
+        float4 texel = maps[i].SampleLevel(s, p.xy, 0);
+        if (texel.x > p.z) continue;
+        acc += texel + i;
+    }
+    return acc;
+}`],
+    ['textures of an array, read by a short loop in one too large to unroll', 'ps_4_0', `
+Texture2D maps[2]; SamplerState s; float4 step4;
+float4 main(float4 p : TEXCOORD0) : SV_Target
+{
+    float4 acc = 0;
+    float gone = 0;
+    for (;;)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            acc += maps[i].SampleLevel(s, p.xy + gone, 0) * step4;
+            ${Array.from({ length: 21 }, (_, i)=>`acc = acc.yzwx * 0.5 + p * ${i};`).join(' ')}
+        }
+        gone += 1 + abs(step4.x);
+        if (gone > 9) break;
+    }
+    return acc + gone;
 }`],
 ]);
 
