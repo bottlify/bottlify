@@ -91,7 +91,7 @@ test('Direct3D 7 to 9 and OpenGL are in Rust whatever is asked, but for false, w
     assert.deepEqual(await brought(false, 'opengl'), { loaded: ['opengl'], said: [] });
 });
 
-test('where the renderer of Direct3D 7 to 9 or OpenGL does not load it is an error: there is no other',
+test('where the renderer of Direct3D 7 to 9 or OpenGL does not load it is an error: no other is',
     async()=>{
         for (const api of ['d3d7', 'd3d8', 'd3d9', 'opengl'])
         {
