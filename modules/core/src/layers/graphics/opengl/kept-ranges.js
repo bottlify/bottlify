@@ -102,9 +102,8 @@ export const keptLooks = ()=>looks;
  *         => keyof NamedDraws | null,
  *     asks: (since: number, named: NamedDraws) => void,
  *     still: (kind: string, address: number, length: number) => number,
- *     frame: () => void, doubt: () => void, figures: () => KeptFigures }} Keep
- *     `bytes` of a range where the side that draws is to take them, null where it binds its copy;
- *     `ring`, a ring's draw's; `doubt`: the other side lacks one, so all go anew
+ *     frame: () => void, doubt: () => void, figures: () => KeptFigures }} Keep  a range's `bytes`
+ *     are null where its copy is bound; `doubt`: the other side lacks one, so all go anew
  */
 
 /**

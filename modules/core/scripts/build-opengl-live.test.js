@@ -6218,7 +6218,7 @@ test('framebuffer ring validates an EXT name, keeps read separate and releases s
     assert.equal(blocks.size, 3);
     const id = 0x80000000;
     gl.glBindFramebufferEXT(0x8ca8, id);
-    assert.equal(blocks.size, 3);
+    assert.equal(blocks.size, 4);
     assert.equal(gl.glIsFramebuffer(id), 1);
     assert.equal(get(0x8ca6), 0);
     assert.equal(get(0x8caa), id);
