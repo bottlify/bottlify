@@ -4,12 +4,15 @@
  * See LICENSE for details
  */
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { testRun } from '../testing.fixture.js';
+import { SOURCE_SHA256 } from './write-clock.bytes.js';
 import { createWriteClock } from './write-clock.js';
 
 /**
@@ -51,6 +54,12 @@ function marks(){
 /** @param {ReturnType<typeof marks>} engine */
 const clockOver = engine=>createWriteClock({ take: engine.take, epochs: ()=>engine.epochs },
     testRun);
+
+test('the clock\'s bytes are built from its source as it is', ()=>{
+    assert.equal(createHash('sha256').update(readFileSync(new URL('./write-clock-rust/lib.rs',
+        import.meta.url), 'utf8').replaceAll('\r\n', '\n')).digest('hex'), SOURCE_SHA256,
+    'node modules/core/scripts/build-rust-bytes.mjs');
+});
 
 test('every watch takes the engine\'s marks into the clock\'s one scratch list', ()=>{
     const lists = new Set();
@@ -548,7 +557,7 @@ test('where the run has no room for a block its pages are written at every look,
     {
         assert.ok(++looks < 50, 'room is found by a look, with nothing written');
     }
-    assert.equal(given.placed, 2);
+    assert.equal(given.placed, 3, 'the clock\'s own words, and a block each');
     assert.deepEqual(part.take(0x700000, 2 * 4096), [0x700, 0x701]);
     assert.deepEqual(part.take(0x700000, 2 * 4096), []);
     assert.equal(clock.lastWrite(0x700000, 4096), clock.lastWrite(0x700000, 4096));
@@ -638,7 +647,7 @@ test('a page armed while a run went on, with no room to note it, is taken until 
         {
             watch.take(0x700000, 4 * 4096);
         }
-        assert.equal(given.placed, 1);
+        assert.equal(given.placed, 2, 'the clock\'s own words and the block');
         assert.ok(watch.take(0x700000, 4 * 4096).includes(0x701), 'the run may store there yet');
         engine.epochs[1] = 2;
         watch.take(0x700000, 4 * 4096);

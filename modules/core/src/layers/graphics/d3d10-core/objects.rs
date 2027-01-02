@@ -14,6 +14,7 @@ use crate::staged::Staged;
 use crate::textures::Image;
 use crate::stages::{self, Geometry};
 use crate::wire::Request;
+use crate::writes::{Writes, Written};
 use crate::{dxbc, table, translate};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -25,8 +26,7 @@ pub struct Program {
     pub textures: Vec<Texture>,
     pub samplers: Vec<Sampler>,
     pub buffers: Vec<ConstantBuffer>,
-    /// Writes through views, which only the other way draws yet.
-    pub writes: bool,
+    pub writes: Vec<Writes>,
     /// What a stage before the rasterizer writes: a position, a layer, a viewport.
     pub positioned: bool,
     pub layered: bool,
@@ -138,8 +138,10 @@ pub struct Buffer {
     pub laid: Laid,
     /// Where the bytes streamed into it are counted, from one.
     pub counter: u32,
-    /// The last frame whose commands read it or wrote into it.
+    /// The last frame whose commands read it or wrote into it, and the last whose commands wrote: what
+    /// goes ahead of a frame is there before those.
     pub touched: u32,
+    pub written: u32,
 }
 
 /// Subresources of a texture: the first and how many, of its levels and of its layers.
@@ -239,6 +241,7 @@ pub enum Object {
     Target(Target, Vec<Number>),
     Image(Image),
     Staged(Staged),
+    Written(Written),
 }
 
 /// What `make` is asked for, by its place: `OBJECT` of `drawing.mjs`.
@@ -255,6 +258,7 @@ pub const TEXTURE: u32 = 11;
 pub const TEXTURE_VIEW: u32 = 12;
 pub const TEXTURE_TARGET: u32 = 13;
 pub const STAGED: u32 = 14;
+pub const WRITTEN: u32 = 15;
 
 /// D3D10_BIND_FLAG.
 const BIND_INDEX: u32 = 2;
@@ -275,7 +279,7 @@ fn program(bytes: &[u8]) -> Option<Program> {
         textures: shader.textures.clone(),
         samplers: shader.samplers.clone(),
         buffers: shader.buffers.clone(),
-        writes: !shader.uavs.is_empty(),
+        writes: shader.uavs.iter().map(Writes::of).collect(),
         positioned: container.stage == Stage::Pixel || writes(system::POSITION),
         layered: writes(system::TARGET_LAYER),
         routed: writes(system::VIEWPORT),
@@ -355,7 +359,7 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             let room = size.next_multiple_of(4).max(4);
             Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
                 kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
-                laid: Laid::default(), counter: 0, touched: 0 })
+                laid: Laid::default(), counter: 0, touched: 0, written: 0 })
         }
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
             elements: request.some(), told: NONE }),

@@ -31,6 +31,7 @@ pub struct Setting {
     pub vertex: Bound,
     pub pixel: Bound,
     pub geometry: Bound,
+    pub compute: Bound,
     pub layout: u32,
     pub blending: u32,
     pub depth: u32,
@@ -57,6 +58,7 @@ impl Default for Setting {
             vertex: Bound::default(),
             pixel: Bound::default(),
             geometry: Bound::default(),
+            compute: Bound::default(),
             layout: 0,
             blending: 0,
             depth: 0,
@@ -79,17 +81,23 @@ impl Default for Setting {
     }
 }
 impl Setting {
-    /// What the vertex, the pixel or the geometry stage is bound.
+    /// What the vertex, the pixel, the geometry or the compute stage is bound.
     pub fn stage(&mut self, at: usize) -> &mut Bound {
-        [&mut self.vertex, &mut self.pixel, &mut self.geometry].into_iter().nth(at).unwrap()
+        match at {
+            0 => &mut self.vertex,
+            1 => &mut self.pixel,
+            2 => &mut self.geometry,
+            _ => &mut self.compute,
+        }
     }
     /// Every place an object is bound at.
     fn places(&mut self) -> impl Iterator<Item = &mut u32> {
         fn stage(bound: &mut Bound) -> impl Iterator<Item = &mut u32> {
             bound.constants.iter_mut().chain(&mut bound.views).chain(&mut bound.samplers)
-                .chain([&mut bound.program])
+                .chain(&mut bound.writes).chain([&mut bound.program])
         }
         stage(&mut self.vertex).chain(stage(&mut self.pixel)).chain(stage(&mut self.geometry))
+            .chain(stage(&mut self.compute))
             .chain(self.streams.iter_mut().map(|one| &mut one.buffer))
             .chain(&mut self.targets)
             .chain(&mut self.outs)

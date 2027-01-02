@@ -149,9 +149,10 @@ function inRust(gpu, module, said){
             program.set(bytes, 0x1000);
             return 0x1000;
         },
-        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>
-            gl.glBufferDataARB(target, bytes.length, 1, GL.STATIC_DRAW,
-                ...new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)),
+        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>{
+            program.set(bytes, 0x1000);
+            gl.glBufferDataARB(target, bytes.length, 0x1000, GL.STATIC_DRAW);
+        },
         close(){
             root.close();
             backend.dispose();

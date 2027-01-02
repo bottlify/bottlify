@@ -136,6 +136,13 @@ export function accountLosses(config, log){
 /** How many openings of executors a report names, the first of the run. */
 const OPENINGS_KEPT = 32;
 
+/** How long an executor may take the program's code before a thread is put on it all the same:
+ * the rest comes as that one runs. */
+const WARM_MOST_MS = 2000;
+/** And before the thread that fills the process's own moves there (`codeOn`): it runs well where it
+ * is, and each region it had to take as it met it stood in its frames. How long that holds. */
+const WARM_MOVE_MS = 10_000, CODE_HOLDS_MS = 3000;
+
 /**
  * The guest instructions the process's executor may retire without its
  * translator being fed (`feedTranslator`) before a slice's end feeds it: about
@@ -417,6 +424,8 @@ export function executorRow(instance, remote, whole = false){
         instructions,
         retired: figures.retired,
         translatedShare: figures.translatedShare,
+        // Of `instructions`, by its words: known while a slice is out.
+        interpreted: remote.work?.(Word.INTERPRETED) ?? null,
         regions: figures.regions,
         cacheHits: figures.cacheHits,
         cacheMisses: figures.cacheMisses,
@@ -560,7 +569,8 @@ export function createCpuModule(){
              *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
-             *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
+             *          lent: import('./engine.js').TranslatorPort[], remotes: any[], ready: any[],
+             *          coded: WeakMap<any, { asked: boolean, at: number }>,
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
@@ -586,8 +596,8 @@ export function createCpuModule(){
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
              *          runsOn: boolean,
              *          workClosed: Map<number, number>,
-             *          opened: { index: number, asked: number, open: number }[],
-             *          closedIdle: number,
+             *          opened: Record<string, any>[],
+             *          closedIdle: number, closedUnused: number,
              *          stretches: ReturnType<typeof stretchRecorder> | null,
              *          store: any, engine: any
              *          figures: import('@bottlify/cellar').Table | null }}
@@ -607,6 +617,8 @@ export function createCpuModule(){
                 samples: createSampleTable(log.metrics.table('cpu', 'samples', SAMPLE_TABLE)),
                 cork: null,
                 remotes: [],
+                ready: [],
+                coded: new WeakMap(),
                 // How an executor past the process's own is opened, those being
                 // opened, and those that failed to open: opened when a thread
                 // wants one (`wantExecutor`), not all at the start.
@@ -623,6 +635,7 @@ export function createCpuModule(){
                 opened: [],
                 // How many were closed while idle, and what they retired, still the process's.
                 closedIdle: 0,
+                closedUnused: 0,
                 retiredClosed: 0,
                 // Whether a thread of an executor ran on after it was ended: it may write yet.
                 runsOn: false,
@@ -931,6 +944,84 @@ export function createCpuModule(){
                 return state.opening.has(index) || executorAt(state.remotes, index) !== null
                     || performance.now() >= state.roomlessUntil;
             };
+            /** Takes `remote` out of the process's executors. @param {any} remote */
+            const forget = remote=>{
+                const others = (/** @type {any} */ one)=>one !== remote;
+                state.remotes = state.remotes.filter(others);
+                state.ready = state.ready.filter(others);
+            };
+            /**
+             * Opens `remote` to threads once it has the code the program ran lately: a game's main
+             * thread put on one with none interpreted for three seconds and stood in frames of
+             * half a second to one and a half. Until then only the memory and the write clock
+             * know of it, and what would run on it runs where it is. At once where nothing ran
+             * yet, as at the start, and where cores are named: a thread bound to one waits for it.
+             *
+             * @param {any} remote @param {{ index: number, asked: number, open: number }} opening
+             */
+            const warmUp = (remote, opening)=>{
+                const list = config?.takeCode !== true || config.eagerExecutors === true ? []
+                    : state.host?.enteredLately?.() ?? [];
+                const ready = (/** @type {Record<string, any>} */ told)=>{
+                    if (!state.remotes.includes(remote))
+                    {
+                        return;
+                    }
+                    // cold: once an opening.
+                    state.ready = [...state.ready, remote].sort((a, b)=>a.index - b.index);
+                    if (state.opened.length < OPENINGS_KEPT)
+                    {
+                        // cold: once an opening.
+                        state.opened.push({ ...opening, ready: performance.now(), ...told });
+                    }
+                };
+                if (list.length === 0 || !remote.warm)
+                {
+                    ready({ listed: 0, taken: 0, refused: 0, made: 0 });
+                    return;
+                }
+                remote.warm(list, WARM_MOST_MS).then(ready, (/** @type {any} */ error)=>
+                    ready({ listed: list.length / 2, taken: 0, refused: 0, made: 0,
+                        failed: String(error?.message ?? error) }));
+            };
+            /** @param {any} remote @param {{ asked: boolean, at: number }} known */
+            const takeCode = async(remote, known)=>{
+                known.asked = true;
+                try
+                {
+                    // cold: once an opening.
+                    await remote.warm(state.host.enteredLately(), WARM_MOVE_MS);
+                }
+                catch {
+                    // Its executor went: no thread goes there.
+                }
+                known.asked = false;
+                known.at = performance.now();
+            };
+            /**
+             * Whether executor `index` has the code the program runs lately, for a thread about to
+             * move there; where not known, it is asked to take it, and says so a while later.
+             * @param {number} index
+             */
+            const codeOn = index=>{
+                const remote = executorAt(state.ready, index);
+                if (config?.takeCode !== true || !remote?.warm
+                    || state.host?.enteredLately === undefined)
+                {
+                    return true;
+                }
+                const known = state.coded.get(remote) ?? { asked: false, at: -Infinity };
+                state.coded.set(remote, known);
+                if (performance.now() - known.at < CODE_HOLDS_MS)
+                {
+                    return true;
+                }
+                if (!known.asked)
+                {
+                    takeCode(remote, known);
+                }
+                return false;
+            };
             /**
              * Opens executor `index` in a worker of its own: a few hundred
              * milliseconds later it is among `executors`. A process opens them as
@@ -971,18 +1062,14 @@ export function createCpuModule(){
                     }
                     state.remotes = [...state.remotes, remote]
                         .sort((a, b)=>a.index - b.index);
-                    if (state.opened.length < OPENINGS_KEPT)
-                    {
-                        state.opened.push({ index, asked, open: performance.now() });
-                    }
+                    warmUp(remote, { index, asked, open: performance.now() });
                     executorsHeld();
                     // Its worker gone without the process ending it (the tab's
                     // memory, a crash): no thread is placed on it again, the one
                     // out on it comes back with its slice's end (`lost`), and
                     // it is not opened again for this process.
                     remote.onGone?.((/** @type {string} */ reason)=>{
-                        state.remotes = state.remotes
-                            .filter((/** @type {any} */ one)=>one !== remote);
+                        forget(remote);
                         executorsHeld();
                         // Its block stays the process's to read the thread off.
                         state.lostRemotes.push(remote);
@@ -1039,9 +1126,10 @@ export function createCpuModule(){
              */
             const closeExecutor = remote=>{
                 const index = remote.index;
-                state.remotes = state.remotes.filter((/** @type {any} */ one)=>one !== remote);
+                forget(remote);
                 executorsHeld();
                 state.closedIdle++;
+                state.closedUnused += remote.retired() === 0 ? 1 : 0;
                 state.retiredClosed += remote.retired();
                 for (const kind of WORK_WORDS)
                 {
@@ -1399,7 +1487,7 @@ export function createCpuModule(){
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
                             awaitedAnswers: state.awaitedAnswers?.placed,
-                            posts: state.posts?.placed, calls: state.posts?.rust() ?? null,
+                            posts: state.posts?.placed,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -2122,7 +2210,7 @@ export function createCpuModule(){
                  *
                  * @returns {any[]}
                  */
-                executors: ()=>state.remotes,
+                executors: ()=>state.ready,
                 /**
                  * The processor this executor plays from its next instruction,
                  * the one `cpuid` names; undefined, its own (the kernel's trade).
@@ -2135,6 +2223,7 @@ export function createCpuModule(){
                 canOpen: (/** @type {number} */ index)=>canOpen(index),
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
                 releaseExecutor: (/** @type {number} */ index)=>releaseExecutor(index),
+                codeOn: (/** @type {number} */ index)=>codeOn(index),
                 /** Whether they open as they are needed, not all at the start. */
                 executorsByNeed: ()=>config?.eagerExecutors !== true,
                 ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
@@ -2224,7 +2313,7 @@ export function createCpuModule(){
                  */
                 onExecutor(index, work){
                     // A lost one too: the thread it ran last is read off its block.
-                    const remote = executorAt(state.remotes, index)
+                    const remote = executorAt(state.ready, index)
                         ?? executorAt(state.lostRemotes, index);
                     if (!remote)
                     {
@@ -2803,8 +2892,6 @@ export function createCpuModule(){
                     executorsRefused: instance.executorsRefused,
                     /** Calls left by other executors and done here (`internal/posts.js`). */
                     posted: instance.posts?.done() ?? 0,
-                    /** Those an executor answered by itself (`calls.rs`), by what they are. */
-                    answeredByExecutors: instance.posts?.answered() ?? null,
                     executorsLost: instance.executorsLost,
                     executorsUnopened: instance.executorsUnopened,
                     // The pages of those open, and how often there were none for one.
@@ -2817,6 +2904,8 @@ export function createCpuModule(){
                     // Those let go as spare (`executor-need.js`), and the most this run's
                     // threads ran on at once.
                     executorsClosed: instance.closedIdle,
+                    // Of them, those no thread ever ran on.
+                    executorsUnused: instance.closedUnused,
                     executorsOpened: [...instance.opened],
                     executorsRanAtOnce: instance.ranAtOnce,
                     // Collections brought forward on this thread for translated
@@ -2962,6 +3051,7 @@ export function createCpuModule(){
                         closedRow(current, remote, 'closed with its process'));
                 }
                 current.remotes = [];
+                current.ready = [];
                 current.lostRemotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.
                 if (!runsOn)

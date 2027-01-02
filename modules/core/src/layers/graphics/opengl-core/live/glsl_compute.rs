@@ -69,7 +69,7 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
         fail(s, OP);
         return;
     }
-    if !exe.prepare(s) {
+    if super::encoder::modelled(s) || !exe.prepare(s) {
         return;
     }
     // A draw's own are left as they were.

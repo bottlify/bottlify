@@ -103,14 +103,18 @@ impl Device {
         let ends = offset + count == buffer.size;
         let whole = offset % 4 == 0 && (count % 4 == 0 || ends);
         // A draw of the frame reads it as it was.
-        let after = !whole || !ahead && self.frame.holds(buffer.touched);
+        // What draws use none of may go ahead of them, but not of what their frame writes there.
+        let after = !whole || self.frame.holds(if ahead { buffer.written } else { buffer.touched });
         let anew = after && offset == 0 && ends;
         if anew {
             self.frame.rest(buffer.gpu, buffer.room);
             buffer.gpu = self.frame.buffer(buffer.room);
-            buffer.touched = 0;
+            (buffer.touched, buffer.written) = (0, 0);
         } else if after {
             self.rename_indices(number);
+        }
+        if after && !anew {
+            self.write(number);
         }
         let Object::Buffer(buffer) = &self.objects[number as usize].object else { return };
         let gpu = buffer.gpu;
@@ -122,13 +126,25 @@ impl Device {
             if !whole {
                 let staged = self.frame.stage(&self.taken);
                 self.merge(staged, (gpu, offset + at), part);
-                self.touch(number);
             } else if after && !anew {
                 self.frame.write_after(gpu, offset + at, &self.taken);
             } else {
                 write_buffer(gpu, offset + at, &self.taken);
             }
         }
+    }
+
+    /// The same few bytes again and again over a part of a buffer, in their turn.
+    pub fn fill(&mut self, number: u32, offset: u32, few: &[u8], count: u32) {
+        let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
+        let count = count.min(buffer.size.saturating_sub(offset));
+        if few.iter().any(|&one| one != 0) || (offset | count) % 4 != 0 || buffer.gpu == NONE {
+            self.put(number, offset, Bytes::Again(few), count, false);
+            return;
+        }
+        let gpu = buffer.gpu;
+        self.write(number);
+        self.frame.clear_buffer(gpu, offset, count);
     }
 
     /// A program's texels into a subresource of a texture, or a box of it, in their turn among its
@@ -141,7 +157,7 @@ impl Device {
             self.put_texels(number, &part, pitches, bytes, count);
         }
     }
-    fn put_texels(&mut self, number: u32, part: &Part, [pitch, slice]: [u32; 2], bytes: Bytes,
+    pub fn put_texels(&mut self, number: u32, part: &Part, [pitch, slice]: [u32; 2], bytes: Bytes,
         count: u32)
     {
         self.reach_part(number, part, true);
@@ -166,6 +182,11 @@ impl Device {
         let frame = &mut self.frame;
         if frame.clears(image.serial) {
             frame.settle(image.serial, &mut self.said);
+            image.touched = frame.number;
+        }
+        // In its turn, it is of this frame from here on, and not of the one that had it in use.
+        let after = frame.holds(image.touched);
+        if after {
             image.touched = frame.number;
         }
         // Rows closer than they are long, or apart by no whole block, a queue takes only gathered,
@@ -198,7 +219,7 @@ impl Device {
                     y: part.corner[1] + line * edge, z: part.corner[2] + z, aspect: Aspect::All };
                 let size = [part.size[0], lines * edge, 1];
                 let rows = Rows { offset: 0, bytes: pitch, rows: lines };
-                if frame.holds(image.touched) {
+                if after {
                     frame.write_texels_after(&to, size, (held, edge), &rows, from);
                 } else {
                     write_texels(&to, &rows, size, from);
@@ -219,6 +240,12 @@ impl Device {
         }
     }
 
+    /// A buffer a command of the frame writes into.
+    pub fn write(&mut self, number: u32) {
+        if let Object::Buffer(buffer) = &mut self.objects[number as usize].object {
+            (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
+        }
+    }
     /// A texture or a buffer a command of the frame names.
     pub fn touch(&mut self, number: u32) {
         match &mut self.objects[number as usize].object {
@@ -380,12 +407,41 @@ impl Device {
         self.touch(from);
         self.rename_indices(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
-        buffer.touched = self.frame.number;
+        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
         let into = (buffer.gpu, offset);
         if whole {
             self.frame.copy_part(source, into, bytes.next_multiple_of(4));
         } else {
             self.merge(source, into, bytes);
+        }
+    }
+    /// A word the GPU has into a buffer or a staged one, as far as that has room.
+    pub fn copy_word(&mut self, from: Number, to: u32, offset: u32) {
+        let Some(room) = size_of(&self.objects[to as usize].object) else { return };
+        let bytes = room.saturating_sub(offset).min(4);
+        if bytes == 0 {
+            return;
+        }
+        if let Object::Staged(_) = &self.objects[to as usize].object {
+            let part = Part { level: 0, corner: [offset, 0, 0], size: [bytes, 1, 1] };
+            let buffer = self.landing(to, &part, 4, From::Bytes { skip: 0, pitch: bytes,
+                made: Made::AsTheyAre });
+            self.frame.copy_part((from, 0), (buffer, 0), 4);
+            return;
+        }
+        self.rename_indices(to);
+        let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
+        if buffer.constant {
+            lacks(&format!("constants copied from what only the GPU has; {bytes} bytes at 0 of 4 to \
+                {offset} of {}", buffer.size));
+            return;
+        }
+        let into = (buffer.gpu, offset);
+        self.write(to);
+        if offset % 4 == 0 {
+            self.frame.copy_part((from, 0), into, 4);
+        } else {
+            self.merge((from, 0), into, bytes);
         }
     }
     /// Any bytes of one buffer into another, after what was drawn, and none beside them: a GPU
@@ -543,7 +599,7 @@ impl Device {
             return;
         }
         let (into, ends) = ((buffer.gpu, offset), offset + lines.row == buffer.size);
-        buffer.touched = self.frame.number;
+        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
         let staged = self.frame.fill(lines);
         if offset % 4 == 0 && (lines.row % 4 == 0 || ends) {
             self.frame.copy_part(staged, into, lines.row.next_multiple_of(4));

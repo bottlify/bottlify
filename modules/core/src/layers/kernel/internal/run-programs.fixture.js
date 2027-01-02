@@ -20,16 +20,17 @@ const MASKS = [undefined, 1, 2, 3, 4, 6];
  * @param {(options: any) => any} schedule  makes the scheduler
  * @param {() => number} draw  numbers from 0 to 1, by a seed
  * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number, byNeed?: boolean,
- *     calls?: boolean, pins?: boolean }} how  `byNeed`: an executor more is opened by need, as in
- *     a run; `calls`: threads call the host each at a rate of its own, work for long stretches,
- *     and the executors open as they are asked for and are let go; `pins`: threads of one priority,
- *     some for the first processor or one that does not open; `ends`: threads end; `timed`: quanta
- *     are host time, as in a run, not instructions alone
+ *     calls?: boolean, pins?: boolean, holds?: number }} how  `byNeed`: an executor more is opened
+ *     by need, as in a run; `calls`: threads call the host each at a rate of its own, work for
+ *     long stretches, and the executors open as they are asked for and are let go; `pins`: threads
+ *     of one priority, some for the first processor or one that does not open; `holds`: how long,
+ *     in ms, one let go on keeps its executor while another waits; `ends`: threads end; `timed`:
+ *     quanta are host time, as in a run, not instructions alone
  * @returns {{ picks: string[], did: Record<string, number>, sched: any }}  whose slice each was,
  *     where, how many could run at it, and each stop; and how often each thing was done
  */
 export function runProgram(schedule, draw, { executors, ends, timed, turns = 400,
-    byNeed = false, calls: busy = false, pins = false })
+    byNeed = false, calls: busy = false, pins = false, holds = 5 })
 {
     const below = (/** @type {number} */ n)=>Math.floor(draw() * n);
     let wall = 0;
@@ -65,7 +66,7 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
                 return null;
             }
             // One let go on keeps its thread, for a turn or until somebody wants it.
-            if (busy && (goes === 'goOn true' || goes === 'hold' && wall - slice.from < 5)
+            if (busy && (goes === 'goOn true' || goes === 'hold' && wall - slice.from < holds)
                 && slice.thread.state === ThreadState.RUNNING && below(64) !== 0)
             {
                 slice.end = wall + 0.25 * (1 + below(6));
