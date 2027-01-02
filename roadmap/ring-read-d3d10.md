@@ -87,4 +87,6 @@ counted. Each is worth merging by itself but the fifth.
   read from a run first: fewer calls that reach the host may pay before step 6 does, as copies did.
 - Buffers' DISCARD and NO_OVERWRITE by place are another's work, under way (`seam/d3d10-ring.js`,
   `moveOnto`): `PLAYED` goes up only for the oldest storage left, as the guest counts them in order.
-- Direct3D 11's deferred contexts do not write the ring.
+- Not in the ring: Direct3D 11's deferred contexts; the begin and end of a timestamp and of the disjoint
+  query around it, whose answer is the moment of the call; an answer asked for (`GetData`), which plays
+  the ring first.

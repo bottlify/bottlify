@@ -519,7 +519,7 @@ const carryAll = (call, queries, { sampled, updated }, bound)=>{
 };
 /** D3D10_QUERY's kinds a program of the gate asks, each with the bytes of its answer. */
 const QUERIES = /** @type {const} */ ([['event', 0, 4], ['occlusion', 1, 8], ['timestamp', 2, 8],
-    ['statistics', 4, 64], ['predicate', 5, 4]]);
+    ['disjoint', 3, 16], ['statistics', 4, 64], ['predicate', 5, 4]]);
 /**
  * Some of a program's queries begun, ended or asked of, in no order they have to be: twice begun,
  * ended and never begun, asked of before its end, with the work it waits for sent and not.
