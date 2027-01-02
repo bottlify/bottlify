@@ -28,31 +28,128 @@
 import { RoomRefused } from '@bottlify/cellar';
 import { ByteRange, processBytes } from '../../../system/byte-range.js';
 
+/** The first eight registers of a long-mode block by their low dwords, as an array of them is. */
+class LowDwords {
+    /** @param {Int32Array} words */
+    constructor(words){
+        this.words = words;
+    }
+
+    get length(){
+        return 8;
+    }
+
+    /** @param {number} value */
+    fill(value){
+        for (let index = 0; index < 8; index++)
+        {
+            this.words[index * 2] = value;
+        }
+        return this;
+    }
+
+    *[Symbol.iterator](){
+        for (let index = 0; index < 8; index++)
+        {
+            yield this.words[index * 2];
+        }
+    }
+}
+for (let index = 0; index < 8; index++)
+{
+    Object.defineProperty(LowDwords.prototype, index, { enumerable: true,
+        /** @this {LowDwords} */
+        get(){ return this.words[index * 2]; },
+        /** @this {LowDwords} @param {number} value */
+        set(value){ this.words[index * 2] = value; } });
+}
+
 /**
- * A thread's context: the whole state block, plus the fields the cpu module
- * mutates on a saved context before restoring it.
+ * A thread's context: the whole state block, and its fields as they lie there, read and written
+ * in place: a switch copies the block and nothing beside it.
  *
- * @typedef {Object} BlockContext
- * @property {Uint8Array} block
- * @property {number[]} reg32
- * @property {number} eip
- * @property {number} previousIp
- * @property {number} inHlt
- * @property {number} fsBase
- * @property {number} [gsBase]  A long-mode thread's: its TEB, which GS addresses.
- * @property {import('../engine.js').StateLayout} layout
- *
- * In long mode `reg32` holds each of the first eight registers' low dwords and
- * `eip` RIP whole: a restore writes the registers into the low halves and
- * leaves the upper ones as the block has them, so a resume that moves the stack
- * pointer or the accumulator keeps every quadword the thread holds; RIP is
- * written whole, as an image in a space runs past 4 GiB.
+ * In long mode `reg32` is each of the first eight registers' low dwords, and writing one leaves the
+ * upper half as the block has it, so a resume that moves the stack pointer or the accumulator
+ * keeps every quadword the thread holds; `eip` is RIP whole, as an image in a space runs past
+ * 4 GiB.
  */
+export class BlockContext {
+    /** @param {Uint8Array} block  4-aligned @param {import('../engine.js').StateLayout} layout */
+    constructor(block, layout){
+        this.block = block;
+        this.layout = layout;
+        this.inHlt = 0;
+        /** Whether it lies in its machine's memory, null till somebody asked.
+         * @type {boolean | null} */
+        this.near = null;
+        this.words = new Int32Array(block.buffer, block.byteOffset, block.byteLength >> 2);
+        const from = layout.regs >> 2;
+        /** @type {ArrayLike<number> & Iterable<number> & { [index: number]: number,
+         *     fill: (value: number) => unknown }} */
+        // cold: once a thread, as it is made.
+        this.reg32 = layout.bits === 64 ? /** @type {any} */ (
+            new LowDwords(this.words.subarray(from, from + 16)))
+            : this.words.subarray(from, from + 8); // cold: the same.
+    }
+
+    /** A word of the block, 0 where its layout has none. @param {number} at  by byte */
+    word(at){
+        return at >= 0 ? this.words[at >> 2] >>> 0 : 0;
+    }
+
+    /** @param {number} at @param {number} value */
+    put(at, value){
+        if (at >= 0)
+        {
+            this.words[at >> 2] = value;
+        }
+    }
+
+    get eip(){
+        const low = this.word(this.layout.eip);
+        return this.layout.bits === 64 ? low + this.word(this.layout.eip + 4) * 2 ** 32 : low;
+    }
+
+    set eip(eip){
+        const whole = eip < 0 ? eip >>> 0 : eip;
+        this.put(this.layout.eip, whole);
+        this.layout.bits === 64 && this.put(this.layout.eip + 4, Math.floor(whole / 2 ** 32));
+    }
+
+    get previousIp(){
+        return this.word(this.layout.previousIp);
+    }
+
+    set previousIp(eip){
+        this.put(this.layout.previousIp, eip);
+    }
+
+    get fsBase(){
+        return this.word(this.layout.fsBase);
+    }
+
+    set fsBase(base){
+        this.put(this.layout.fsBase, base);
+    }
+
+    /** A long-mode thread's: its TEB, which GS addresses. */
+    get gsBase(){
+        return this.layout.bits === 64 ? this.word(this.layout.gsBase)
+            + this.word(this.layout.gsBase + 4) * 2 ** 32 : 0;
+    }
+
+    set gsBase(base){
+        if (this.layout.bits === 64)
+        {
+            this.put(this.layout.gsBase, base);
+            this.put(this.layout.gsBase + 4, Math.floor(base / 2 ** 32));
+        }
+    }
+}
 
 /** @typedef {{ bytes: Uint8Array, release: () => void }} CacheBlock */
 const owner = Symbol('saved registers');
 /** @typedef {BlockContext & { [owner]?: CacheBlock | ByteRange }} Saved */
-const empty = new Uint8Array(0);
 
 /** Keep the scalar values for diagnostics after an exited thread loses its register block.
  * @param {Saved} context */
@@ -61,7 +158,12 @@ export function releaseContext(context){
     if (held)
     {
         context[owner] = undefined;
-        context.block = empty;
+        // What its fields say is a copy's, as another's registers lie there from here on.
+        const { block } = context;
+        const own = new BlockContext(new Uint8Array(block), context.layout); // cold: as it ends.
+        context.words = own.words;
+        context.reg32 = own.reg32;
+        context.block = own.block.subarray(0, 0); // cold: the same.
         if (held instanceof ByteRange)
         {
             held.dispose();
@@ -109,8 +211,8 @@ export function contextStore(run, space){
             }
             held = slot;
         }
-        pending = { block: held.bytes, reg32: new Array(8).fill(0), eip: 0, previousIp: 0,
-            inHlt: 0, fsBase: 0, gsBase: 0, layout: host.blockLayout(), [owner]: held };
+        pending = /** @type {Saved} */ (new BlockContext(held.bytes, host.blockLayout()));
+        pending[owner] = held;
         return pending;
     };
     const cancel = ()=>{
@@ -151,23 +253,22 @@ export function contextStore(run, space){
 }
 
 /**
- * Views over a host's state block, made once for each block: a typed array or
- * a view made at every switch was a fifth of a thread switch's cost.
+ * A view over a host's state block, made once for each block: one made at every switch was a fifth
+ * of a thread switch's cost.
  *
- * @type {WeakMap<Uint8Array, { view: DataView, words: Int32Array }>}
+ * @type {WeakMap<Uint8Array, DataView>}
  */
 const blockViews = new WeakMap();
 
-/** @param {Uint8Array} block  a state block, 4-aligned */
-function viewsOf(block){
-    let views = blockViews.get(block);
-    if (views === undefined)
+/** @param {Uint8Array} block */
+function viewOf(block){
+    let view = blockViews.get(block);
+    if (view === undefined)
     {
-        views = { view: new DataView(block.buffer, block.byteOffset, block.byteLength),
-            words: new Int32Array(block.buffer, block.byteOffset, block.byteLength >> 2) };
-        blockViews.set(block, views);
+        view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+        blockViews.set(block, view);
     }
-    return views;
+    return view;
 }
 
 /**
@@ -191,35 +292,10 @@ export function captureBlockContext(host, into){
     const layout = host.blockLayout();
     const source = /** @type {Uint8Array} */ (host.block());
     const context = into !== undefined && into.layout === layout
-        && into.block?.length === source.length && Array.isArray(into.reg32)
-        ? into
-        : { block: new Uint8Array(source.length), reg32: new Array(8).fill(0), eip: 0,
-            previousIp: 0, inHlt: 0, fsBase: 0, gsBase: 0, layout };
+        && into.block.length === source.length ? into
+        : new BlockContext(new Uint8Array(source.length), layout);
     context.block.set(source);
     context.inHlt = host.haltedFlag();
-    return readBlockContext(context);
-}
-
-/** The fields of a context read of its block. @param {BlockContext} context */
-export function readBlockContext(context){
-    const { layout } = context;
-    const { view, words } = viewsOf(context.block);
-    const registers = layout.regs >> 2;
-    // A long-mode register is two words, the low one first.
-    const stride = layout.bits === 64 ? 2 : 1;
-    for (let index = 0; index < 8; index++)
-    {
-        context.reg32[index] = words[registers + index * stride];
-    }
-    // RIP whole in long mode: an image in a space runs past 4 GiB.
-    context.eip = layout.bits === 64 ? Number(view.getBigUint64(layout.eip, true))
-        : view.getUint32(layout.eip, true) >>> 0;
-    if (layout.bits === 64)
-    {
-        context.gsBase = Number(view.getBigUint64(layout.gsBase, true));
-    }
-    context.previousIp = layout.previousIp >= 0 ? view.getUint32(layout.previousIp, true) >>> 0 : 0;
-    context.fsBase = layout.fsBase >= 0 ? view.getUint32(layout.fsBase, true) >>> 0 : 0;
     return context;
 }
 
@@ -232,36 +308,9 @@ export function readBlockContext(context){
 export function restoreBlockContext(host, context){
     const layout = context.layout;
     const block = /** @type {Uint8Array} */ (host.block());
-    const { view, words } = viewsOf(block);
+    const view = viewOf(block);
     const counter = layout.counter >= 0 ? view.getUint32(layout.counter, true) >>> 0 : 0;
     block.set(context.block);
-    const registers = layout.regs >> 2;
-    const stride = layout.bits === 64 ? 2 : 1;
-    for (let index = 0; index < 8; index++)
-    {
-        words[registers + index * stride] = context.reg32[index] | 0;
-    }
-    if (layout.bits === 64)
-    {
-        view.setBigUint64(layout.gsBase, BigInt((context.gsBase ?? 0) >>> 0), true);
-    }
-    if (layout.bits === 64)
-    {
-        const rip = context.eip < 0 ? context.eip >>> 0 : context.eip;
-        view.setBigUint64(layout.eip, BigInt(rip), true);
-    }
-    else
-    {
-        view.setUint32(layout.eip, context.eip >>> 0, true);
-    }
-    if (layout.previousIp >= 0)
-    {
-        view.setUint32(layout.previousIp, context.previousIp >>> 0, true);
-    }
-    if (layout.fsBase >= 0)
-    {
-        view.setUint32(layout.fsBase, context.fsBase >>> 0, true);
-    }
     if (layout.counter >= 0)
     {
         view.setUint32(layout.counter, counter, true);
@@ -366,22 +415,20 @@ const isLong = ({ block, layout })=>layout?.bits === 64 && block instanceof Uint
 
 /** Where a saved thread's stack is, whole at either width. @param {any} context @returns {number} */
 export function stackOf(context){
-    const { block, layout, reg32 } = context;
+    const { layout, reg32 } = context;
     const low = reg32[STACK_REGISTER] >>> 0;
     return !isLong(context) ? low
-        : low + 2 ** 32 * new DataView(block.buffer, block.byteOffset, block.byteLength)
-            .getUint32(layout.regs + STACK_REGISTER * 8 + 4, true);
+        : low + 2 ** 32 * context.word(layout.regs + STACK_REGISTER * 8 + 4);
 }
 
 /** Moves a saved thread's stack there. @param {any} context @param {number} address */
 export function setStackOf(context, address){
-    const { block, layout, reg32 } = context;
+    const { layout, reg32 } = context;
     reg32[STACK_REGISTER] = address | 0;
     if (isLong(context))
     {
-        new DataView(block.buffer, block.byteOffset, block.byteLength).setUint32(
-            layout.regs + STACK_REGISTER * 8 + 4,
-            address < 0 ? 0 : Math.floor(address / 2 ** 32), true);
+        context.put(layout.regs + STACK_REGISTER * 8 + 4,
+            address < 0 ? 0 : Math.floor(address / 2 ** 32));
     }
 }
 
@@ -400,8 +447,7 @@ export function setStackOf(context, address){
  */
 
 /**
- * Writes `long` into a saved long-mode context. The low dwords of the first
- * eight registers are kept in `reg32` as well, which a restore writes last.
+ * Writes `long` into a saved long-mode context.
  *
  * @param {any} context  A block context of a 64-bit thread.
  * @param {LongRegisters} long
@@ -416,10 +462,6 @@ export function setContextLong(context, long){
     // One left out is passed over: a call's answer, set by itself.
     long.gpr?.forEach((value, index)=>{
         view.setBigUint64(layout.regs + index * 8, BigInt.asUintN(64, value), true);
-        if (index < 8)
-        {
-            context.reg32[index] = Number(BigInt.asIntN(32, value));
-        }
     });
     if (long.xmm)
     {

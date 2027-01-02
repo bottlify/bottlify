@@ -46,7 +46,7 @@ import { createCodeReckoning } from './code-reckoning.js';
 import { createCompiledBytes } from './compiled-bytes.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
 import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
-import { captureBlockContext, readBlockContext, restoreBlockContext } from './context.js';
+import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createLentRoom, lentRoomBytes } from './lent-room.js';
@@ -704,6 +704,20 @@ export async function loadHostEngine(config, interpreter = null){
             ? { address: run?.address, ...bits === 64 ? { space } : {} } : {} }, interpreter);
     }
 }
+
+/** Whether a module's function takes addresses of 64 bits. @param {(from: any, to: any) => void} change */
+const isWide = change=>{
+    try
+    {
+        // Neither side: nothing changes.
+        change(0, 0);
+        return false;
+    }
+    catch (e){
+        void e;
+        return true;
+    }
+};
 
 /**
  * Builds the cork host over a memory of its own.
@@ -7972,18 +7986,50 @@ export function createCorkHost(config){
         }
         counter.moved();
     };
+    /** The module's own change of threads (`run_slice.rs`), once it is there, and how it takes an
+     * address; null before, and where the registers lie in no memory of the machine's.
+     * @type {((from: number, to: number) => void) | null} */
+    let changesThreads = null;
+    const threadChanger = ()=>{
+        if (changesThreads === null && roundsReady())
+        {
+            const { switch_to: change } = /** @type {any} */ (wasmTier?.module() ?? {});
+            changesThreads = change === undefined ? null
+                // cold: once a processor.
+                : isWide(change) ? (from, to)=>change(BigInt(from), BigInt(to)) : change;
+        }
+        return changesThreads;
+    };
+    /** Whether a saved block lies where the module finds it: asked once of each.
+     * @param {any} context */
+    const isInMachine = context=>context.near ??= liesIn(context.block, host.block());
     // The record a region left is folded into the flags word first, the same
     // state said whole: a saved context's word is what GetThreadContext answers
     // and what a context set back puts in place, and the record would be dropped
     // there - a .NET collector restores the context it read once it is done.
     host.captureContext = (/** @type {any} */ into)=>{
-        eflagsWord();
-        return captureBlockContext(host, into);
+        const change = into === undefined || !isInMachine(into) ? null : threadChanger();
+        if (change === null)
+        {
+            eflagsWord();
+            return captureBlockContext(host, into);
+        }
+        // What the flags word owes is settled there.
+        change(into.block.byteOffset, 0);
+        into.inHlt = host.haltedFlag();
+        return into;
     };
-    /** A context that `switch_to` wrote, its fields read of its block again. @param {any} context */
-    host.contextRead = context=>readBlockContext(context);
     host.restoreContext = (/** @type {any} */ context)=>{
-        restoreBlockContext(host, context);
+        const change = isInMachine(context) ? threadChanger() : null;
+        if (change === null)
+        {
+            restoreBlockContext(host, context);
+        }
+        else
+        {
+            change(0, context.block.byteOffset);
+            host.setHaltedFlag(context.inHlt);
+        }
         ask(Hosts.START, false);
     };
     if (trace)
