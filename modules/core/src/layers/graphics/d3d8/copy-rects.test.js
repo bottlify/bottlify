@@ -90,7 +90,7 @@ for (const [name, format] of Object.entries({ X8R8G8B8: D3DFMT.X8R8G8B8, R5G6B5:
 }
 
 // What is drawn by the command ring says nothing to the device's own calls.
-test('a target read, drawn over by the command ring and read again is the second picture', async()=>{
+test('a target read, drawn over by the command ring and read again is the second', async()=>{
     const { here, device: d3d } = device(D3DFMT.X8R8G8B8);
     const { surface } = levelOf(d3d, D3DFMT.X8R8G8B8, 0, D3DPOOL.SYSTEMMEM);
     /** @type {any} */
