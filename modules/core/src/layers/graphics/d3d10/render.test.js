@@ -1164,10 +1164,9 @@ test('a texture with initial data is uploaded, and a draw binds its view and sam
         device.Draw(3, 0);
         await h.present();
 
-        // The vertex shader writes no TEXCOORD, which the link reports; the
-        // draw is refused rather than fed zeros.
-        assert.equal(h.gpu.count('draw'), 0);
-        assert.ok(h.divergences.some(line=>line.includes('TEXCOORD0 has no vertex output')));
+        // The vertex shader writes no TEXCOORD: it reads zero, and that is said.
+        assert.equal(h.gpu.count('draw'), 1);
+        assert.ok(h.divergences.some(line=>line.includes('reads TEXCOORD0, which no stage')));
     });
 
 test('a sampled draw binds the texture view and a sampler built from the state', async()=>{

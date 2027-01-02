@@ -121,7 +121,8 @@ impl Translator<'_, '_> {
             .map(|offset| self.texel_offset(offset, shaped.width, shaped.row));
         shaped.layer = shaped.layer.map(|layer| ir.make(I1, &[layer]));
         let slot = self.program.number(&sampler);
-        if texture.depth {
+        // WebGPU reads depths and integers through no filtering sampler.
+        if texture.depth || matches!(texture.returned, returned::UINT | returned::SINT) {
             let mut shader = self.shader.borrow_mut();
             if let Some(one) = shader.samplers.iter_mut()
                 .find(|one| one.slot == slot).filter(|one| !one.comparison)
@@ -256,11 +257,10 @@ impl Translator<'_, '_> {
         let operand = self.program.operand(instruction, resource);
         let found = self.texture_of(&operand);
         if found.is_some_and(|(_, texture)| {
-            matches!(texture.returned, returned::UINT | returned::SINT)
-                || matches!(texture.dimension, dimension::TEXTURE1D | dimension::TEXTURE1DARRAY
-                    | dimension::TEXTURE3D)
+            matches!(texture.dimension, dimension::TEXTURE1D | dimension::TEXTURE1DARRAY
+                | dimension::TEXTURE3D)
         }) {
-            self.unsupported(format!("{} on an integer, one- or three-dimensional texture",
+            self.unsupported(format!("{} on a one- or three-dimensional texture",
                 name_of(instruction.opcode)));
             return;
         }

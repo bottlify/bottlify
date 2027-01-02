@@ -217,6 +217,7 @@ impl Request {
             clips: self.flag(),
             blends_floats: self.flag(),
             unclips: self.flag(),
+            numbers: self.flag(),
         }
     }
     pub fn linking(&mut self) -> Linking<'static> {
@@ -248,6 +249,7 @@ impl Request {
             early: self.option(Self::early),
             dual_source: self.flag(),
             clips: self.flag(),
+            numbers: self.flag(),
         }
     }
 }

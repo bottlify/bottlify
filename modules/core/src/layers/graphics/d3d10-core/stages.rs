@@ -516,7 +516,8 @@ pub fn drawn<'a>(shader: &Shader<'a>, stream: u32, registers: u32) -> (Shader<'a
     declare::read_made(&drawn.ir, registers);
     let mut text = Text::default();
     text.add("@group(2) @binding(0) var<storage, read> gsVertices: array<vec4<u32>>;\n");
-    (drawn, Load { text, params: "@builtin(vertex_index) gsVertex: u32", load: Text::default() })
+    (drawn, Load { text, params: "@builtin(vertex_index) gsVertex: u32", load: Text::default(),
+        primitive: None })
 }
 
 /// The shader a vertex or a domain shader's program is as a geometry shader, to stream out what it
@@ -664,7 +665,7 @@ var<private> primitiveId: u32;
     copy(&hull.constants, &domain.constants,
         |register| format!("dsConstants[dsPatch * {constants}u + {register}u]"),
         |register| format!("    vpc[{register}]"), &mut load);
-    Load { text, params: "@builtin(vertex_index) dsVertex: u32", load }
+    Load { text, params: "@builtin(vertex_index) dsVertex: u32", load, primitive: Some("primitiveId") }
 }
 
 /// A domain shader, an invocation an index the tessellator wrote, for the geometry shader or the

@@ -1186,11 +1186,12 @@ export function translateShader(container, options = {}){
             shaped.layer = `i32(${shaped.layer})`;
         }
         const samplerName = sampler ? `s${sampler.indices[0].value}` : '';
-        // WebGPU reads a depth texture through no filtering sampler but a
-        // comparing one: a plain one used with it is declared non-filtering.
+        // WebGPU reads a depth texture through no filtering sampler but a comparing one, and
+        // integers through none: a plain one used with them is declared non-filtering.
         const declared = sampler ? result.samplers.find(one=>one.slot
             === sampler.indices[0].value) : null;
-        if (declared && texture.depth && !declared.comparison)
+        if (declared && !declared.comparison && (texture.depth
+            || texture.returnType === RETURN_TYPE.UINT || texture.returnType === RETURN_TYPE.SINT))
         {
             declared.nonFiltering = true;
         }
@@ -2644,14 +2645,11 @@ export function translateShader(container, options = {}){
                 const at = { resource: programmed ? 3 : 2, sampler: programmed ? 4 : 3 };
                 const resource = instruction.operands[at.resource];
                 const gathered = textureOf(resource.indices[0].value);
-                if (gathered && (gathered.returnType === RETURN_TYPE.UINT
-                    || gathered.returnType === RETURN_TYPE.SINT
-                    || gathered.dimension === RESOURCE_DIMENSION.TEXTURE1D
+                if (gathered && (gathered.dimension === RESOURCE_DIMENSION.TEXTURE1D
                     || gathered.dimension === RESOURCE_DIMENSION.TEXTURE1DARRAY
                     || gathered.dimension === RESOURCE_DIMENSION.TEXTURE3D))
                 {
-                    unsupported(`${instruction.name} on an integer, one- or three-dimensional`
-                        + ' texture');
+                    unsupported(`${instruction.name} on a one- or three-dimensional texture`);
                     break;
                 }
                 if (compared && gathered)
@@ -2968,7 +2966,7 @@ export function translateShader(container, options = {}){
                 const size = modifier & MODIFIER.ABS ? '0x7fffu' : '0xffffu';
                 store(dest, perComponent(value=>`bitcast<u32>(unpack2x16float(${
                     modifier & MODIFIER.NEG ? `((${value} & ${size}) ^ 0x8000u)`
-                        : `${value} & ${size}`}).x)`, [u({ ...a, modifier: MODIFIER.NONE })]));
+                        : `${value} & ${size}`}).x)`, [untyped(a)]));
                 break;
             }
             case OPCODE.RCP:
@@ -3615,6 +3613,8 @@ const semanticKey = element=>`${element.name.toUpperCase()}${element.index}`;
  *           attributes  The vertex inputs, for the input layout to match against.
  * @property {number[]} targets     The render targets the pixel shader writes.
  * @property {string[]} unsupported Why the pair cannot be built, if it cannot.
+ * @property {string[]} unwritten   What the pixel shader reads and no stage before it writes: it
+ *                                  is zero.
  */
 
 /**
@@ -3632,6 +3632,10 @@ const INTERPOLATION = Object.freeze(/** @type {Record<number, string>} */ ({
 }));
 
 /** The members a primitive's render target array index and viewport index travel as. */
+/** What one stage may hand the next as it does any value of its own. */
+const HANDED = /** @type {ReadonlySet<number>} */ (new Set([SYSTEM_VALUE.UNDEFINED, SYSTEM_VALUE.CLIP_DISTANCE,
+    SYSTEM_VALUE.CULL_DISTANCE, SYSTEM_VALUE.VERTEX_ID, SYSTEM_VALUE.PRIMITIVE_ID,
+    SYSTEM_VALUE.INSTANCE_ID, SYSTEM_VALUE.IS_FRONT_FACE]));
 const ROUTES = Object.freeze(/** @type {Record<number, string>} */ ({
     [SYSTEM_VALUE.RENDER_TARGET_ARRAY_INDEX]: 'rtLayer',
     [SYSTEM_VALUE.VIEWPORT_ARRAY_INDEX]: 'rtViewport',
@@ -3753,6 +3757,7 @@ export const ownEntries = (shader, visibility)=>declarations(shader, 0, visibili
  * @param {TranslatedShader} vs
  * @param {TranslatedShader} ps
  * @param {{ targets?: readonly number[], vertexLoad?: VertexLoad, clipDistances?: boolean,
+ *     primitiveIndex?: boolean,
  *     depthBias?: { units: number, slope: number, clamp: number },
  *     vertexPull?: VertexPull, layerPass?: { index: number, count: number },
  *     alphaCoverage?: boolean, sampleCount?: number,
@@ -3779,7 +3784,8 @@ export const ownEntries = (shader, visibility)=>declarations(shader, 0, visibili
  *     fragment's depth (`units` the constant bias already in depth, `slope` the
  *     slope scale, `clamp` the clamp, as Direct3D adds them); not where the pixel
  *     shader writes its depth, which no bias touches. `clipDistances`: the device clips
- *     by the distances a vertex writes (WebGPU's `clip-distances`).
+ *     by the distances a vertex writes (WebGPU's `clip-distances`). `primitiveIndex`: it numbers
+ *     a draw's primitives for the fragment stage (`primitive-index`).
  * @returns {LinkedProgram}
  */
 export function linkProgram(vs, ps, options = {}){
@@ -3901,7 +3907,12 @@ export function linkProgram(vs, ps, options = {}){
                     into.push(`bitcast<f32>(${value}.${COMPONENT[c]})`);
                 }
             }
-            continue;
+            // Read by the pixel shader, it is handed on as well.
+            if (!ps.inputs.some(one=>one.systemValue === element.systemValue
+                && one.index === element.index))
+            {
+                continue;
+            }
         }
         if (element.systemValue === SYSTEM_VALUE.POSITION)
         {
@@ -3918,7 +3929,7 @@ export function linkProgram(vs, ps, options = {}){
             routes.set(route, `${value}.${COMPONENT[firstComponent(element.mask)]}`);
             continue;
         }
-        if (element.systemValue !== SYSTEM_VALUE.UNDEFINED)
+        if (!HANDED.has(element.systemValue))
         {
             unsupported.push(`vertex output system value ${element.systemValue}`);
             continue;
@@ -3986,6 +3997,11 @@ export function linkProgram(vs, ps, options = {}){
     }
     travelling(culls.map(value=>`select(0.0, 1.0, ${value} >= 0.0)`), 'cullKept',
         '$ == vec4<f32>(0.0)');
+    const patch = options.vertexLoad?.primitive;
+    if (patch && ps.inputs.some(one=>one.systemValue === SYSTEM_VALUE.PRIMITIVE_ID))
+    {
+        routes.set('primitive', patch);
+    }
     // The layer and viewport a primitive goes to, from its first vertex as
     // Direct3D takes them from its leading one. WebGPU draws a pass into one
     // layer through one viewport, so a draw that routes primitives is drawn
@@ -4024,6 +4040,9 @@ export function linkProgram(vs, ps, options = {}){
     }
     /** The pixel stage's member each location arrives as. @type {Map<number, string>} */
     const arrived = new Map();
+    /** What the pixel shader reads and no stage before it writes. @type {string[]} */
+    const unwritten = [];
+    let numbered = false;
     for (const element of ps.inputs)
     {
         if (element.register >= ps.inputRegisters)
@@ -4037,10 +4056,30 @@ export function linkProgram(vs, ps, options = {}){
             psLoad.push(`    ${name} = bitcast<${REG}>(in.${name});`);
             continue;
         }
-        if (element.systemValue === SYSTEM_VALUE.IS_FRONT_FACE)
+        const passed = varyings.has(semanticKey(element));
+        const lane = COMPONENT[firstComponent(element.mask)];
+        if (element.systemValue === SYSTEM_VALUE.IS_FRONT_FACE && !passed)
         {
             psIn.push(`    @builtin(front_facing) ${name}: bool,`);
-            psLoad.push(`    ${name}.x = select(0u, 0xffffffffu, in.${name});`);
+            psLoad.push(`    ${name}.${lane} = select(0u, 0xffffffffu, in.${name});`);
+            continue;
+        }
+        if (element.systemValue === SYSTEM_VALUE.PRIMITIVE_ID && !passed)
+        {
+            if (routes.has('primitive'))
+            {
+                psLoad.push(`    ${name}.${lane} = in.primitive;`);
+            }
+            else if (options.primitiveIndex)
+            {
+                numbered = true;
+                psIn.push(`    @builtin(primitive_index) ${name}: u32,`);
+                psLoad.push(`    ${name}.${lane} = in.${name};`);
+            }
+            else
+            {
+                unsupported.push('SV_PrimitiveID in a pixel shader without primitive-index');
+            }
             continue;
         }
         // Reading it runs the shader once a sample, in WebGPU as in Direct3D.
@@ -4058,7 +4097,7 @@ export function linkProgram(vs, ps, options = {}){
                 routes.has(route) ? `in.${route}` : '0u'};`);
             continue;
         }
-        if (element.systemValue !== SYSTEM_VALUE.UNDEFINED)
+        if (!HANDED.has(element.systemValue))
         {
             unsupported.push(`pixel input system value ${element.systemValue}`);
             continue;
@@ -4070,10 +4109,10 @@ export function linkProgram(vs, ps, options = {}){
         {
             // An input the shader never reads (its signature's read mask
             // empty) needs no output; one it reads where the vertex shader
-            // wrote nothing reads as zero, and the pair says why.
+            // wrote nothing reads as zero, and that is said.
             if (element.readWriteMask !== 0)
             {
-                unsupported.push(`pixel input ${semanticKey(element)} has no vertex output`);
+                unwritten.push(semanticKey(element));
             }
             continue;
         }
@@ -4255,8 +4294,10 @@ export function linkProgram(vs, ps, options = {}){
         early.push(`    if (!(in.${member}.z ${compare} textureLoad(earlyDepth,`
             + ` vec2<i32>(in.${member}.xy), 0))) { discard; }`);
     }
+    const enabled = options.dualSource ? ['enable dual_source_blending;'] : [];
+    numbered && enabled.push('enable primitive_index;');
     const fragment = [
-        ...(options.dualSource ? ['enable dual_source_blending;'] : []),
+        ...enabled,
         'diagnostic(off, derivative_uniformity);',
         ...(ps.rasterizerSamples ? [`const rasterSamples: u32 = ${options.sampleCount ?? 1}u;`]
             : []),
@@ -4283,6 +4324,7 @@ export function linkProgram(vs, ps, options = {}){
         attributes,
         targets,
         unsupported,
+        unwritten,
     };
 }
 
@@ -4874,6 +4916,8 @@ export function linkGeometryDraw(gs, stage, stream, ps, options = {}){
  * @property {string[]} text    Module-scope declarations the load reads.
  * @property {string} params    The vertex entry point's parameters.
  * @property {string[]} load    Statements filling the stage's registers.
+ * @property {string} [primitive]  The primitive the vertex is of, where what is drawn is not
+ *                              what the program has: a patch.
  */
 
 /** @param {number} mask @returns {number} */
@@ -5175,6 +5219,7 @@ export function linkDomain(ds, dsContainer, ps, hull, stage, options = {}){
         text: load.text,
         params: '@builtin(vertex_index) dsVertex: u32',
         load: load.load,
+        primitive: 'primitiveId',
     } });
 }
 
