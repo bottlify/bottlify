@@ -2061,6 +2061,19 @@
    ]
   },
   {
+   "path": "tools/gates/gl-values-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does GLSL compute the numbers of its specification in the renderer in Rust, where both renderers once had them wrong alike?",
+   "command": "npm run cdp:values",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-values-draw.mjs",
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-texel-gate.mjs",
    "category": "gates",
    "kind": "gate",
