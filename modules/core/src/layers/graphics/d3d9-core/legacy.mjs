@@ -15,7 +15,7 @@ import { D3DERR_INVALIDCALL } from '../d3d9/constants.js';
 import { legacyBlocks } from './live/legacy-blocks.mjs';
 import { bindings } from './live/bindings.mjs';
 import { packets, individual } from './live/packets.mjs';
-import { after, declaration, endsWithRoot, resources } from './live/resources.mjs';
+import { after, declaration, endsWithRoot, refusedShader, resources } from './live/resources.mjs';
 import { storageReads } from './live/memory.mjs';
 
 /** @type {readonly never[]} */
@@ -58,9 +58,10 @@ export function attach(services, create, device, p, seven){
             x = 0, y = 0, w = 0, h = 0)=>store.readTexture(id, level, face, x, y, w, h, true),
         undrawn: ()=>services.divergence?.('Direct3D ' + api, 'Rust skipped a draw', 'loss'),
         shaderRefused: (/** @type {any} */ why)=>
-            services.divergence?.('Direct3D ' + api, 'Shader refused ' + why.id, 'loss'),
+            services.divergence?.('Direct3D ' + api, refusedShader(why), 'loss'),
+        unlikeTexture: (/** @type {string} */ why)=>services.divergence?.('Direct3D ' + api, why),
     });
-    if (probe.legacyStamp(api) !== parseInt(stampOf(set).split(':')[1], 16))
+    if (probe.openLegacy(api) !== parseInt(stampOf(set).split(':')[1], 16))
     {
         probe.destroy();
         throw new Error('Legacy renderer command table mismatch');

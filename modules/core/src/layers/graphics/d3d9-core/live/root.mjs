@@ -9,7 +9,7 @@ import { D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DUSAGE,
     SIMULTANEOUS_TARGETS } from '../../d3d9/constants.js';
 import { createDirect3D9 } from '../../d3d9/device.js';
 import { playedDirect3D } from '../../remote/direct3d.js';
-import { after, endsWithRoot, resources } from './resources.mjs';
+import { after, endsWithRoot, refusedShader, resources } from './resources.mjs';
 import { storageReads } from './memory.mjs';
 import { processOnCpu } from './process-vertices.mjs';
 import { stateBlocks } from './state-blocks.mjs';
@@ -50,12 +50,10 @@ export function rustFactory(services, create, notify, replayed = false){
                     + ' buffer bound, a range past the end of one, or a stride short of its'
                         + ' vertex'),
                     shaderRefused: (/** @type {any} */ failure)=>{
-                        const stage = failure.pixel ? 'pixel' : 'vertex';
-                        rest.divergence?.('Direct3D', stage + ' shader ' + failure.id
-                        + ' was not drawn (compiler error ' + failure.code + ' at word '
-                        + failure.word + ', opcode ' + failure.opcode + ')');
+                        rest.divergence?.('Direct3D', refusedShader(failure), 'loss');
                         notify({ ...status(), refusedDraw: failure });
                     },
+                    unlikeTexture: (/** @type {string} */ why)=>rest.divergence?.('Direct3D', why),
                     autoDepth: parameters.enableAutoDepthStencil === true,
                     autoDepthFormat: parameters.enableAutoDepthStencil
                         ? parameters.autoDepthStencilFormat : undefined,
