@@ -108,7 +108,6 @@
  "modules/core/src/layers/graphics/d3d10/geometry-wgsl.js": 2,
  "modules/core/src/layers/graphics/d3d10/geometry.js": 4,
  "modules/core/src/layers/graphics/d3d10/gpuformats.js": 4,
- "modules/core/src/layers/graphics/d3d10/pipeline.js": 2,
  "modules/core/src/layers/graphics/d3d10/queries.js": 2,
  "modules/core/src/layers/graphics/d3d10/reflection.js": 11,
  "modules/core/src/layers/graphics/d3d10/render.js": 21,

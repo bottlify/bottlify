@@ -64,14 +64,12 @@ import { createDrawStatistics, createQueryObject } from './queries.js';
 import { channelsOf } from './uavclear.js';
 import { D3D10_COMMANDS } from './commands.js';
 import { createKept } from './kept.js';
-import { createRenderer } from './render.js';
 import { validStreamOutput } from './streamout.js';
 import {
     VIEW_KINDS, createResource, createView, resolveMipLevels, resolveViewDesc, textureInterfaces,
 } from './resources.js';
 import { dropBinding } from './binding.js';
-import { createBound } from './bound.js';
-import { createPipelineState } from './pipeline.js';
+import { bindAll, createBound } from './bound.js';
 import { createDeferredContext, createImmediateContext } from '../d3d11/context.js';
 import { STATE_KIND, createStateStore } from './states.js';
 import {
@@ -150,6 +148,10 @@ const DEFAULT_FRAME_LATENCY = 3;
 const MAXIMUM_FRAME_LATENCY = 16;
 
 /** @returns {never} */
+const noCore = ()=>{
+    throw new TypeError('a device that draws requires its core');
+};
+/** @returns {never} */
 const noRun = ()=>{
     throw new TypeError('a device that only records requires the run it is in');
 };
@@ -190,6 +192,10 @@ const PREDICATE_QUERIES = new Set([
  * @property {any} [gpuDevice]  the GPU's device, which `live` draws on
  * @property {(options: DeviceOptions, eleven: boolean) => any} [live]  what draws, and keeps what
  *     is bound (`d3d10-core/live.mjs`), of the side that plays
+ * @property {typeof import('./render.js').createRenderer} [direct3d10Renderer]  the renderer in
+ *     JavaScript, which only tests draw by
+ * @property {typeof import('./pipeline.fixture.js').createPipelineState} [direct3d10Bindings]  and
+ *     what it draws with
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
@@ -827,7 +833,8 @@ function createDevice(options = {}){
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
     const sharing = sharingOf(options);
     const d3d11 = options.api === 'd3d11';
-    const ownRenderer = ()=>(options.backend ? createRenderer : createKept)({
+    const drawsHere = options.backend && !options.live;
+    const ownRenderer = ()=>(drawsHere ? options.direct3d10Renderer ?? noCore() : createKept)({
         backend: options.backend ?? null,
         shaders: options.shaders,
         sharing,
@@ -849,17 +856,19 @@ function createDevice(options = {}){
     // Direct3D 10's device keeps the rasterizer state it binds alive past the
     // program's last reference, and nothing else (test_state_refcounting).
     const keeps = { keepsBound: d3d11, keepsRasterizer: true };
-    const ownState = ()=>createPipelineState({ diverge, keepsBound: d3d11,
-        keepsRasterizer: true });
     // Drawn by a core that keeps what is bound itself (`d3d10-core/live.mjs`).
     const live = options.live?.(options, d3d11) ?? null;
-    /** @type {ReturnType<typeof createRenderer>} */
+    /** @type {ReturnType<typeof import('./render.js').createRenderer>} */
     const renderer = live ? live.renderer : ownRenderer();
     /** Whether a draw has anyone to look at all that is bound for. */
     const draws = live !== null || renderer.draws;
-    /** What is bound where nothing is drawn: the side a program's calls are recorded on. */
-    const bound = draws ? null : createBound(options.run ?? noRun(), diverge);
-    const recording = bound?.context(keeps) ?? null;
+    /** @type {ReturnType<typeof createBound> | null} */
+    let bound = null;
+    /** A context's bindings where the device does not draw by them: the immediate one's of a side
+     * that records, and every deferred one's. @param {{ keepsBound: boolean }} how */
+    const contextOf = how=>(bound ??= createBound(options.run ?? noRun(), diverge)).context(how);
+    const recording = draws ? null : contextOf(keeps);
+    const ownBindings = drawsHere ? options.direct3d10Bindings ?? noCore() : null;
     const statistics = recording ? null : createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
@@ -896,8 +905,8 @@ function createDevice(options = {}){
      */
     const namesNoMemory = data=>!!data && data.some(entry=>!entry || !entry.pSysMem);
 
-    /** @type {ReturnType<typeof createPipelineState>} */
-    const drawn = live ? live.state : recording ? /** @type {any} */ (null) : ownState();
+    /** @type {ReturnType<typeof import('./pipeline.fixture.js').createPipelineState>} */
+    const drawn = live ? live.state : ownBindings?.({ diverge, ...keeps });
     /** @type {import('../d3d11/context.js').ContextState} */
     const state = recording ?? drawn;
     const featureLevel = options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
@@ -953,8 +962,9 @@ function createDevice(options = {}){
     });
     /** @type {import('../d3d11/context.js').ContextServices} */
     const contextServices = { device: deviceHandle, retainDevice, releaseDevice,
-        holds: options.holds, state: ()=>bound?.context({ keepsBound: true })
-            ?? createPipelineState({ diverge, keepsBound: true }) };
+        holds: options.holds, methods: Object.keys(state.methods),
+        state: ()=>(ownBindings ? ownBindings({ diverge, keepsBound: true })
+            : contextOf({ keepsBound: true })) };
     const immediate = createImmediateContext(contextServices);
     let exceptionMode = 0;
     let textFilter = { width: 0, height: 0 };
@@ -2310,7 +2320,15 @@ function createDevice(options = {}){
             }
             try
             {
-                if (list.start)
+                if (list.start && live)
+                {
+                    // The core keeps its own: it is told them, read through a context.
+                    const from = contextOf({ keepsBound: true });
+                    from.restore(list.start);
+                    bindAll(from.methods, live.state.methods);
+                    from.dispose();
+                }
+                else if (list.start)
                 {
                     state.restore(list.start);
                 }

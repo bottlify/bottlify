@@ -31,6 +31,7 @@ import { createDirect3D10 } from './root.js';
 import {
     add, assemble, cb, dclConstantBuffer, dclInput, dclOutput, dclOutputSiv, mov, o, ret, v,
 } from './shader-fixtures.js';
+import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 /** The registers each stage's shaders declare, by slot: past LAID_BYTES, and more than offsets. */
 const DECLARED = [[1, 4], [2, 1, 3], [6, 1, 1, 1, 1, 2, 1], [1100, 2]];
@@ -77,7 +78,7 @@ async function run(seed, { offsets, recorded }){
     const before = backend.recordUniforms().reserve((1 << 20) / 4);
     assert.equal(before.dynamicOffset, 0);
     assert.ok(backend.recordUniforms().reserve(4).dynamicOffset > 0);
-    const drawing = { ...holding(rooms), backend,
+    const drawing = { ...holding(rooms), backend, ...drawnInJavaScript,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             void said.push(`${api}: ${detail}`) };
