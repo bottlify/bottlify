@@ -336,14 +336,13 @@ impl Device {
     pub fn play(&mut self, mut records: &[u32]) -> bool {
         while let [slot, bytes, ..] = *records {
             let length = bytes as usize / 4;
-            if length < 2 || length > records.len() {
+            let whole = length >= 2 && length <= records.len();
+            if !whole || !self.call(slot, &records[2..length]) {
+                self.said.lose(&format!("a record of slot {slot} and {bytes} bytes, {} on from it \
+                    to the run's end: {:x?}", records.len() * 4, &records[..records.len().min(12)]));
                 return false;
             }
-            let (record, rest) = records.split_at(length);
-            if !self.call(slot, &record[2..]) {
-                return false;
-            }
-            records = rest;
+            records = &records[length..];
         }
         records.is_empty()
     }

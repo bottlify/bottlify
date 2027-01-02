@@ -36,6 +36,8 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { COMMAND_RING_BYTES } from '../seam/block.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import {
@@ -59,6 +61,45 @@ test('a refused allocation leaves the next address for the same request on both 
     playedAtOnce(played, guest.shared));
     root.Make();
     assert.deepEqual(seen, [0, 0x10000, 0, 0x10000]);
+});
+
+test('a ring\'s run is played from a copy, a whole ring\'s too, where an update as long is read in'
+    + ' place', async()=>{
+    // The ring is cleared as soon as the run was sent, and the played side may read it after: a run
+    // of exactly the ring's 64 KB was lent, found cleared, and ended the drawing.
+    const guest = await guestMemory();
+    const at = guest.storage.allocate(COMMAND_RING_BYTES);
+    const { setBytes } = guest.shared.raw;
+    /** @type {string[]} */
+    const read = [];
+    /** @param {import('../d3d10/device.js').DeviceOptions} options */
+    const factory = options=>{
+        /** @param {string} name @returns {(bytes: import('../internal/guest-span.js').ByteSource,
+         *     objects?: any[], from?: number, to?: number) => number} */
+        const take = name=>(bytes, _, from = 0, to = bytes.byteLength)=>{
+            if (options.side === 'played')
+            {
+                setBytes(at, new Uint8Array(16));
+                read.push(`${name} ${to - from} ${bytes instanceof GuestSpan
+                    ? bytes.guest.u8(bytes.address + from) : bytes[from]}`);
+            }
+            return 0;
+        };
+        return { commands: take('run'), Update: take('update') };
+    };
+    const played = playedDirect3D10(factory, { ...deviceRooms(), borrower: guest.shared.borrower,
+        writeBack: setBytes });
+    const root = recordedDirect3D10(factory, { ...deviceRooms(), guest: guest.storage,
+        holdPages: guest.shared.holdPages }, playedAtOnce(played, guest.shared));
+    for (const bytes of [COMMAND_RING_BYTES - 4, COMMAND_RING_BYTES])
+    {
+        setBytes(at, new Uint8Array(16).fill(7));
+        root.commands(new GuestSpan(guest.storage.memory, at, bytes), []);
+    }
+    setBytes(at, new Uint8Array(16).fill(7));
+    root.Update(new GuestSpan(guest.storage.memory, at, COMMAND_RING_BYTES));
+    assert.deepEqual(read, [`run ${COMMAND_RING_BYTES - 4} 7`, `run ${COMMAND_RING_BYTES} 7`,
+        `update ${COMMAND_RING_BYTES} 0`]);
 });
 
 test('a block a call reads and lets go of is read before the heap has it, whatever records it',

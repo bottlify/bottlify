@@ -111,7 +111,7 @@ const RING_METHODS = Object.freeze(['UpdateSubresource', 'VSSetShader', 'PSSetSh
     'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer', 'OMSetRenderTargets',
     'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetViewports', 'RSSetScissorRects', 'Draw',
     'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-    'ClearDepthStencilView']);
+    'ClearDepthStencilView', 'CopyResource', 'CopySubresourceRegion']);
 
 /**
  * Direct3D 11's immediate context's methods that run in the guest, by the
@@ -125,7 +125,8 @@ export const CONTEXT_RING = Object.freeze({
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
         'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-        'ClearDepthStencilView', 'UpdateSubresource'].map(name=>[name, name])),
+        'ClearDepthStencilView', 'UpdateSubresource', 'CopyResource', 'CopySubresourceRegion']
+        .map(name=>[name, name])),
     VSSetShader: 'ContextVSSetShader',
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',

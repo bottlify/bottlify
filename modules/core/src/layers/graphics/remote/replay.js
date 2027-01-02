@@ -966,8 +966,14 @@ export function createRecording(options){
     if (options.placesFrom !== undefined)
     {
         transport.writer.placing(options.placesFrom, (address, length)=>{
+            if (open === RUN)
+            {
+                // A ring's own records: it is cleared and written again as the call returns.
+                return false;
+            }
             placed.push(address);
             placed.push(length);
+            return true;
         });
     }
     const drawn = new NumberList();

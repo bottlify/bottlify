@@ -93,6 +93,8 @@ const RS_SET_VIEWPORTS = 30;
 const RS_SET_SCISSOR_RECTS = 31;
 const CLEAR_RENDER_TARGET_VIEW = 35;
 const CLEAR_DEPTH_STENCIL_VIEW = 36;
+const COPY_SUBRESOURCE_REGION = 32;
+const COPY_RESOURCE = 33;
 const UPDATE_SUBRESOURCE = 34;
 /** The ring's record of a buffer's unmap, numbered past the device's slots (`commands.js`). */
 const BUFFER_UNMAP = 98;
@@ -1067,6 +1069,61 @@ export function ClearDepthStencilView({ u32, setU32, compareExchange, host, poin
     return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
         CLEAR_DEPTH_STENCIL_VIEW,
         ARGS + 16);
+}
+
+/**
+ * void CopyResource(this, ID3D10Resource *to, ID3D10Resource *from).
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} to @param {u32} from
+ * @returns {u32}
+ */
+export function CopyResource({ u32, setU32, compareExchange, host, pointerBytes }, self, to, from){
+    const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), ARGS + 8);
+    if (record === 0)
+    {
+        return host();
+    }
+    setU32(record + ARGS, to);
+    setU32(record + ARGS + 4, from);
+    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record, COPY_RESOURCE,
+        ARGS + 8);
+}
+
+/**
+ * void CopySubresourceRegion(this, ID3D10Resource *to, UINT into, UINT x, UINT y, UINT z,
+ *     ID3D10Resource *from, UINT of, const D3D10_BOX *box): whether there is a box, and its six
+ * words after the arguments.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} to @param {u32} into @param {u32} x
+ * @param {u32} y @param {u32} z @param {u32} from @param {u32} of @param {ptr} box
+ * @returns {u32}
+ */
+export function CopySubresourceRegion({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    to, into, x, y, z, from, of, box)
+{
+    const boxed = box !== 0 ? 24 : 0;
+    const record = touch({ u32 }, box, boxed) !== 0 ? 0
+        : reserve({ u32, compareExchange }, u32(self + pointerBytes), (ARGS + 32 + boxed) >>> 0);
+    if (record === 0)
+    {
+        return host();
+    }
+    setU32(record + ARGS, to);
+    setU32(record + ARGS + 4, into);
+    setU32(record + ARGS + 8, x);
+    setU32(record + ARGS + 12, y);
+    setU32(record + ARGS + 16, z);
+    setU32(record + ARGS + 20, from);
+    setU32(record + ARGS + 24, of);
+    setU32(record + ARGS + 28, boxed);
+    for (let at = 0; at < boxed; at += 4)
+    {
+        setU32(record + ARGS + 32 + at, u32(box + at));
+    }
+    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
+        COPY_SUBRESOURCE_REGION, (ARGS + 32 + boxed) >>> 0);
 }
 
 /**

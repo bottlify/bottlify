@@ -48,6 +48,7 @@ const READS = {
     RSSetScissorRects: at=>({ args: [2, at(0)], arrays: [32] }),
     ClearRenderTargetView: at=>({ args: [1, at(0)], arrays: [16] }),
     UpdateSubresource: at=>({ args: [RESOURCE, 0, 0, at(0), 0, 0], arrays: [UPDATED] }),
+    CopySubresourceRegion: at=>({ args: [1, 0, 0, 0, 0, 2, 0, at(0)], arrays: [24] }),
 };
 /** Those whose pointers are the program's to be written through, or an interface of ours. */
 const WRITES = ['BufferMap', 'ContextMap', 'ContextUnmap', 'ContextVSSetShader',
