@@ -264,7 +264,7 @@ function link(gl, c){
         gl.glDeleteShader(shader);
     }
     gl.glBindAttribLocation(program, 0, 'position');
-    c.captured && gl.glTransformFeedbackVaryings(program, c.captured.names,
+    c.captured?.names.length && gl.glTransformFeedbackVaryings(program, c.captured.names,
         c.captured.apart ? GL.SEPARATE_ATTRIBS : GL.INTERLEAVED_ATTRIBS);
     gl.glLinkProgram(program);
     return gl.glGetProgramiv(program, GL.LINK_STATUS)[0] ? program : null;
@@ -687,7 +687,8 @@ function bindWritten({ gl, store }){
 function bindImage({ gl, texels }, of){
     const { internal, numbers = '', depth = 0, solid = false, line = false, level = 0,
         layered = false, layer = 0, kept = false, hidden = false } = of;
-    const target = line ? depth ? 0x8c18 : 0x0de0 : solid ? GL.TEXTURE_3D : depth ? TEX.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
+    const target = line ? depth ? 0x8c18 : 0x0de0 : solid ? GL.TEXTURE_3D
+        : depth ? TEX.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
     const [own] = gl.glGenTextures(1);
     const side = SIDE << level;
     const [format, type] = [numbers ? RGBA_INTEGER : GL.RGBA,
@@ -710,9 +711,10 @@ function bindImage({ gl, texels }, of){
             (_, n)=>(n * 7 + k * 40) % 120));
         line && !depth ? gl.glTexImage1D(target, k, internal, wide, 0, format, type, given)
             : line ? gl.glTexImage2D(target, k, internal, wide, depth, 0, format, type, given)
-            : depth ? gl.glTexImage3D(target, k, internal, wide, wide, deep, 0, format, type, given)
-            : kept ? gl.glTexSubImage2D(target, k, 0, 0, wide, wide, format, type, given)
-                : gl.glTexImage2D(target, k, internal, wide, wide, 0, format, type, given);
+                : depth ? gl.glTexImage3D(target, k, internal, wide, wide, deep, 0, format,
+                    type, given)
+                    : kept ? gl.glTexSubImage2D(target, k, 0, 0, wide, wide, format, type, given)
+                        : gl.glTexImage2D(target, k, internal, wide, wide, 0, format, type, given);
     }
     const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
         fragment: `#version 130
@@ -743,7 +745,8 @@ function bindImage({ gl, texels }, of){
 }
 
 /**
- * @typedef {{ internal: number, numbers?: '' | 'i' | 'u', depth?: number, solid?: boolean, line?: boolean,
+ * @typedef {{ internal: number, numbers?: '' | 'i' | 'u', depth?: number, solid?: boolean,
+ *     line?: boolean,
  *     level?: number, layered?: boolean, layer?: number, kept?: boolean, hidden?: boolean
  *     }} ImageCase  `kept`: by glTexStorage2D; `hidden`: the case's own colours are looked at;
  *     `layer`: the one bound, or shown where all are
@@ -856,8 +859,8 @@ function arraysDrawn({ gl, texels, listed }, program, of){
  * A draw whose vertices are kept, and the window drawn by another program from what was: a place
  * of four floats and a colour of three. @param {Side} side @param {any} c
  */
-function capturedDrawn({ gl, texels }, { captured }){
-    const { mode, count, stride, apart, indexed, times = 1, room, last } = captured;
+function capturedDrawn({ gl, texels, listed }, { captured }){
+    const { mode, count, stride, apart, indexed, times = 1, room, last, seen, recalled } = captured;
     const TARGET = GL.TRANSFORM_FEEDBACK_BUFFER;
     const first = [...gl.glGenBuffersARB(apart ? 4 : 3)];
     /** @param {number} target @param {number} buffer @param {any} values */
@@ -880,8 +883,18 @@ function capturedDrawn({ gl, texels }, { captured }){
     gl.glEnableVertexAttribArrayARB(0);
     gl.glProvokingVertex(last ? GL.LAST_VERTEX_CONVENTION : GL.FIRST_VERTEX_CONVENTION);
     gl.glShadeModel(last ? GL.FLAT : GL.SMOOTH);
-    gl.glEnable(GL.RASTERIZER_DISCARD);
-    const made = mode === GL.POINTS ? GL.POINTS : mode <= GL.LINE_STRIP ? GL.LINES : GL.TRIANGLES;
+    if (captured.direct)
+    {
+        gl.glDisable(GL.DEPTH_TEST);
+        gl.glDrawArraysInstanced(mode, 2, count, times);
+        gl.glDrawArrays(mode, 9, count);
+        gl.glDisableVertexAttribArrayARB(0);
+        gl.glDeleteBuffersARB(first);
+        return;
+    }
+    seen || gl.glEnable(GL.RASTERIZER_DISCARD);
+    const made = captured.made ?? (mode === GL.POINTS ? GL.POINTS
+        : mode <= GL.LINE_STRIP ? GL.LINES : GL.TRIANGLES);
     gl.glBeginTransformFeedback(made);
     indexed ? gl.glDrawElements(mode, count, GL.UNSIGNED_SHORT, 0)
         : gl.glDrawArraysInstanced(mode, 2, count, times);
@@ -899,7 +912,9 @@ function capturedDrawn({ gl, texels }, { captured }){
         gl.glVertexAttribPointerARB(3, 1, GL.FLOAT, 0, stride, 32 + 24);
         gl.glEnableVertexAttribArrayARB(3);
         gl.glBeginTransformFeedback(made);
-        gl.glDrawArrays(made, 0, 18);
+        recalled === undefined ? gl.glDrawArrays(made, 0, 18)
+            : listed === undefined ? gl.glDrawArraysInstanced(made, 0, captured.has, times)
+                : gl.drawTransformFeedback(made, 0, 0, times);
         gl.glEndTransformFeedback();
         gl.glDisableVertexAttribArrayARB(3);
         into[0] = first[0];
@@ -920,7 +935,8 @@ function capturedDrawn({ gl, texels }, { captured }){
     gl.glVertexAttribPointerARB(1, 3, GL.FLOAT, 0, apart ? 12 : stride,
         apart ? 32 : 20 + stride);
     gl.glEnableVertexAttribArrayARB(1);
-    gl.glDrawArrays(made, 0, 48);
+    recalled === undefined ? gl.glDrawArrays(made, 0, 48)
+        : gl.drawTransformFeedback(recalled, 0, 0, 1);
     gl.glDisableVertexAttribArrayARB(0);
     gl.glDisableVertexAttribArrayARB(1);
     gl.glUseProgram(0);
@@ -930,9 +946,11 @@ function capturedDrawn({ gl, texels }, { captured }){
     gl.glDeleteBuffersARB(first);
 }
 
-/** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
-async function drawn(side, c){
+/** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} asked */
+async function drawn(side, asked){
     const { gl } = side;
+    const c = asked.direct && !side.listed ? { ...asked, fragment: asked.direct,
+        captured: asked.captured && { ...asked.captured, names: [], direct: true } } : asked;
     gl.glUseProgram(0);
     const program = link(gl, c);
     if (program === null)
@@ -945,8 +963,8 @@ async function drawn(side, c){
         : c.samples ? bindSamples(side, c.samples)
             : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
                 : c.depths ? bindDepths(side, c.depths) : null;
-    const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
-        (asked ? gl.glEnable(what) : gl.glDisable(what));
+    const on = (/** @type {number} */ what, /** @type {any} */ yes)=>
+        (yes ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
     on(GL.VERTEX_PROGRAM_POINT_SIZE_ARB, c.points);
     on(GL.CLIP_PLANE0 + 1, c.clipped);
@@ -962,7 +980,8 @@ async function drawn(side, c){
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
     const image = c.image ? bindImage(side, c.image) : null;
-    const show = c.layers ? aimAtLayers(gl, c.layers) : c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
+    const show = c.layers ? aimAtLayers(gl, c.layers)
+        : c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
     const { takes, culled, outer = [1, 1, 1, 1], inner = [1, 1] } = c.patches ?? {};
     if (takes)
     {
@@ -974,6 +993,10 @@ async function drawn(side, c){
     const unsplit = c.viewports && manyViewports(gl, c.viewports);
     const corner = gl.glGetAttribLocation(program, 'corner');
     const listed = c.listed && side.listed;
+    // What the draws make and what is captured of it, as the program's queries are told.
+    const counted = (c.captured || c.geometry || c.evaluation) && !c.byList;
+    const queries = counted ? [...gl.glGenQueries(2)] : [];
+    queries.forEach((/** @type {number} */ id, k)=>gl.glBeginQuery(0x8c87 + k, id));
     listed && gl.glNewList(78, GL.COMPILE);
     // A draw through a geometry shader is by a list where the case is of one.
     const how = (c.geometry || c.evaluation) && !c.byList ? { ...side, listed: false } : side;
@@ -987,13 +1010,21 @@ async function drawn(side, c){
         gl.glCallList(78);
         gl.glDeleteLists(78, 1);
     }
+    queries.forEach((/** @type {number} */ _, k)=>gl.glEndQuery(0x8c87 + k));
     unsplit?.();
     show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
     gl.glUseProgram(0);
     gl.glDeleteProgram(program);
-    return { linked: true, pixels };
+    /** @type {number[]} */
+    const primitives = [];
+    for (const id of queries)
+    {
+        primitives.push(Number(await gl.glGetQueryObject(id, 0x8866)));
+    }
+    counted && gl.glDeleteQueries(queries);
+    return { linked: true, pixels, primitives: primitives.join() };
 }
 
 /**

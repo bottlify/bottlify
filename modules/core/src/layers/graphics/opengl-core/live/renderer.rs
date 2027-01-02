@@ -980,15 +980,23 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     }
     if queries::skip(s) { return Some(()); }
     let phase = buffer::feedback_phase(s);
-    if buffer::feedback_running(s) && glsl::running(s) && phase != buffer::Phase::Drawn {
-        glsl::capture(s, first, count, source != NON_INDEXED)?;
+    let through = glsl::through(s);
+    let recalled = !through && buffer::recalled(s).is_some();
+    if !through && buffer::feedback_running(s) && glsl::running(s) && phase != buffer::Phase::Drawn {
+        if recalled {
+            glsl::lose("a capture of what was captured after a geometry shader, through none: how many \
+                vertices that is only the device knows");
+        } else {
+            glsl::capture(s, first, count, source != NON_INDEXED)?;
+        }
     }
     if phase == buffer::Phase::Captured { return Some(()); }
-    queries::generated(s, primitive, count);
-    if raster::discard(s) { return Some(()); }
-    let through = glsl::through(s);
+    if !through { queries::generated(s, primitive, count); }
+    if raster::discard(s) && !(through && glsl::wanted(s)) { return Some(()); }
+    if recalled && glsl::recall(s, first).is_none() { return None; }
     let (primitive, source) = if through {
         let Some(kind) = glsl::made(s, first, count, source != NON_INDEXED) else { return Some(()) };
+        if raster::discard(s) { return Some(()); }
         (first, count) = (0, 1);
         (kind, NON_INDEXED)
     } else { (primitive, source) };
@@ -1025,6 +1033,11 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     immediate::rewind(s);
     if s[instances::MASK]!=0 {client::instance_inputs(s)?;}
     if clients {client::stage(s,&mut first,count,source)?;}
+    if recalled && (rings || clients) {
+        glsl::lose("a draw of what was captured after a geometry shader: as outlines, or with arrays in the \
+            program's own memory");
+        return Some(());
+    }
     if rings {
         return polygon::draw_rings(s,primitive,first,count,source);
     }
@@ -1087,7 +1100,13 @@ unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u
     lighting::prepare(s);
     let split=raster::plan(s,primitive==4);
     let pipe = pipeline(s)?;
+    // The device takes the count from where `glsl::recall` left it.
+    let recalled = s[PIPE+7] & raster::THROUGH == 0 && buffer::recalled(s).is_some();
     queue_draw(s,pipe,split,first,count,source)?;
+    if recalled {
+        s[LIST + 48*(s[N] as usize - 1) + 1] |= instances::RECALLED;
+        alone(s);
+    }
     if s[PIPE+7] & raster::THROUGH != 0 || !glsl::kept(s).is_empty() {
         glsl::bind_kept(s, pipe);
         alone(s);

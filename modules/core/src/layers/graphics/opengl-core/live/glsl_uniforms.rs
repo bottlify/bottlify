@@ -175,13 +175,14 @@ impl Executable {
     pub fn text(
         &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
     ) -> Result<StageText, String> {
-        self.text_passing(stage, swizzle, bound, &[])
+        self.text_passing(stage, swizzle, bound, &[], false)
     }
 
-    /// The same of a geometry stage with what each of its vertices is passed on with.
+    /// The same of a geometry stage with what each of its vertices is passed on with; `limited`
+    /// where only the device knows how many it takes.
     pub fn text_passing(
         &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
-        fields: &[Passed],
+        fields: &[Passed], limited: bool,
     ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
             uniforms: WRITTEN.iter().find(|one| one.0 == stage).map_or("u.v", |one| one.1),
@@ -192,7 +193,7 @@ impl Executable {
             swizzle,
             geometry: (stage == Stage::Geometry).then_some(GeometryPass {
                 fields,
-                limited: self.has(Stage::TessEvaluation),
+                limited,
                 params: Some("gsGiven()"),
             }),
             subroutine: &|name| self.implementation(stage, name),

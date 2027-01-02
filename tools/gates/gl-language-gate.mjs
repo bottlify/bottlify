@@ -438,6 +438,7 @@ function computeCases(){
  *     patches?: { takes: number, culled?: boolean,
  *         outer?: number[], inner?: number[] },
  *     viewports?: { boxes?: boolean, ranges?: boolean }, layers?: 'array' | 'cube',
+ *     direct?: string, primitives?: string | null,
  *     compute?: string, geometry?: string, byList?: boolean,
  *     written?: boolean, expected?: number[], listed?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
@@ -650,7 +651,16 @@ function geometryCases(){
                 ${goes} EmitVertex(); } EndPrimitive(); }` }), ...more });
     const view = 'gl_ViewportIndex = (n * 5 + gl_PrimitiveIDIn) & 15;';
     const layer = 'gl_Layer = (n + gl_PrimitiveIDIn) & 3;';
+    // To the renderer's own fragments, as from a vertex shader with none after it.
+    const alone = (/** @type {string} */ name, /** @type {string} */ body)=>({
+        ...own(name, {}, { body: fan.replaceAll('seen = tint[k];', body) }), fragment: null,
+        // The JavaScript draws none such: it is given the fragment shader that would do the same.
+        direct: `${head}void main() { gl_FragColor = gl_Color; }` });
     return [
+        alone('with no fragment shader', 'gl_FrontColor = tint[k].brga;'),
+        alone('with no fragment shader, textured', `gl_FrontColor = vec4(tint[k].rgb, 1.0);
+            gl_FrontSecondaryColor = vec4(0.5); gl_FogFragCoord = tint[k].x;
+            for (int n = 0; n < 8; n++) { gl_TexCoord[n] = vec4(tint[k].gr, 0.0, 1.0); }`),
         sent('by viewports', view, { viewports: {} }),
         sent('by viewports, each with its scissor', view, { viewports: { boxes: true } }),
         sent('by viewports, each with its depth range', view, { viewports: { ranges: true } }),
@@ -743,8 +753,10 @@ function patchCases(){
     const own = (/** @type {string} */ name, { mode = 'quads', layout = '', takes = 4,
         count = 0, outer = [3, 5, 4, 2], inner = [4, 3], control = true, makes = 0,
         declared = '', made = '', seen = 'vec4(at, 1.0)', read = '', geometry = '', flat = '',
-        arrays = {}, patches = {}, fragment = 'gl_FragColor = seen;' } = {})=>({
-        name: `patches: ${name}`, seed: 5, patches: { takes, ...patches },
+        arrays = {}, patches = {}, fragment = 'gl_FragColor = seen;',
+        counts = 0 } = {})=>({
+        name: `patches: ${name}`, seed: 5, primitives: counts ? `${counts},0` : null,
+        patches: { takes, ...patches },
         arrays: { what: 'mode', mode: 14, count: count || takes, ...arrays },
         vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
             out vec4 tint; void main() { gl_Position = vec4(place * 1.3 + vec2(
@@ -769,8 +781,9 @@ function patchCases(){
     return [
         ...['quads', 'triangles', 'isolines'].flatMap(mode=>['', ', fractional_even_spacing',
             ', fractional_odd_spacing'].map(layout=>own(`${mode}${layout}`, { mode, layout,
-            takes: mode === 'triangles' ? 3 : 4, outer: [3.4, 5.2, 4.7, 2.3] }))),
-        own('points', { layout: ', point_mode' }),
+            takes: mode === 'triangles' ? 3 : 4, outer: [3.4, 5.2, 4.7, 2.3],
+            counts: layout ? 0 : { quads: 28, triangles: 27, isolines: 24 }[mode] ?? 0 }))),
+        own('points', { layout: ', point_mode', counts: 20 }),
         own('clockwise', { layout: ', cw' }), own('the other way, culled', { layout: ', cw',
             patches: { culled: true } }),
         own('culled', { patches: { culled: true } }),
@@ -803,6 +816,9 @@ function patchCases(){
         own('uniforms', { declared: 'uniform float finer;', made: `gl_TessLevelInner[0]
             = 4.0 + finer;`, read: 'uniform vec4 shift; uniform sampler2D own;',
         seen: 'textureLod(own, at.xy, 0.0) + shift * 0.2' }),
+        { ...own('with no fragment shader', { mode: 'triangles', takes: 3, count: 6,
+            seen: 'kept[0]; gl_FrontColor = vec4(at, 1.0)' }), fragment: null,
+        direct: `${head}void main() { gl_FragColor = gl_Color; }` },
         own('through geometry', { mode: 'triangles', takes: 3, count: 6, geometry: shrunk }),
         own('through geometry, with no control shader', { mode: 'triangles', takes: 3,
             control: false, patches: { outer: [3, 4, 5, 1], inner: [3, 1] }, geometry: shrunk }),
@@ -824,19 +840,72 @@ function capturedCases(){
                 tint = vec3(float(gl_VertexID & 7) / 7.0, float(gl_InstanceID) / 3.0,
                     abs(place.x) + age * 0.5); }`,
         fragment: '#version 330\nout vec4 c; void main() { c = vec4(1.0); }' });
-    return [own('triangles'), own('points', { mode: 0 }), own('lines', { mode: 1, count: 8 }),
-        own('a line loop', { mode: 2, count: 5 }), own('a line strip', { mode: 3, count: 5 }),
-        own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
-        own('a strip flat by its last', { mode: 5, count: 7, last: true }),
-        own('triangles flat by their last', { last: true }),
-        own('a strip by indices', { mode: 5, count: 4, indexed: true }),
-        own('instances', { times: 3, count: 6 }),
-        own('words skipped', { names: ['gl_Position', 'gl_SkipComponents2', 'tint'], stride: 36 }),
-        own('whole numbers beside them', { names: ['gl_Position', 'whole', 'tint'], stride: 36 }),
-        own('buffers apart', { apart: true, stride: 16 }),
-        own('more than there is room for', { room: 28 * 7 }),
-        own('what was captured', { again: true }),
-        { ...own('a texture and the scene'), vertex: `#version 130
+    // What a geometry or an evaluation shader makes, in place of a vertex shader's.
+    const by = (/** @type {string} */ name, /** @type {any} */ more, /** @type {any} */ stages)=>{
+        const one = own(name, { stride: 28, ...more });
+        return { ...one, vertex: one.vertex.replace('330', '400')
+            .replace('out vec3 tint', 'out vec3 given').replace('tint =', 'given ='), ...stages };
+    };
+    const head = '#version 400 compatibility\n';
+    const grown = (/** @type {string} */ input, /** @type {string} */ output, n = 4)=>({
+        geometry: `${head}layout(${input}) in; layout(${output}, max_vertices = ${n}) out;
+            in vec3 given[]; flat out ivec2 whole; out vec3 tint; void main() {
+            for (int k = 0; k < ${n}; k++) { int i = k % gl_in.length(); tint = given[i].bgr;
+                whole = ivec2(k, gl_PrimitiveIDIn); gl_PointSize = 1.0;
+                gl_Position = gl_in[i].gl_Position + vec4(float(k & 1) * 0.3, float(k >> 1) * 0.4,
+                    0.0, 0.0); EmitVertex(); } }` });
+    const strips = grown('triangles', 'triangle_strip');
+    const patched = (/** @type {string} */ mode)=>({ patches: { takes: 3, outer: [2, 3, 2, 1],
+        inner: [2, 1] },
+    evaluation: `${head}layout(${mode}) in; in vec3 given[]; out vec3 tint; void main() {
+        vec3 at = gl_TessCoord; tint = given[0] * at.x + given[1] * at.y + given[2] * at.z;
+        gl_Position = gl_in[0].gl_Position * at.x + gl_in[1].gl_Position * at.y
+            + gl_in[2].gl_Position * at.z; }` });
+    const made = [
+        by('geometry', { made: 4 }, strips), by('geometry, seen', { made: 4, seen: true }, strips),
+        by('geometry by points', { mode: 0, made: 4 }, grown('points', 'triangle_strip')),
+        by('points of geometry', { made: 0 }, grown('triangles', 'points', 3)),
+        by('lines of geometry', { made: 1 }, grown('triangles', 'line_strip', 3)),
+        by('geometry flat by its last', { made: 4, last: true }, strips),
+        by('geometry of instances', { made: 4, times: 3, count: 6 }, strips),
+        by('geometry, more than there is room for', { made: 4, room: 28 * 16 }, strips),
+        by('geometry, words skipped', { made: 4, stride: 36,
+            names: ['gl_Position', 'gl_SkipComponents2', 'tint'] }, strips),
+        by('geometry, whole numbers', { made: 4, stride: 36,
+            names: ['gl_Position', 'whole', 'tint'] }, strips),
+        by('geometry, buffers apart', { made: 4, apart: true, stride: 16 }, strips),
+        by('patches', { made: 4, mode: 14, count: 3 }, patched('triangles')),
+        by('patches, seen', { made: 4, mode: 14, count: 3, seen: true }, patched('triangles')),
+        by('points of patches', { made: 0, mode: 14 }, patched('triangles, point_mode')),
+        by('patches through geometry', { made: 4, mode: 14 }, { ...patched('triangles'), ...strips,
+            evaluation: patched('triangles').evaluation.replace('vec3 tint', 'vec3 given2')
+                .replace('tint =', 'given2 ='),
+            geometry: strips.geometry.replaceAll('given', 'given2') }),
+    ];
+    const counted = [[4, 4], [0, 0], [5, 0], [6, 0], [1, 1], [3, 0]].map(([mode, kind])=>
+        by(`geometry, drawn by its count as mode ${mode}`, { made: kind, recalled: mode },
+            kind === 4 ? strips : grown('triangles', kind ? 'line_strip' : 'points', 3)));
+    return [...made, ...counted, ...[1, 3].map(times=>by(
+        `geometry, drawn through it again by ${times}`,
+        { made: 4, recalled: 4, again: true, times, count: 6, has: times * 12 + 12 }, strips)),
+    // The JavaScript captures no patches: it draws them as what was captured is shown.
+    ...made.filter(one=>one.evaluation && !one.geometry).map(one=>({ ...one,
+        name: `${one.name}, held to them drawn`, direct: one.fragment.replace(
+            'out vec4 c; void main() { c = vec4(1.0); }',
+            'in vec3 tint; out vec4 c; void main() { c = vec4(tint, 1.0); }') })),
+    own('triangles'), own('points', { mode: 0 }), own('lines', { mode: 1, count: 8 }),
+    own('a line loop', { mode: 2, count: 5 }), own('a line strip', { mode: 3, count: 5 }),
+    own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
+    own('a strip flat by its last', { mode: 5, count: 7, last: true }),
+    own('triangles flat by their last', { last: true }),
+    own('a strip by indices', { mode: 5, count: 4, indexed: true }),
+    own('instances', { times: 3, count: 6 }),
+    own('words skipped', { names: ['gl_Position', 'gl_SkipComponents2', 'tint'], stride: 36 }),
+    own('whole numbers beside them', { names: ['gl_Position', 'whole', 'tint'], stride: 36 }),
+    own('buffers apart', { apart: true, stride: 16 }),
+    own('more than there is room for', { room: 28 * 7 }),
+    own('what was captured', { again: true }),
+    { ...own('a texture and the scene'), vertex: `#version 130
             in vec2 place; uniform sampler2D seen; out vec3 tint;
             void main() { gl_Position = gl_ModelViewProjectionMatrix * vec4(place, 0.0, 1.0);
                 tint = texture(seen, place + 0.5).rgb; }` }];
@@ -859,7 +928,7 @@ function pageRunner(){
 
 /** What the two did differently, null for nothing. @param {any} js @param {any} rust */
 function difference(js, rust){
-    for (const key of ['linked', 'error'])
+    for (const key of ['linked', 'error', 'primitives'])
     {
         if (js[key] !== rust[key])
         {
@@ -923,6 +992,11 @@ async function main(){
                 some.forEach((c, k)=>{
                     const [js, rust, left] = c.expected ? [{ linked: true, pixels: c.expected,
                         said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
+                    // The JavaScript counts nothing of patches: a count is worked out by hand.
+                    if (c.expected || c.evaluation)
+                    {
+                        js.primitives = c.primitives ?? rust.primitives;
+                    }
                     const lost = rust.said.some((/** @type {string} */ one)=>
                         LEFT.some(re=>re.test(one) && !BOUND.test(one)));
                     if (left === null && lost)

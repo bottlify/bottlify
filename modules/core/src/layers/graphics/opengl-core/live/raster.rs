@@ -1069,8 +1069,14 @@ pub(super) const EVALUATION: u32 = 1 << 19;
 pub(super) const LEVELS: u32 = 1 << 20;
 pub(super) const DIVIDE: u32 = 1 << 21;
 pub(super) const DIVIDED: u32 = 1 << 22;
-/// Those whose text is ours alone, of no program.
-pub(super) const FIXED: u32 = SUMS | LISTS | LEVELS | DIVIDE | DIVIDED;
+/// What those stages made, captured (`glsl_keep.rs`): a buffer's, by its number in the bits below 4;
+/// where the vertices are a tessellator's, by no list; the count of it; and a draw of what was.
+pub(super) const KEEPS: u32 = 1 << 23;
+pub(super) const KEEPS_TESSELLATED: u32 = KEEPS | TESSELLATED;
+pub(super) const TOLD: u32 = 1 << 24;
+pub(super) const RECALLS: u32 = 1 << 25;
+/// Those whose text has nothing of a program's stages.
+pub(super) const FIXED: u32 = SUMS | LISTS | LEVELS | DIVIDE | DIVIDED | KEEPS | TOLD | RECALLS;
 
 pub(super) fn pixel_plan(s: &mut State) {
     prepare_fragment(s);

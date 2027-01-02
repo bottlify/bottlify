@@ -46,11 +46,6 @@ export function leftByRust(linked, spirv = false){
     {
         return 'a SPIR-V shader';
     }
-    const { geometry, tessEvaluation, feedback, fragment } = linked;
-    if ((geometry || tessEvaluation) && (feedback || !fragment))
-    {
-        return 'a geometry or a tessellation shader that is captured or has no fragment shader';
-    }
     let bytes = 16 * linked.storeWords;
     for (const { size } of linked.blocks)
     {

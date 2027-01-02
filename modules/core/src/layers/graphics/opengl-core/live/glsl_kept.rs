@@ -193,6 +193,10 @@ pub fn words(kind: u32) -> &'static [u32] {
         raster::LEVELS => &[MADE, 1 | MADE],
         raster::DIVIDE => &[0, 1 | MADE, 2, 3 | MADE, 4 | MADE],
         raster::EVALUATION => &[0, 1, 2, 3, 4, 5 | MADE, 6],
+        raster::KEEPS => &[0, 1, 2, 3 | MADE, 4],
+        raster::KEEPS_TESSELLATED => &[0, 1, 2, 3 | MADE],
+        raster::TOLD => &[0, 1 | MADE, 2 | MADE],
+        raster::RECALLS => &[0, 1 | MADE],
         _ => &[MADE],
     }
 }

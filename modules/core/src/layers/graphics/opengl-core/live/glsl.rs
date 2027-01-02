@@ -31,11 +31,14 @@ mod kept;
 mod capture;
 #[path = "glsl_geometry.rs"]
 mod geometry;
+#[path = "glsl_keep.rs"]
+mod keep;
+pub use keep::{makes, recall, wanted};
 #[path = "glsl_tessellation.rs"]
 mod tessellation;
 pub use tessellation::{asked, first_room, ASKED};
 pub use capture::{capture, write as write_capture, NUMBERS, SCRATCH};
-pub use geometry::{accepts, made, made_by_tessellator, order, routes, spread, through, write_fixed};
+pub use geometry::{accepts, fields, made, made_by_tessellator, order, routes, spread, through, vertex_fields, write_fixed};
 pub use kept::{bind_kept, kept, ready_kept, words, Kept, MOST};
 pub use reflection::glsl_choose_subroutines;
 pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};

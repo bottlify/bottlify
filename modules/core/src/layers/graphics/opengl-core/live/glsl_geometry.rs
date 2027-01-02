@@ -11,12 +11,14 @@
 //! say, each vertex read where the shader left it. One draw alone has the buffers between, and then
 //! the next.
 #[path = "shader-core/passes.rs"]
-mod passes;
+pub mod passes;
 use super::capture::{vertices, MOST_BYTES, SCRATCH};
 use super::compute::{computes, Own};
-use super::tessellation;
+use super::{keep, tessellation};
 use super::*;
 use passes::Listed;
+use shader_language::wgsl::Passed;
+use shader_language::wgsl_passes::captured_registers;
 use shader_language::link_stages::Geometry;
 
 /// What lies between the passes, by its place after the vertices taken; the adapter draws by
@@ -40,6 +42,11 @@ pub enum Between {
     Indices,
     Drawn,
     Evaluated,
+    // Of a capture (`glsl_keep.rs`): the vertices each has, what one draw kept and made, and the
+    // arguments of a draw of them.
+    Filled,
+    Told,
+    Recalled,
 }
 use Between::{Counts, Drawn, Firsts, Lists, Made, Starts, Vertices};
 
@@ -135,6 +142,26 @@ pub fn order(mode: u32, count: u32, at: u32) -> u32 {
     }
 }
 
+/// What each vertex of the last stage before the fragments is passed on with. Where the fragments are
+/// the renderer's own, `to` is as the vertex stage names it.
+pub fn fields(s: &State, exe: &Executable) -> Vec<Passed> {
+    let mut all = passed(&exe.linked, s[FLAGS] & FLAT != 0, two_sided(s));
+    let last = [(Stage::Geometry, 'y'), (Stage::TessEvaluation, 'e')].into_iter()
+        .find(|one| exe.has(one.0)).filter(|_| !exe.has(Stage::Fragment));
+    let Some((stage, p)) = last else { return all };
+    let mut given = |name: String, ty: &str| all.push(Passed {
+        ty: ty.into(), from: format!("{p}{name}"), to: format!("v{name}"), interpolate: "",
+    });
+    for name in ["gl_FrontColor", "gl_FrontSecondaryColor"] {
+        if exe.reads(stage, name) { given(name.into(), "vec4f"); }
+    }
+    if exe.reads(stage, "gl_TexCoord") {
+        (0..8).for_each(|k| given(format!("gl_TexCoord[{k}]"), "vec4f"));
+    }
+    if exe.reads(stage, "gl_FogFragCoord") { given("gl_FogFragCoord".into(), "f32"); }
+    all
+}
+
 /// The text of a pass that is no program's, the lists' by what `listed` packed; and the vec4s of its
 /// numbers.
 pub fn write_fixed(s: &State) -> (String, usize) {
@@ -151,9 +178,14 @@ pub fn write_fixed(s: &State) -> (String, usize) {
             };
             (passes::lists(&of, 1, params), "listGeometry")
         }
+        raster::KEEPS | raster::TOLD | raster::RECALLS => keep::write_fixed(s),
         kind => tessellation::write_fixed(kind, params),
     };
-    let numbers = if s[PIPE + 7] & raster::LEVELS != 0 { 4 } else { 1 };
+    let numbers = match s[PIPE + 7] & raster::FIXED {
+        raster::LEVELS => 4,
+        raster::KEEPS | raster::TOLD | raster::RECALLS => 2,
+        _ => 1,
+    };
     (text.replacen(&format!("fn {entry}"), "fn computeMain", 1), numbers)
 }
 
@@ -185,10 +217,6 @@ pub unsafe fn run(
 /// there is nothing to draw.
 pub unsafe fn made(s: &mut State, first: u32, count: u32, indexed: bool) -> Option<u32> {
     let exe = ready(s).map(|exe| &mut *(exe as *mut Executable))?;
-    if !exe.has(Stage::Fragment) {
-        lose("a draw through a geometry or a tessellation shader with no fragment shader");
-        return None;
-    }
     match (exe.linked.geometry, exe.linked.tessellated.layout) {
         (Some(of), None) => {
             let primitives = count / of.input_vertices;
@@ -198,12 +226,32 @@ pub unsafe fn made(s: &mut State, first: u32, count: u32, indexed: bool) -> Opti
             if bytes == 0 {
                 return None;
             }
-            shaded(s, exe, &of, [SCRATCH, at, bytes], primitives, times * primitives as u64, None)
+            // A draw of what was captured: only the device knows how many of them there are.
+            let limit = match buffer::recalled(s) {
+                Some(_) => { keep::recall(s, 0)?; Some(Between::Recalled.hold(s, 0)) }
+                None => None,
+            };
+            shaded(s, exe, &of, [SCRATCH, at, bytes], primitives, times * primitives as u64, limit)
         }
         (of, Some(layout)) => {
+            if buffer::recalled(s).is_some() {
+                lose("patches of what transform feedback captured after a geometry or a tessellation \
+                    shader: only the device knows how many there are");
+                return None;
+            }
             let indices = tessellation::divided(s, exe, &layout, first, count, indexed)?;
             match of {
-                None => Some(tessellation::primitive(&layout)),
+                None => {
+                    let kind = tessellation::primitive(&layout);
+                    if keep::wanted(s) {
+                        let args = Drawn.hold(s, 0);
+                        let from = if buffer::feedback_running(s) {
+                            tessellation::evaluated(s, exe, indices)?
+                        } else { args };
+                        keep::keep(s, exe, [from, args], None, indices)?;
+                    }
+                    Some(kind)
+                }
                 Some(of) => {
                     let primitives = indices / of.input_vertices;
                     sized(s, exe, &of, primitives as u64)?;
@@ -217,6 +265,11 @@ pub unsafe fn made(s: &mut State, first: u32, count: u32, indexed: bool) -> Opti
     }
 }
 
+/// The registers of a vertex a geometry shader emits, past its position.
+pub fn vertex_fields(s: &State, exe: &Executable) -> usize {
+    fields(s, exe).len() + captured_registers(&exe.linked)
+}
+
 /// What the passes of a geometry shader take of each buffer, by `Between`.
 struct Sizes {
     each: [(Between, u64); 6],
@@ -226,7 +279,7 @@ struct Sizes {
 
 /// For so many primitives; None for none, or for more than a device has room for, which is said.
 unsafe fn sized(s: &State, exe: &Executable, of: &Geometry, primitives: u64) -> Option<Sizes> {
-    let fields = passed(&exe.linked, s[FLAGS] & FLAT != 0, two_sided(s)).len() as u64;
+    let fields = vertex_fields(s, exe) as u64;
     let (makes, most) = (of.output_vertices as u64, of.max_vertices.max(1) as u64);
     let invocations = primitives * of.invocations.max(1) as u64;
     if invocations == 0 {
@@ -241,6 +294,11 @@ unsafe fn sized(s: &State, exe: &Executable, of: &Geometry, primitives: u64) -> 
         return None;
     }
     Some(Sizes { each, invocations: invocations as u32, room: room as u32 })
+}
+
+/// The list whose primitives have so many vertices.
+fn list_of(width: u32) -> u32 {
+    match width { 1 => 0, 2 => 1, _ => 4 }
 }
 
 /// The geometry shader over what it takes, and the passes after it. `limit`, where the primitives
@@ -261,5 +319,8 @@ unsafe fn shaded(
     run(s, raster::SUMS, 0, &[invocations, room, makes, 0], &[counts, firsts, args], 1)?;
     run(s, raster::LISTS, listed(&all), &[invocations, room, 0, 0],
         &[starts, counts, firsts, lists], groups)?;
-    Some(match makes { 1 => 0, 2 => 1, _ => 4 })
+    if keep::wanted(s) {
+        keep::keep(s, exe, [made, args], Some(lists), room * makes)?;
+    }
+    Some(list_of(makes))
 }
