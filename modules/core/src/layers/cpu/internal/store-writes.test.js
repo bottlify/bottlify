@@ -21,7 +21,9 @@ test('what is kept for the next run is passed over where the arena has no room, 
     /** @type {number[]} */
     const kept = [];
     /** @type {string[]} */
-    const said = [], lost = [];
+    const said = [];
+    /** @type {string[]} */
+    const lost = [];
     const process = linkSide({ handlers: { executor: {
         known: (/** @type {Uint8Array} */ body)=>void kept.push(body.length),
         departs: (/** @type {string} */ detail)=>void said.push(detail),

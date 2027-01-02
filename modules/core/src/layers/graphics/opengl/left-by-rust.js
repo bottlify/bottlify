@@ -58,7 +58,7 @@ export function leftByRust(linked, spirv = false){
         }
     }
     if (linked.geometry && (linked.feedback || !linked.fragment
-        || ['gl_Layer', 'gl_ViewportIndex'].some(name=>linked.geometry?.uses.has(name))))
+        || linked.geometry.uses.has('gl_Layer') || linked.geometry.uses.has('gl_ViewportIndex')))
     {
         return 'a geometry shader that is captured, or chooses a layer or a viewport';
     }
