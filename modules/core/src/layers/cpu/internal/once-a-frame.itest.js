@@ -9,12 +9,10 @@
  * of a load's. The counts are halved by what is interpreted: a row says how much its frame
  * interprets, and the halving is made shorter as its places are fewer than that.
  *
- * And only where the interpreter has a part of the time worth it (`warmFrom`).
- *
  * `left` is the share of the places' instructions still interpreted for good, in hundredths, from
  * and to. Code of every frame is worth a translation however long the frame and however many its
- * places, so each row past that part that is not 0 is a fault of the rule, held here to be seen
- * going: a rule that mends one has its row say so.
+ * places, so each row that is not 0 is a fault of the rule, held here to be seen going: a rule that
+ * mends one has its row say so.
  */
 
 import { test } from 'node:test';
@@ -25,8 +23,6 @@ const engineUrl = new URL('../../../../../cork/src/index.js', import.meta.url).h
 /** The translated rest of a frame is made so many times shorter. */
 const SHORTER = 32;
 const HALVED_EVERY = 2 ** 26;
-/** `warmFrom` as it is, for a frame as long as its row says. */
-const WARM_FROM = 1024;
 /** Frames before it is looked at, past two times the 64 a start is to be hot, and looked at. */
 const WARM = 260, LOOKED = 10;
 /** What a place's own instructions are, on the average. */
@@ -40,9 +36,8 @@ const ROWS = [
     { why: 'a short frame', places: 200, frame: 1e6, left: [0, 1] },
     { why: 'a short frame on each of two executors', places: 400, frame: 1e6, executors: 2,
         left: [0, 1] },
+    { why: 'a frame of a large game', places: 200, frame: 2e7, left: [0, 1] },
     { why: 'a frame 2 in 100 of whose time they are', places: 400, frame: 2e7, interprets: 10_000,
-        left: ALL },
-    { why: 'a frame 6 in 100 of whose time they are', places: 400, frame: 2e7, interprets: 32_000,
         left: [0, 1] },
     { why: 'a frame with 250,000 instructions of such', places: 400, frame: 2e7,
         interprets: 250_000, left: [0, 1] },
@@ -68,8 +63,7 @@ for (const { why, left: [from, to], frame, places, interprets, ...of } of ROWS)
             const part = interprets === undefined ? 1 : places * PLACE_RUNS / interprets;
             const island = await createIsland({ engineUrl, places, bits, ...of,
                 frame: Math.round(interprets === undefined ? frame / SHORTER : frame * part),
-                cork: { hotDecay: HALVED_EVERY * part,
-                    warmFrom: interprets === undefined ? WARM_FROM / SHORTER : WARM_FROM } });
+                cork: { hotDecay: HALVED_EVERY * part } });
             try
             {
                 await island.run(WARM);

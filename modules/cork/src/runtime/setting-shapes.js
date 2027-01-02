@@ -28,7 +28,6 @@ const SHAPE = {
     sharedModulePart: 'number',
     hotDecay: 'number',
     warmCode: 'boolean',
-    warmFrom: 'number',
     maxRegionBlocks: 'number',
     hashSlots: 'number',
     precise: 'boolean',

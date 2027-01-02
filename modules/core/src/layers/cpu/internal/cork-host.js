@@ -611,8 +611,6 @@ const READ_LOOKED = 2 ** 27;
  * second, so what a start is to be met in is every second frame at 10 a second and every eighth at
  * 30. Under 4 frames a second a start of every frame may stay interpreted. */
 const LOOKS_HALVE = 32;
-/** One instruction interpreted of so many retired is some 4 % of a thread's time, at 80 ns to 2. */
-const WARM_FROM = 1024;
 
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
@@ -4144,18 +4142,14 @@ export function createCorkHost(config){
      * how many were read again: small, where their sums are no small integers, and a number made
      * at each slice. By what is interpreted: the more of a program is translated, the seldomer the
      * rest is met among all it runs, and what it runs once a frame was never told of. */
-    let hotSince = 0, ranSince = 0, looksSince = 0, interpretedSince = 0;
-    /** `warmFrom`: of so many instructions retired one is to be interpreted. */
-    const warmFrom = corkConfig?.warmFrom ?? WARM_FROM;
+    let hotSince = 0, ranSince = 0, looksSince = 0;
     const readLooked = (warmCode ? 2 : 1) * (corkConfig?.hotDecay ?? 0) || READ_LOOKED;
     /** What the tier had run from translated code as it was last counted there. */
     let enteredSeen = 0;
     /** @param {number} ran @param {number} interpreted  of them, past the tier's own runs */
     const noteRan = (ran, interpreted)=>{
         const inTier = tierInstalled && wasmTier !== null ? wasmTier.entered() | 0 : 0;
-        const met = interpreted + (inTier - enteredSeen | 0) | 0;
-        hotSince = hotSince + (warmCode ? met : ran) | 0;
-        interpretedSince = interpretedSince + met | 0;
+        hotSince = hotSince + (warmCode ? interpreted + (inTier - enteredSeen | 0) : ran) | 0;
         enteredSeen = inTier;
         ranSince = ranSince + ran | 0;
     };
@@ -4178,12 +4172,10 @@ export function createCorkHost(config){
         if (ranSince >= readLooked)
         {
             keepMoreRead(ranSince);
-            // Too little of its time is the interpreter's for memory to be given for what is left.
-            const seldom = warmCode && interpretedSince * warmFrom < ranSince;
-            ranSince = interpretedSince = 0;
+            ranSince = 0;
             // What is interpreted grows less as code is translated, and the counts with it ever
             // older: code of every tenth frame would be had for the memory of every frame's.
-            if ((++looksSince >= LOOKS_HALVE || seldom) && hotSince < hotDecay)
+            if (++looksSince >= LOOKS_HALVE && hotSince < hotDecay)
             {
                 hotSince = hotDecay;
             }
