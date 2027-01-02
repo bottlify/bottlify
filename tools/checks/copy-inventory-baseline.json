@@ -2149,7 +2149,7 @@
    "guest -> unverified destination": 1
   },
   "src/layers/win32/winhttp/functions.js": {
-   "guest -> host, string": 2
+   "guest -> host, string": 4
   },
   "src/layers/win32/wininet/functions.js": {
    "guest -> host, string": 4,

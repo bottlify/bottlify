@@ -644,8 +644,9 @@ pub fn builtin(stage: Stage, language: &Language, name: &str) -> Option<Variable
     let v = language.version;
     if v < 130 {
         early_variable(stage, language, name)
-    } else if name == "gl_NumSamples" && v >= 450 {
-        Some(variable(INT, Role::Uniform))
+    } else if name == "gl_NumSamples" && language.has(Feature::SampleShading) {
+        // Every target here has one sample a pixel.
+        Some(Variable { value: Some(vec![1.]), ..variable(INT, Role::Const) })
     } else {
         stage_variable(stage, language, name)
     }

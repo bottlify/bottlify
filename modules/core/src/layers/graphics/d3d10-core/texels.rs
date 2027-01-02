@@ -17,8 +17,9 @@ pub enum Made {
     Opaque,
     /// An alpha alone, of a colour of none.
     Alpha,
-    /// Channels of sixteen bits as floats, which hold each code whole.
-    Sixteen { signed: bool },
+    /// Channels of sixteen bits as floats, which hold each code whole; as halves, which hold eleven
+    /// bits of it, where a GPU filters no wider ones.
+    Sixteen { signed: bool, half: bool },
     /// Three words with a fourth, which is one.
     Three { one: u32 },
     /// Blocks of four texels a side, by DXGI's number of their format, as texels of so many bytes.
@@ -51,6 +52,28 @@ fn code(value: f32, signed: bool) -> i32 {
     if whole as f64 > value { whole - 1 } else { whole }
 }
 
+/// The half nearest a float no larger than one.
+fn to_half(value: f32) -> u16 {
+    let (bits, sign) = (value.to_bits() & 0x7fff_ffff, (value.to_bits() >> 16 & 0x8000) as u16);
+    // Below the least normal one a half is a count of 2^-24.
+    if bits < 0x3880_0000 {
+        let scaled = f32::from_bits(bits) * 16_777_216.0 + 0.5;
+        let whole = scaled as u16;
+        let even = whole as f32 == scaled && whole & 1 == 1;
+        return sign | (whole - even as u16);
+    }
+    let (kept, rest) = (bits >> 13, bits & 0x1fff);
+    sign | (kept + (rest > 0x1000 || (rest == 0x1000 && kept & 1 == 1)) as u32 - (112 << 10)) as u16
+}
+/// The float a half is.
+fn of_half(half: u16) -> f32 {
+    let (sign, bits) = ((half as u32 & 0x8000) << 16, half as u32 & 0x7fff);
+    let value = if bits < 0x400 { (bits as f32 / 16_777_216.0).to_bits() }
+        else if bits >= 0x7c00 { 0x7f80_0000 | (bits & 0x3ff) << 13 }
+        else { (bits << 13) + (112 << 23) };
+    f32::from_bits(sign | value)
+}
+
 impl Made {
     /// The rows of texels a row of the program's is kept as.
     pub fn rows(self) -> u32 {
@@ -70,12 +93,17 @@ impl Made {
                     into.extend_from_slice(&[0, 0, 0, alpha]);
                 }
             }
-            Made::Sixteen { signed } => {
+            Made::Sixteen { signed, half } => {
                 for pair in texels.chunks_exact(2) {
                     let bits = [pair[0], pair[1]];
                     let value = if signed { i16::from_le_bytes(bits) as f64 }
                         else { u16::from_le_bytes(bits) as f64 } / most(signed);
-                    into.extend_from_slice(&(value.max(-1.0) as f32).to_le_bytes());
+                    let value = value.max(-1.0) as f32;
+                    if half {
+                        into.extend_from_slice(&to_half(value).to_le_bytes());
+                    } else {
+                        into.extend_from_slice(&value.to_le_bytes());
+                    }
                 }
             }
             Made::Blocks { format, block, texel } => {
@@ -107,10 +135,14 @@ impl Made {
                     all[to + at] = all[from + at * 4 + 3];
                 }
             }
-            Made::Sixteen { signed } => {
+            Made::Sixteen { signed, half } => {
                 for at in 0..row / 2 {
-                    let bits = core::array::from_fn(|byte| all[from + at * 4 + byte]);
-                    let code = code(f32::from_le_bytes(bits), signed) as u16;
+                    let value = if half {
+                        of_half(u16::from_le_bytes([all[from + at * 2], all[from + at * 2 + 1]]))
+                    } else {
+                        f32::from_le_bytes(core::array::from_fn(|byte| all[from + at * 4 + byte]))
+                    };
+                    let code = code(value, signed) as u16;
                     all[to + at * 2..][..2].copy_from_slice(&code.to_le_bytes());
                 }
             }

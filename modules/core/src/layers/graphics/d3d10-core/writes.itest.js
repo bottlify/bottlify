@@ -573,8 +573,9 @@ test('a clear gives every format what the JavaScript gives it', async()=>{
     let [bytes, texels] = [0, 0];
     for (const [name, Format] of names)
     {
-        const sides = [inJavaScript({ features: [], unclips: false, eleven: true }),
-            inRust({ features: [], unclips: false, eleven: true })];
+        // With it both keep sixteen bits in 32-bit floats; without, the core has halves.
+        const can = { features: ['float32-filterable'], unclips: false, eleven: true };
+        const sides = [inJavaScript(can), inRust(can)];
         const size = [...name.split('_')[0].matchAll(/[RGBA](\d+)/g)].reduce((all, one)=>
             all + Number(one[1]), 0) / 8;
         const [WORDS, TEXELS, VIEW, LEVEL, STAGED] = [1, 2, 3, 4, 5];

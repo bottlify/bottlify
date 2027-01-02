@@ -221,7 +221,7 @@ const HIERARCHICAL = new Set(['http', 'https', 'ftp', 'gopher', 'file']);
  * @property {string | null} scheme  Null asks for nScheme's name instead.
  * @property {number} nScheme
  * @property {string | null} host
- * @property {number} port           Zero, or the scheme's own default, is left out.
+ * @property {number | null} port    None, or the scheme's own default, is left out.
  * @property {string | null} user
  * @property {string | null} password
  * @property {string | null} path
@@ -265,7 +265,7 @@ export function createUrl(parts, escape){
             url += '@';
         }
         url += host;
-        if (host !== '' && parts.port !== 0 && parts.port !== defaultPort(scheme))
+        if (host !== '' && parts.port !== null && parts.port !== defaultPort(scheme))
         {
             url += `:${parts.port}`;
         }

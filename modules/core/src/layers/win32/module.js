@@ -361,6 +361,8 @@ const PSAPI_CALLS = Object.freeze([
     'DWORD GetProcessImageFileNameA(HANDLE hProcess, LPSTR lpImageFileName, DWORD nSize)',
     'DWORD GetProcessImageFileNameW(HANDLE hProcess, LPWSTR lpImageFileName, DWORD nSize)',
     'BOOL EnumProcessModules(HANDLE hProcess, HMODULE *lphModule, DWORD cb, LPDWORD lpcbNeeded)',
+    'BOOL EnumProcessModulesEx(HANDLE hProcess, HMODULE *lphModule, DWORD cb, '
+        + 'LPDWORD lpcbNeeded, DWORD dwFilterFlag)',
     'DWORD GetModuleFileNameExA(HANDLE hProcess, HMODULE hModule, LPSTR lpFilename, DWORD nSize)',
     'DWORD GetModuleFileNameExW(HANDLE hProcess, HMODULE hModule, LPWSTR lpFilename, DWORD nSize)',
     'DWORD GetModuleBaseNameA(HANDLE hProcess, HMODULE hModule, LPSTR lpBaseName, DWORD nSize)',
@@ -6295,6 +6297,7 @@ export function createWin32Module(){
                         .handler([block]),
                     expand: (source, target, size)=>libraries['KERNEL32.dll']
                         .ExpandEnvironmentStringsW.handler([source, target, size]),
+                    profile: folders.Profile,
                     setLastError: setError,
                 }),
                 'SensApi.dll': ({ createSensFunctions })=>createSensFunctions({ guest,

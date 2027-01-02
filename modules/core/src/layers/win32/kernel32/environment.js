@@ -21,6 +21,7 @@
  * read past its end.
  */
 
+import { paired } from '../common/text.js';
 import { encodeAnsi } from './locale.js';
 import { STARTF_USESTDHANDLES, startupInfoLayout, writeStartupInfo } from './startup-info.js';
 import {
@@ -746,14 +747,54 @@ export function createEnvironmentFunctions(host){
  *
  * @param {{ block: () => number, free: (block: number) => number,
  *     expand?: (source: number, target: number, size: number) => number,
- *     guest: import('../common/guest.js').Guest,
- *     setLastError: (code: number) => void }} host
+ *     guest: import('../common/guest.js').Guest, profile?: string,
+ *     setLastError: (code: number) => void }} host  `profile` is the user's folder,
  *     `block` is GetEnvironmentStringsW, `free` FreeEnvironmentStringsW,
  *     `expand` ExpandEnvironmentStringsW.
  */
 export function createUserenvFunctions(host){
     const { guest } = host;
+    const { profile = 'C:\\' } = host;
+    const above = profile.slice(0, Math.max(profile.lastIndexOf('\\'), 0));
+    /**
+     * A folder into a buffer, the length in the text's units and the end among them. With no
+     * buffer the wide calls tell the length, which the narrow ones do not.
+     *
+     * @param {string} folder @param {number} out @param {number} size
+     * @param {import('../common/text.js').Text} text
+     */
+    const folderInto = (folder, out, size, text)=>{
+        if (wholeAddress(size) === 0 || wholeAddress(out) === 0 && !text.wide)
+        {
+            host.setLastError(87);
+            return 0;
+        }
+        const room = guest.u32(wholeAddress(size));
+        const needed = text.length(folder) + 1;
+        guest.set32(wholeAddress(size), needed);
+        if (wholeAddress(out) === 0 || room < needed)
+        {
+            host.setLastError(122);
+            return 0;
+        }
+        text.write(wholeAddress(out), folder);
+        return needed;
+    };
     return {
+        ...paired(guest, {
+            GetUserProfileDirectory: {
+                text: true,
+                sig: 'BOOL GetUserProfileDirectory(HANDLE hToken, LPTSTR lpProfileDir, '
+                    + 'LPDWORD lpcchSize)',
+                handler: ([, out, size], text)=>(folderInto(profile, out, size, text) ? 1 : 0),
+            },
+            /** Answers the characters it wrote, its end among them, where it says a BOOL. */
+            GetProfilesDirectory: {
+                text: true,
+                sig: 'BOOL GetProfilesDirectory(LPTSTR lpProfileDir, LPDWORD lpcchSize)',
+                handler: ([out, size], text)=>folderInto(above, out, size, text),
+            },
+        }),
         /**
          * A Unicode block, each variable NAME=value and terminated, the whole
          * ending in an empty one, for DestroyEnvironmentBlock to free.

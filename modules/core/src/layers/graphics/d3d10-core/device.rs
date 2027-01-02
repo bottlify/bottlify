@@ -103,6 +103,8 @@ pub struct Device {
     pub counts: Counts,
     pub returns: Returns,
     stand_ins: StandIns,
+    /// What samples are made one in for a texture that cannot be drawn into, by its serial.
+    pub resolved: BTreeMap<u32, textures::Image>,
     shown: Shown,
     /// What a draw with no target is drawn into, and the sides it has had.
     blind: Option<Target>,
@@ -137,6 +139,7 @@ impl Device {
             counts: Counts::default(),
             returns: Returns::default(),
             stand_ins: StandIns::default(),
+            resolved: BTreeMap::new(),
             shown: Shown::default(),
             blind: None,
             blind_sides: (0, 0),
@@ -316,6 +319,10 @@ impl Device {
                 self.blits.forget(image.serial, &mut self.frame);
                 self.frame.leave(Kind::Texture, image.gpu);
                 self.stand_ins.forget(image.serial, &mut self.frame);
+                if let Some(one) = self.resolved.remove(&image.serial) {
+                    self.blits.forget(one.serial, &mut self.frame);
+                    self.frame.leave(Kind::Texture, one.gpu);
+                }
                 self.shown.forget(image.serial, &mut self.blits, &mut self.frame);
             }
             Object::BufferView(view) if view.told != NONE => {
@@ -749,7 +756,7 @@ impl Device {
             _ => self.now.topology.checked_sub(1).and_then(Topology::at),
         };
         let Some(topology) = topology else {
-            self.said.diverge(&format!("primitive topology {} cannot be drawn", self.now.topology));
+            self.said.lose(&format!("primitive topology {} cannot be drawn", self.now.topology));
             return;
         };
         let scissors = match &self.objects[self.now.raster as usize].object {

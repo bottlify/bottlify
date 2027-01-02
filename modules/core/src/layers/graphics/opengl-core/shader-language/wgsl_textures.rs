@@ -110,16 +110,31 @@ impl Writer<'_> {
         let leaf = path_of(object, self)
             .and_then(|path| uniforms.iter().find(|one| one.base == path))
             .ok_or("an array of samplers is indexed that is no uniform")?;
+        self.switched(index, leaf.size, ty, out, &mut |w, k, inner| {
+            let pair = w.pair_at((leaf.sampler + k) as usize);
+            w.looked_up(&pair, name, args, ty, inner)
+        })
+    }
+
+    /// The value `read` has of the element an index picks out of `count`, each of which is another
+    /// thing to WGSL: the last one's for an index out of range.
+    pub(super) fn switched(
+        &mut self,
+        index: &Expr,
+        count: u32,
+        ty: &Type,
+        out: &mut Lines,
+        read: &mut dyn FnMut(&mut Self, u32, &mut Lines) -> Written<String>,
+    ) -> Written<String> {
         let index = format!("i32({})", self.expr(index, out)?);
         let index = self.temp(out, &index, "i32");
         let result = self.temp_name();
         out.push(format!("var {result}: {};", self.type_of(ty)));
         out.push(format!("switch ({index}) {{"));
-        for k in 0..leaf.size {
+        for k in 0..count {
             let mut inner = Vec::new();
-            let pair = self.pair_at((leaf.sampler + k) as usize);
-            let value = self.looked_up(&pair, name, args, ty, &mut inner)?;
-            let label = if k == leaf.size - 1 { "default".into() } else { format!("case {k}") };
+            let value = read(self, k, &mut inner)?;
+            let label = if k == count - 1 { "default".into() } else { format!("case {k}") };
             out.push(format!("    {label}: {{"));
             out.extend(indented(inner).map(|line| format!("    {line}")));
             out.push(format!("        {result} = {value};"));

@@ -79,11 +79,14 @@ pub struct Writes {
     stands: Option<Format>,
     /// Whether atomic operations are made on that texture, which a GPU makes on buffers alone.
     atomic: bool,
+    /// A buffer's typed elements, whose format says how they are packed.
+    elements: bool,
 }
 impl Writes {
     pub fn of(one: &Uav) -> Self {
         let texture = one.structure == Structure::Typed && one.dimension != dimension::BUFFER;
-        Self { slot: one.slot, counts: one.counted, atomic: texture && one.words, stands: texture.then_some(match one.returned {
+        Self { slot: one.slot, counts: one.counted, atomic: texture && one.words,
+            elements: one.structure == Structure::Typed && !texture, stands: texture.then_some(match one.returned {
             returned::UINT => Format::R32Uint,
             returned::SINT => Format::R32Sint,
             _ => Format::R32Float,
@@ -194,11 +197,47 @@ pub fn counter(number: u32, objects: &mut [Held]) -> Option<Number> {
     written(number, objects).map(|one| one.counter)
 }
 
-/// The format each texture slot of a shader is declared in, by what is bound there.
+/// The formats a shader packs an element in its own way for: one of them is known as it is made.
+fn packed(format: u32) -> Option<Format> {
+    use Format::{R16Float, R16Sint, R16Snorm, R16Uint, R16Unorm, R8Sint, R8Snorm, R8Uint, R8Unorm,
+        Rg11b10, Rg16Snorm, Rg16Unorm, Rg8Sint, Rg8Snorm, Rg8Uint, Rg8Unorm, Rgb10a2Uint,
+        Rgb10a2Unorm};
+    let format = match format {
+        24 => Rgb10a2Unorm,
+        25 => Rgb10a2Uint,
+        26 => Rg11b10,
+        35 => Rg16Unorm,
+        37 => Rg16Snorm,
+        49 => Rg8Unorm,
+        50 => Rg8Uint,
+        51 => Rg8Snorm,
+        52 => Rg8Sint,
+        54 => R16Float,
+        56 => R16Unorm,
+        57 => R16Uint,
+        58 => R16Snorm,
+        59 => R16Sint,
+        61 => R8Unorm,
+        62 => R8Uint,
+        63 => R8Snorm,
+        64 => R8Sint,
+        _ => return None,
+    };
+    Some(format)
+}
+
+/// The format each slot of a shader is declared in, by what is bound there.
 pub fn formats(program: &Program, bound: &Bound, objects: &[Held], mut each: impl FnMut(u32, Format)) {
     for one in &program.writes {
-        let Some(stands) = one.stands else { continue };
         let view = bound.writes.get(one.slot as usize).copied().unwrap_or(0);
+        if let (true, Object::Written(Written { seen: Seen::Elements(told, _), .. })) =
+            (one.elements, &objects[view as usize].object)
+        {
+            if let Some(format) = packed(told[0]) {
+                each(one.slot, format);
+            }
+        }
+        let Some(stands) = one.stands else { continue };
         let format = match &objects[view as usize].object {
             Object::Written(Written { seen: Seen::Texels(texels), .. }) => texels.format,
             _ => stands,

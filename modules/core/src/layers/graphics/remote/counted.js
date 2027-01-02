@@ -40,7 +40,6 @@ const GL_QUERY_RESULT = 0x8866;
  * @property {(name: string, args: any[], answer: any) => boolean} ends  whether it closed one
  * @property {(target: any) => number} measurement  the one it is on
  * @property {(target: any, sent: number | undefined) => Count[]} held  counted since `sent`
- * @property {(target: any) => boolean} [never]  whether it has measured nothing yet
  */
 
 /**
@@ -53,8 +52,8 @@ const NONE = [];
 
 /**
  * A poll's count: the recording's (`say`, `refused`) or the object's (`told`, `waits`).
- *
  * @typedef {Object} CountsKept
+ * @property {(target: any) => boolean} [never]  whether an object has measured nothing yet
  * @property {(args: any[], value: number | null) => void} [say]  a count put there
  * @property {(target: any, args: any[]) => number | undefined} [refused]  a poll's error
  * @property {(target: any, ended: number, value: number) => void} [told]

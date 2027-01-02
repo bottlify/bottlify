@@ -197,7 +197,8 @@ class Request {
             .words(linking.alphaCoverage ? 1 : 0, linking.sampleCount ?? 1)
             .option(linking.earlyDepth, ({ compare, multisampled })=>
                 this.text(compare).words(multisampled ? 1 : 0))
-            .words(linking.dualSource ? 1 : 0, linking.clipDistances === true ? 1 : 0);
+            .words(linking.dualSource ? 1 : 0, linking.clipDistances === true ? 1 : 0,
+                linking.primitiveIndex ? 1 : 0);
     }
 
     /** A pass, written as an index over a count. @param {string} pass */
@@ -236,7 +237,7 @@ class Request {
                 one.DestBlend, one.BlendOpAlpha, one.SrcBlendAlpha, one.DestBlendAlpha,
                 one.RenderTargetWriteMask))
             .words(device.dualSource ? 1 : 0, device.clips ? 1 : 0, device.float32Blending ? 1 : 0,
-                device.unclips ? 1 : 0);
+                device.unclips ? 1 : 0, device.numbers ? 1 : 0);
     }
 
     /** Sent, and its reply. @param {Held} held @param {string} name */
@@ -447,7 +448,7 @@ function translated(container, source, reply, bodyOf){
         textures: reply.list(()=>{
             const [slot, dimension, returnType, facts, structure, stride] = reply.some(6);
             return { slot, dimension, returnType, comparison: (facts & 1) !== 0,
-                ...said(facts, { multisampled: 1, depth: 2, stencil: 3 }),
+                ...said(facts, { multisampled: 1, depth: 2, stencil: 3, sampled: 4 }),
                 ...structure === 0 ? {} : { stride,
                     structure: /** @type {'raw' | 'structured'} */ (STRUCTURES[structure]) } };
         }),
@@ -517,7 +518,7 @@ export function createShaders(module){
                 return { location, semantic, index, componentType };
             }),
             targets: reply.words(),
-            unsupported: reply.texts(),
+            unsupported: reply.texts(), unwritten: reply.texts(),
         };
     };
 

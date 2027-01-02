@@ -55,6 +55,8 @@ pub struct Texture {
     pub returned: u32,
     /// Read by a compare-sample, and so declared as depth.
     pub comparison: bool,
+    /// Read through a sampler: one only loaded may be of floats a GPU does not filter.
+    pub sampled: bool,
     /// Bound to a texture of several samples.
     pub multisampled: bool,
     /// Bound to a depth buffer: each read is one float, made (d, 0, 0, 1).

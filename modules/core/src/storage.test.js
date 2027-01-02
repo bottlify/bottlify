@@ -822,6 +822,25 @@ test('a save names each file once, by its last change, however many turns noted 
         { kind: 'written', path: 'b' }]]);
 });
 
+test('a file numbered or given attributes after a write is still to be written', async()=>{
+    // A program that writes a file and asks about it at once: the number the answer gives
+    // the file is a later change than the write, and says no bytes changed.
+    /** @type {(() => void)[]} */
+    const timers = [];
+    /** @type {any[][]} */
+    const saved = [];
+    const saver = coalescedSaver({
+        snapshot: ()=>({ files: [], registry: null }),
+        persist: (session, changes)=>saved.push(changes),
+        schedule: fn=>timers.push(fn),
+    });
+    saver.note([{ kind: 'written', path: 'a' }, { kind: 'named', path: 'b' }]);
+    saver.note([{ kind: 'named', path: 'a' }, { kind: 'written', path: 'b' }]);
+    timers.shift()?.();
+    await Promise.resolve();
+    assert.deepEqual(saved, [[{ kind: 'written', path: 'a' }, { kind: 'written', path: 'b' }]]);
+});
+
 test('the origin\'s storage is asked to be kept once, and a refusal keeps the session working',
     async()=>{
         // Best-effort storage is cleared whole when the disk runs low, saved
