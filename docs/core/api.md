@@ -114,13 +114,17 @@ refuses the clearing of `blocks` with an error rather than clearing nothing.
 | --- | --- | --- | --- |
 | `network` | `{ module, url, room, token? }` | none | The relay Winsock goes through: the URL of a module exporting `connectRelay` (`@bottlify/networking`'s client), the relay's `ws(s)://` address, and the room to join. Without it Winsock has only the loopback adapter. |
 
-The Win32 layer's optional `config.http` transport takes a request with
-`method`, `url`, `headers` and `body`, and returns a promise for the response.
+WinINet and WinHTTP reach servers through `win32.http`, a function the embedder gives `createApp`:
+it takes a request with `method`, `url`, `headers` and `body`, and returns a promise for the
+response, `{ status, statusText?, headers?, body? }`. Redirects, cookies, WinHTTP's times and its
+basic login are the libraries' own: a transport that follows a redirect by itself hides it from
+the program. Without it every request fails to connect. A function goes to no worker: a run whose
+engine, or whose child process, is in one has no `http` there.
 A non-empty upload is a read-only loan of a `Uint8Array` in the run's shared
 memory. Use it only until the promise settles. A transport targeting an API
 that requires an ordinary `ArrayBuffer` (such as browser `fetch`) must convert
 the body at that boundary. The response can return a view into the upload.
-WinInet retains the backing range until that response is replaced or closed.
+Either library retains the backing range until that response is replaced or closed.
 
 ### Debugging
 
