@@ -64,9 +64,10 @@ async function shaderOf(source, profile){
  * A device, and a way to try one thing on it at a time.
  *
  * @param {string[]} features @param {boolean} eleven
+ * @param {Record<string, number>} [limits]
  */
-async function bench(features, eleven){
-    const gpu = createFakeDevice({ features });
+async function bench(features, eleven, limits = {}){
+    const gpu = createFakeDevice({ features, limits });
     /** @type {string[]} */
     let lost = [];
     /** @param {string} _api @param {string} detail @param {string} [kind] */
@@ -385,4 +386,58 @@ test('a store through a typed view of a buffer is made in the format the view is
     }
     assert.deepEqual(on.broken, []);
     assert.deepEqual(ways, { whole: 24, packed: 5, part: 13 });
+});
+
+test('a texture past the GPU\'s limits is lost and said, and the frames that use it are drawn',
+    async()=>{
+        for (const layers of [256, 2048])
+        {
+            const { gpu, context, make, texture, pixel, ready } = await bench([], true,
+                { maxTextureArrayLayers: layers, maxTextureDimension2D: 16384 });
+            const many = texture({ Width: 2, Height: 2, ArraySize: 768,
+                BindFlags: SHADER | TARGET });
+            const target = make('CreateRenderTargetView', many, null);
+            context.ClearRenderTargetView(target, [1, 0, 0, 0]);
+            ready();
+            context.PSSetShader(await pixel(`Texture2DArray t;
+                float4 main() : SV_Target { return t.Load(int4(0, 0, 0, 0)); }`));
+            context.PSSetShaderResources(0, [make('CreateShaderResourceView', many, null)]);
+            context.Draw(3, 0);
+            context.Flush();
+            await new Promise(done=>setTimeout(done, 5));
+            assert.deepEqual(gpu.errors, [], `${layers} layers`);
+            assert.equal(gpu.stats.draws, 1);
+            assert.equal(gpu.of('createTexture').some((/** @type {any} */ { descriptor })=>
+                descriptor.size.depthOrArrayLayers === 768 || descriptor.size[2] === 768),
+            layers === 2048);
+        }
+    });
+
+test('a volume of blocks is kept as blocks where the GPU has them in volumes', async()=>{
+    for (const [more, kept] of /** @type {[string[], string][]} */ ([
+        [['texture-compression-bc-sliced-3d'], 'bc1-rgba-unorm'], [[], 'rgba8unorm']]))
+    {
+        const { gpu, make } = await bench(['texture-compression-bc', ...more], true);
+        make('CreateTexture3D', { Width: 8, Height: 8, Depth: 8, MipLevels: 1,
+            Format: DXGI_FORMAT.BC1_UNORM, Usage: 0, BindFlags: SHADER, CPUAccessFlags: 0,
+            MiscFlags: 0 }, null);
+        assert.equal(gpu.of('createTexture').at(-1).descriptor.format, kept);
+        assert.deepEqual(gpu.errors, []);
+    }
+});
+
+test('a target of alpha alone is given nothing but alpha, by a clear or a draw', async()=>{
+    const { gpu, context, make, texture, pixel, ready } = await bench([], true);
+    const alpha = make('CreateRenderTargetView', texture({ Format: DXGI_FORMAT.A8_UNORM,
+        BindFlags: SHADER | TARGET }), null);
+    context.ClearRenderTargetView(alpha, [1, 0.5, 0.25, 0.75]);
+    ready(alpha);
+    context.PSSetShader(await pixel('float4 main() : SV_Target { return 1; }'));
+    context.Draw(3, 0);
+    context.Flush();
+    await new Promise(done=>setTimeout(done, 5));
+    const [{ clearValue }] = gpu.of('beginRenderPass').at(-1).descriptor.colorAttachments;
+    assert.deepEqual(Object.values(clearValue), [0, 0, 0, 0.75]);
+    const [{ writeMask }] = gpu.of('createRenderPipeline').at(-1).descriptor.fragment.targets;
+    assert.equal(writeMask, 8);
 });

@@ -216,14 +216,16 @@ impl Device {
             let given = (kind == objects::GIVEN).then(|| request.word());
             let numbers = &mut self.frame.numbers;
             let serial = (self.serials + 1) | textures::OF_PROGRAM;
-            return Some(Object::Image(textures::image(request, serial, given, &self.can, numbers,
-                &mut self.said)));
+            return Some(textures::image(request, serial, given, &self.can, numbers, &mut self.said)
+                .map_or(Object::Unmade, Object::Image));
         }
         let number = request.word();
         let number = self.seen_as(number, request.peek()).unwrap_or(number);
         let numbers = &mut self.frame.numbers;
-        let Object::Image(image) = &mut self.objects.get_mut(number as usize)?.object else {
-            return None;
+        let image = match &mut self.objects.get_mut(number as usize)?.object {
+            Object::Image(image) => image,
+            Object::Unmade => return Some(Object::Unmade),
+            _ => return None,
         };
         image.kin.settled = true;
         if kind == objects::TEXTURE_VIEW {

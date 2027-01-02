@@ -197,8 +197,7 @@ class Request {
             .words(linking.alphaCoverage ? 1 : 0, linking.sampleCount ?? 1)
             .option(linking.earlyDepth, ({ compare, multisampled })=>
                 this.text(compare).words(multisampled ? 1 : 0))
-            .words(linking.dualSource ? 1 : 0, linking.clipDistances === true ? 1 : 0,
-                linking.primitiveIndex ? 1 : 0);
+            .words(+!!linking.dualSource, +!!linking.clipDistances, +!!linking.primitiveIndex);
     }
 
     /** A pass, written as an index over a count. @param {string} pass */

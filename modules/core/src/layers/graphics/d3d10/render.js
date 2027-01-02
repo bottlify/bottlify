@@ -3662,6 +3662,11 @@ export function createRenderer(services){
         {
             command.color[3] = 1;
         }
+        // One of alpha alone is read as black.
+        for (let channel = 0; channel < 3 && target.writeMask === 8; channel++)
+        {
+            command.color[channel] = 0;
+        }
         record(command);
     };
     /** What a draw's targets are found in: read into its record before the next. @type {any[]} */

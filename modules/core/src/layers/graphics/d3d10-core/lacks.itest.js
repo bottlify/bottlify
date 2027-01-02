@@ -46,15 +46,13 @@ async function played(){
     const cast = { ...described(F.R32_TYPELESS, SEEN | TARGET),
         SampleDesc: { Count: 4, Quality: 0 } };
     side.texture(CAST, 'cast', cast);
-    // As it is kept, and twice as another format, which no samples are carried into.
-    for (const [number, Format] of [[FIRST, F.R32_FLOAT], [VIEW, F.R32_UINT], [AGAIN, F.R32_UINT]])
+    // As it is kept, twice as another format, which no samples are carried into, and as a third.
+    for (const [number, Format] of [[FIRST, F.R32_FLOAT], [VIEW, F.R32_UINT], [AGAIN, F.R32_UINT],
+        [OTHER, F.R32_SINT]])
     {
         side.view(number, { of: CAST, whole: cast, desc: { Format, ViewDimension: 6 } });
     }
     side.buffer(STREAM, new Uint8Array(96), 1);
-    side.buffer(OTHER, new Uint8Array(96), 4);
-    side.copy(OTHER, 0, [0, 0, 0], STREAM, 0,
-        { left: 0, top: 0, front: 0, right: 16, bottom: 1, back: 1 });
     side.texture(IMAGE, 'image', colour);
     side.target(COLOUR, { of: IMAGE, depth: false, desc: null, whole: colour });
     side.shader(VERTEX, passThroughVertexShader(), false);
@@ -74,10 +72,10 @@ test('each thing the core has not is a loss with its numbers, and what follows i
     const told = said.filter(one=>one.startsWith(HAS_NOT)).map(one=>one.slice(HAS_NOT.length));
     const VIEW_OF = 'a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, '
         + 'bound as 0x28, samples 4; 16x16x1, levels 1';
-    const CONSTANTS = 'constants copied from what only the GPU has; 16 bytes at 0 of 96 to 0 of 96';
-    assert.deepEqual(told, [VIEW_OF, VIEW_OF, CONSTANTS]);
+    const THIRD = VIEW_OF.replace('format 42', 'format 43');
+    assert.deepEqual(told, [VIEW_OF, VIEW_OF, THIRD]);
     assert.deepEqual(device.diagnostics().lacks, [`2 times, frames 0 to 0: ${VIEW_OF}`,
-        `1 times, frames 0 to 0: ${CONSTANTS}`]);
+        `1 times, frames 0 to 0: ${THIRD}`]);
     assert.equal(gpu.count('draw'), 1);
     assert.deepEqual(gpu.errors, []);
 });

@@ -105,12 +105,12 @@ fn device() -> &'static mut Device {
 
 /// The device, for what the GPU can do: a bit each, in the order `drawing.mjs` has.
 #[no_mangle]
-pub extern "C" fn begin(can: u32, textures: u32) {
+pub extern "C" fn begin(can: u32, textures: u32, side: u32, volume_side: u32, layers: u32) {
     let bit = |at: u32| can >> at & 1 != 0;
     core().device = Some(Device::new(Can { dual_source: bit(0), clips: bit(1),
         blends_floats: bit(2), compressed: bit(3), depth32_stencil: bit(4), tier1: bit(5),
-        draws_rg11b10: bit(6), filters_floats: bit(7), numbers: bit(8), unclips: bit(9),
-        floors: bit(10), keeps: bit(11), textures }));
+        draws_rg11b10: bit(6), filters_floats: bit(7), numbers: bit(8), compressed_volumes: bit(9),
+        unclips: bit(10), floors: bit(11), keeps: bit(12), textures, side, volume_side, layers }));
 }
 
 /// Room for the words of the next call. It is the same room each time.
