@@ -32,6 +32,7 @@ const SHAPE = {
     maxRegionBlocks: 'number',
     hashSlots: 'number',
     precise: 'boolean',
+    pagesAtTouch: 'boolean',
     flatSpace: 'boolean',
     checkReads: 'boolean|null',
     tablesZeroed: 'boolean',

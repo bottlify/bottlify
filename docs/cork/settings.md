@@ -68,6 +68,7 @@ the reference arm of a differential gate.
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
 | `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore too. |
+| `pagesAtTouch` | `false` | What a program commits for itself (`VirtualAlloc`, a heap's large block) takes each page as it is first touched, as Windows has it, where its memory is read by the frame table (`flatSpace: false`, or JavaScriptCore) and there is a page file. Not ready: a disk that takes less than it promised leaves such a page with none to come. |
 | `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, a read is compared with the ends of the run, or its frame looked up, until the program first faults on a closed page, and its page tested from then on. |
 | `alignedVectors` | `false` | `true` has 32-bit code fault, as a processor does, where the 16-byte operand of an SSE instruction other than an unaligned move lies off its boundary. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
