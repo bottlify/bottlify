@@ -1340,6 +1340,8 @@ export function scalars(layers){
     return layers.map(layer=>{
         /** @type {Record<string, string | number>} */
         const metrics = {};
+        /** @type {string[]} */
+        const left = [];
         for (const [name, value] of Object.entries(layer.metrics ?? {}))
         {
             if (typeof value === 'number' || typeof value === 'string')
@@ -1385,8 +1387,15 @@ export function scalars(layers){
                         || typeof held === 'string'))
                 {
                     metrics[name] = /** @type {any} */ (value);
+                    continue;
                 }
             }
+            // Named, or a counter grown too large reads as one nobody has.
+            value !== null && value !== undefined && typeof value !== 'boolean' && left.push(name);
+        }
+        if (left.length > 0)
+        {
+            metrics.leftOut = left.join(' ');
         }
         return { name: layer.name, status: layer.status, metrics };
     });

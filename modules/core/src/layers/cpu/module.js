@@ -14,7 +14,7 @@ import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
 import { WORK_WORDS, Word } from './internal/executor-channel.js';
 import { STORE_SPACE } from './internal/store-relay.js';
-import { AWAITED_WORDS, awaitedAnswers } from './internal/awaited-answers.js';
+import { ASLEEP, AWAITED_WORDS, awaitedAnswers } from './internal/awaited-answers.js';
 import { POST_WORDS, openPosts } from './internal/posts.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
@@ -2276,7 +2276,14 @@ export function createCpuModule(){
                 posts: ()=>state.posts,
                 /** What the executors waited long for this thread to answer, by its trap or
                  * `Asked`; null where the process runs on this thread alone. */
-                awaitedAnswers: ()=>state.awaitedAnswers?.rows() ?? null,
+                awaitedAnswers: ()=>state.awaitedAnswers?.rows()
+                    .filter(({ asked })=>asked < ASLEEP) ?? null, // cold: a report's
+                /** What the executors waited for since the last asking (`since`), `asleep` where
+                 * nobody was asked. @param {((asked: number, ms: number, asleep: boolean) => void)
+                 *     | null} visit */
+                awaitedSince: visit=>state.awaitedAnswers?.since(visit === null ? null
+                    // cold: a long frame's.
+                    : (asked, ms)=>visit(asked % ASLEEP, ms, asked >= ASLEEP)),
                 /**
                  * Tells this executor's translator when another executor waits
                  * for this one's answer: it stops forming at the next region and

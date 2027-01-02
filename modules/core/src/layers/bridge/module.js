@@ -40,6 +40,8 @@ const DETAILED_IN_TABLE = 256;
 const HOOK_ROWS = 64;
 
 /** What an executor waited for that is no function's call (`Asked`, cpu's `awaited-answers.js`). */
+/** As the kernel's (`frame-waits.js`): from how long on a frame is told what it waited for. */
+const LONG_FRAME_MS = 50;
 const NO_CALL = /** @type {Record<number, string>} */ ({ [-1]: '(a held page)', [-2]: '(a fault)',
     [-3]: '(calls past the table)' });
 
@@ -181,9 +183,7 @@ export function createBridgeModule(){
                 /** The calls executors waited for, by name; null with one executor. */
                 awaitedAnswers: ()=>cpu.awaitedAnswers()?.map((/** @type {any} */ row)=>{
                     const { asked, ...figures } = row;
-                    return { name: NO_CALL[asked] ?? (asked === state.callbacks.sentinel()
-                        ? '(a callback\'s return)' : state.dispatcher.nameOfTrap(asked)
-                            ?? `trap ${asked}`), ...figures };
+                    return { name: nameOfAsked(asked), ...figures };
                 }) ?? null,
                 dispatcher: null,
                 parking: null,
@@ -218,6 +218,21 @@ export function createBridgeModule(){
             };
 
             kernel.answerCrossingsBy(answering);
+            /** @param {number} asked */
+            const nameOfAsked = asked=>NO_CALL[asked] ?? (asked === state.callbacks.sentinel()
+                ? '(a callback\'s return)'
+                : state.dispatcher.nameOfTrap(asked) ?? `trap ${asked}`);
+            /** @param {number} asked @param {number} ms @param {boolean} asleep */
+            const tellAwaited = (asked, ms, asleep)=>{
+                // cold: of a long frame.
+                ms >= 1 && driveProfiler.note(`executors ${asleep ? 'asleep in' : 'waited on'} ${
+                    nameOfAsked(asked)}`, ms);
+            };
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+            {
+                driveProfiler.metrics.onFrame(()=>cpu.awaitedSince(
+                    driveProfiler.openFor() >= LONG_FRAME_MS ? tellAwaited : null));
+            }
             state.parking = createParking({
                 kernel,
                 onBegin: record === undefined
@@ -295,7 +310,7 @@ export function createBridgeModule(){
              * call that waits is made at every frame, and one done with meets the next.
              */
             const createMeeting = ()=>{
-                const meeting = { thread: /** @type {any} */ (null),
+                const meeting = { at: 0, thread: /** @type {any} */ (null),
                     entry: /** @type {any} */ (null), zeroExtends: false,
                     call: /** @type {any} */ (undefined), answered, refused };
                 /** Done with, for the next call to take. */
@@ -307,7 +322,7 @@ export function createBridgeModule(){
                 };
                 /** @param {any} value */
                 function answered(value){
-                    const { thread, entry, zeroExtends, call } = meeting;
+                    const { at, thread, entry, zeroExtends, call } = meeting;
                     leave();
                     // The process ended meanwhile, its threads' records given back.
                     if (state.disposed)
@@ -315,6 +330,10 @@ export function createBridgeModule(){
                         return;
                     }
                     const { name } = entry;
+                    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+                    {
+                        kernel.callWaited(thread, name, at, performance.now());
+                    }
                     if (isDriven(value))
                     {
                         // Raised once the handler had waited: the thread is off the
@@ -379,6 +398,7 @@ export function createBridgeModule(){
                 meeting.entry = entry;
                 meeting.zeroExtends = zeroExtends;
                 meeting.call = call;
+                meeting.at = import.meta.BOTTLIFY_DIAGNOSTICS === false ? 0 : performance.now();
                 state.callbacks.letGo(thread);
                 if (answer instanceof LateAnswer)
                 {
