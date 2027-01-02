@@ -1081,7 +1081,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         wasm.layout(plan, id, buffers.length, linked.bytes);
         pipelines.set(id, { group, handle, slot, points, streams: buffers.length,
             constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written,
-            through: s[P+7] & 8192 });
+            through: s[P+7] & 139264 });
         return slot;
     }
 
@@ -1904,8 +1904,9 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     // What a geometry shader made (`glsl_geometry.rs` Between).
                     if (last.through)
                     {
-                        pass.setIndexBuffer(storeOf(8198), 'uint32');
-                        pass.drawIndexedIndirect(storeOf(8197), 0);
+                        last.through > 8192 ? pass.drawIndirect(storeOf(8206), 0)
+                            : (pass.setIndexBuffer(storeOf(8198), 'uint32'),
+                            pass.drawIndexedIndirect(storeOf(8197), 0));
                         break;
                     }
                     if (last.points)
@@ -1983,6 +1984,13 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 51: selectTarget(w, i, length, mode); break;
                 case 64: resizeChain(imageOf(length), mode); break;
                 case 99: return storeInto(length, mode);
+                // What the tessellator was asked for, told as a query is.
+                case 100: {
+                    const readback = gpu.createBuffer({ size: 8, usage: 9 });
+                    commands().copyBufferToBuffer(storeOf(length), 16, readback, 0, 8);
+                    resolves.push({ ids: [mode], readback, count: 1 });
+                    break;
+                }
                 case 63: end('a depth read beside its draws'); z.depthReadOnly = !!length; break;
                 case 53:
                 case 54:
