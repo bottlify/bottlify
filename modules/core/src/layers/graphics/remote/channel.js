@@ -57,6 +57,7 @@ import { grantWrites, requestWrites } from './read-back.js';
 import { FRAME, GATHER_LOOK_MS, GATHER_ROOM_MS, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn,
     openRingOut } from './ring.js';
 import { refusedRoom } from '../internal/lost-rooms.js';
+import { createRingCheck } from './ring-reads.js';
 
 /** @import { createOrder, createPassed } from './order.js' */
 
@@ -392,6 +393,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     let diagnostics = null;
     /** How far its GPU ran behind, as it said last. @type {FrameLatencyState | null} */
     let latency = null;
+    /** @type {{ runs: number, bytes: number, others: number, first: string } | null} */
+    let ringCheck = null;
     /** What the worker's device held, as it said last (`ledger.js`). @type {any} */
     let gpuMemory = null;
     /** What the worker's device took of DXT blocks (`blockTexturesOn`), as it said. @type {any} */
@@ -629,6 +632,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
                     sample[FRAME.SWEEP] = sweep.ms;
                 }
                 latency = message.latency ?? null;
+                ringCheck = message.ringCheck ?? null;
                 gpuMemory = message.gpuMemory ?? null;
                 if (gpuMemory)
                 {
@@ -1474,6 +1478,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
          * with its last diagnostics; null before, and where nothing bounds it.
          */
         latency: ()=>latency,
+        /** What the played side compared with the rings where they lie, as it said last. */
+        ringCheck: ()=>ringCheck,
 
         /**
          * The bytes the worker's device holds, said with every frame it presents, and when it was
@@ -1813,12 +1819,25 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
      * until `playBatch` returns, and `given` once nothing played from it views its bytes.
      */
     const batch = { queued: 0, sentAt: 0, taking: false, given: false };
+    /** What the rings read where they lie too are compared by, once one is told of. */
+    const ring = createRingCheck(run);
     /** @param {any} call  the reader's, filled again by the next record */
     const playCall = call=>{
         if (call.op === OP.FENCE)
         {
             post({ type: 'fenced', serial: call.serial });
             return undefined;
+        }
+        if (call.op === OP.RING)
+        {
+            ring.word(call.serial, call.batch, call.lentAt);
+            return undefined;
+        }
+        if (ring.next >= 0 && call.m === 'commands')
+        {
+            const other = ring.run(call.a[0], call.a[2] ?? 0, call.a[3] ?? call.a[0].byteLength);
+            other !== null && post({ type: 'divergence', api: 'graphics', severity: 'loss',
+                detail: `a ring read where it lies: ${other}` });
         }
         // A call the caller waits for may be answered later, filling
         // its arguments then: they must outlive the batch's bytes.
@@ -1834,7 +1853,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
         {
             post({ type: 'diagnostics', diagnostics: crossable(answer),
                 phases: measured ? phases : undefined, latency: latency?.(),
-                gpuMemory: gpuMemory?.() });
+                gpuMemory: gpuMemory?.(), ringCheck: ring.figures });
         }
         else if (call.wait === WAIT.ANSWER)
         {

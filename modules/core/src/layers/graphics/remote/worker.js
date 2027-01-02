@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    RUST_ALONE, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
+    PLAYED_APIS, RUST_APIS, drawnInRust,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -268,13 +268,20 @@ export function serveGraphics(scope, deps){
     /** Nothing in the run's cache is the next run's: there is no disk. */
     let noStore = false;
     let featuresOf = '';
+    /** What one body of them is kept under. @param {number} part  0 for the first, of all */
+    const partOf = part=>(part === 0 ? featuresOf : `${featuresOf} and ${part}`);
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
         noStore && ready?.close('no store');
         if (ready && pipelinesKept)
         {
+            let part = 0;
             // cold: once a run. Read before it answers: the body is on loan till then.
-            pipelinesKept.with(featuresOf, body=>void ready?.begin(body), WAITED);
+            while (pipelinesKept.with(partOf(part), body=>ready?.take(body, part), WAITED))
+            {
+                part++;
+            }
+            void ready.begin();
         }
     };
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
@@ -283,8 +290,6 @@ export function serveGraphics(scope, deps){
     /** What the run asked to have drawn in Rust, if it said.
      * @type {import('./apis.js').RustAsked | undefined} */
     let rust;
-    /** The APIs whose Rust did not load. @type {Record<string, boolean>} */
-    const unloadable = {};
     /** The page's switches of the Direct3D 7 to 9 renderer, as it set them (`debug`).
      * @type {{ digits?: number, srgb?: boolean }} */
     const switched = {};
@@ -304,31 +309,23 @@ export function serveGraphics(scope, deps){
         }
     };
     /**
-     * Loads what plays an API's roots: the Rust where it is asked for, and the JavaScript where it
-     * is not or, of an API that still has one, where the Rust did not load.
+     * Loads what plays an API's roots. One that does not load is an error: nothing else draws it.
      *
-     * @param {any} api  one of `PLAYED_APIS`, else refused
+     * @param {any} api  one of `RUST_APIS`, else refused
      * @returns {Promise<import('./apis.js').PlayedPart>}
      */
     const bringPart = async api=>{
-        if (!unloadable[api] && drawnInRust(rust, api))
+        if (drawnInRust(rust, api))
         {
             try
             {
                 // cold: once a library or a root.
-                await inRust.load(rustPartOf(rust, api));
-                return inRust.get(rustPartOf(rust, api));
+                await inRust.load(api);
+                return inRust.get(api);
             }
             catch (e){
-                if (RUST_ALONE.has(api))
-                {
-                    // There is no other renderer of theirs to go on with.
-                    throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
-                        e instanceof Error ? e.message : String(e)}`, { cause: e });
-                }
-                unloadable[api] = true;
-                tellDisplay('unloaded', [`${api} is drawn in JavaScript: its renderer in Rust`
-                    + ` did not load: ${e instanceof Error ? e.message : String(e)}`]);
+                throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
+                    e instanceof Error ? e.message : String(e)}`, { cause: e });
             }
         }
         // cold: once a library or a root.
@@ -915,9 +912,9 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
-        ready = readyPipelines(device, { keep: async bytes=>{
+        ready = readyPipelines(device, { keep: async(bytes, part)=>{
             // cold: once the asking for pipelines is over.
-            const put = await backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT);
+            const put = await backendCache?.putLater(pipelinesIn, partOf(part), bytes, KEPT);
             // A page is closed with no end of its run: the index naming them is written now.
             put && tellDisplay('kept', [], 'cache');
             return put === true;
@@ -1041,7 +1038,7 @@ export function serveGraphics(scope, deps){
         const [{ device, backend: shared }, part] = await Promise.all([
             /** @type {Promise<any>} */ (opened),
             bringPart(api)]);
-        const useRust = !unloadable[api] && drawnInRust(rust, api);
+        const useRust = drawnInRust(rust, api);
         const play = part.PLAY[api];
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
@@ -1269,7 +1266,7 @@ export function serveGraphics(scope, deps){
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
         }
-        const by = `${api} in ${!useRust ? 'JavaScript' : part.DRAWS ?? 'Rust'}`;
+        const by = `${api} in ${useRust ? 'Rust' : 'JavaScript'}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
@@ -1289,8 +1286,7 @@ export function serveGraphics(scope, deps){
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
                 readyPipelines: ready?.figures() ?? null,
-                rustSpent: (inRust.has(rustPartOf(rust, api))
-                    ? inRust.get(rustPartOf(rust, api)).spentLine?.() : null) ?? null,
+                rustSpent: (inRust.has(api) ? inRust.get(api).spentLine?.() : null) ?? null,
                 work: workDone && `${screenOn.figures()?.shown ?? 0} frames shown, ${workDone()}`,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,

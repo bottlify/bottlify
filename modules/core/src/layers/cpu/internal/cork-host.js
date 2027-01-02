@@ -852,7 +852,10 @@ export function createCorkHost(config){
         ? Tables.BLOCK_PROFILE_SIZE : 0;
     const wasmWanted = typeof engine.createWasmInterpreter === 'function'
         && corkConfig?.wasmInterpreter !== false;
-    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0);
+    /** Room for the most instructions read, its own from the start. */
+    const manyRead = wasmWanted && corkConfig?.manyRead === true;
+    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0)
+        + (manyRead ? engine.MOST_RECORDS_BYTES : 0);
     // A space whose code block lies past 4 GiB: the block below it, where the libraries that could
     // be moved, the heap and a JIT's pages lie, is translated by a runtime of its own
     // (`twoBlockRuntime`), its tables past everything of the first's on each executor.
@@ -1484,7 +1487,7 @@ export function createCorkHost(config){
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
     /** Room for more of the instructions its interpreter read, while the run has it. */
-    const lentRecords = mapped && wasmWanted ? createLentRoom({ index: executor,
+    const lentRecords = mapped && wasmWanted && !manyRead ? createLentRoom({ index: executor,
         words: new Int32Array(reaching(memory, keptAt + keptBytes),
             keptAt + keptBytes - lentRoomBytes(executors), executors),
         pages: /** @type {import('./lent-room.js').HomePages} */ (spacePages),
@@ -3250,7 +3253,7 @@ export function createCorkHost(config){
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
-            warmCode: corkConfig?.warmCode === true,
+            warmCode: corkConfig?.warmCode === true, manyRead,
             atomic: corkConfig?.atomic === true,
             bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             // Made below: the machine's clock is theirs too.
@@ -7892,6 +7895,10 @@ export function createCorkHost(config){
 
     /** The host's clock on `clock: 'virtual'`: the milliseconds the instructions retired are. */
     host.virtualNow = virtualClock ? now : null;
+    /** Time went by with no instruction run, as in a thread's sleep: the next read looks anew. */
+    host.timePassed = ()=>{
+        tscLooks = 0;
+    };
 
     /**
      * Runs the time-stamp counter on the guest's clock from here on.

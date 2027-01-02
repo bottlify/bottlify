@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { expandTexels } from '../../modules/core/src/layers/graphics/d3d8/render.js';
 import { D3DFMT, FORMAT_INFO } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -19,7 +20,7 @@ for (const name of ['R5G6B5', 'X1R5G5B5', 'A1R5G5B5', 'A4R4G4B4', 'X4R4G4B4',
     'A8L8', 'A4L4', 'V8U8', 'L6V5U5', 'Q8W8V8U8', 'A2R10G10B10'])
 {
     test(name + ' matches JS expansion for packed texels, including padded rows', ()=>{
-        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+        const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
         assert.equal(core.reset(8, 8), 0);
         const format = /** @type {any} */ (D3DFMT)[name];
         const unit = FORMAT_INFO[format].bytesPerPixel;

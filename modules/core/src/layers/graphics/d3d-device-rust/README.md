@@ -1049,7 +1049,8 @@ copies, successful draws and stats then remain committed.
 ## Wave 8 · DirectDraw
 
 `direct-draw.js` exports `createDirectDrawState(run, { rows, pointerSize, guestRange })`.
-Use one per process on the engine thread. This is a separate Cellar placement named
+`apart` opens it for surfaces that lie by the program's addresses (below), which is how the engine
+has it (`ddraw/table.js`). Use one per process on the engine thread. This is a separate Cellar placement named
 `ddraw` in the same memory, using the same two device builds. Use `join7` below
 to enable direct cross-placement access. No runtime registration. Setup returns
 `head`, `bytes`, `native` and `dispose()`. All calls below are direct wasm exports on
@@ -1079,21 +1080,35 @@ All slots and scalar operands are i32. Pass zero for unused fields.
 
 ### Placement, roots and references
 
-- `dd_bytes(rows)` accepts 1..4096 object rows. `dd_open(head, bytes, rows, width,
+- `dd_grow(head, at)` takes a piece of `dd_piece()` bytes at word `at` into the table: 64
+  rows more, up to 16384, or 4096 once joined, where a creation answered 0x40000000. At the
+  most it answers E_OUTOFMEMORY. Rows never move. `dd_whole`
+  tells a test whether every row, count and link is as the calls leave it; a call itself
+  looks at the placement's mark alone.
+- `dd_bytes(rows)` accepts 1..16384 object rows, rounded up to pieces of 64. `dd_open(head, bytes, rows, width,
   hostLo, hostHi, guestLo, guestHi, sizeLo, sizeHi)` takes a fresh placement. Layout
-  0x44440002 adds a footer of 1 + 2 × capacity words to the original 12-word
-  header and 532 words per row. The original rows include locks and gamma for a
+  0x44440004 has a header of 272 words, which names the pieces, and a piece 64 rows of
+  537 words with three words more of each after them. The original rows include locks and gamma for a
   surface, both palette representations for a palette, or the clip list for a clipper.
   A surface holds the low and high base at words 26..27, byte length at 28 and
   exclusive end at 530..531. The three must agree before a call uses the row.
-  At most 1048575 numbers can be issued, or 524287 after joining. Capacity
-  exhaustion gives E_OUTOFMEMORY. There is no global allocator.
+  A number is the row's place and how often the row was taken, which comes round after
+  131071 times: one is given again only then. There is no global allocator.
+- **Apart** (`width` with 256 added to `dd_open`, no guest range): a surface's base is the
+  program's own address, which the crate does not follow. `dd_create` takes no storage and
+  leaves each surface without, but what a descriptor names; the caller gives each its own by
+  `dd_place(head, id, 0, lo, hi)`. Before a blit it says where the pixels are in the memory,
+  `dd_place(head, id, 1, lo, hi)`. Results are checked against the memory's end alone. What
+  has gone stays in its row until `dd_left(head, heard)` has told its number, in the order it
+  went, and `heard` 1 forgets the one told.
+- `dd_named(head, id, field)` is the number of what a surface's row names by a field: a
+  chain's next, a level, a palette.
 - `dd_root(head, id, op, a, b, c, d, out)` op 0 with id zero creates a root and
   writes its DWORD number. Pass generation 1, 2, 4 or 7, native width, height,
   options. Bit 0 selects emulation, bit 1 enables the signed-pitch extension below.
   Op 1 applies cooperative flags in a and a puts-mode-back boolean in b. Op 2 sets
   width, height, bits (8, 16 or 32). Op 3 restores the initial 32-bit mode. Op 4
-  sets inactive (0/1). Op 5 restores all eligible surfaces, reporting WRONGMODE
+  sets inactive (0/1), with b 1 losing nothing by it. Op 5 restores all eligible surfaces, reporting WRONGMODE
   even when other surfaces came back. A size or depth change, acquiring exclusive
   mode or losing activation while exclusive takes video memory away. System and
   managed surfaces survive. Activation alone does not restore lost memory.
@@ -1205,7 +1220,7 @@ Restore follows implicit mip and flip links. RestoreAll visits every live member
   its palette's primary bit. Entry changes reach every bound primary immediately.
   A final Release clears remaining associations even after an extra Release.
 - `dd_clip(head, id, op, a, data)` op 0 creates a clipper, taking outer in a and a
-  number output. Op 1 sets a RECTs (up to 128), null for no list, non-null with zero
+  number output. Op 1 sets a RECTs (each 128 past the first take a row), null for no list, non-null with zero
   count for a listed empty region. Op 2 writes listed, count and those RECTs. Op 3
   returns and clears changed. Op 4 sets HWND in a. Op 5 supplies the window owner's
   already visible client RECT (a = 1) or none (a = 0). The explicit list survives.

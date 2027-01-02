@@ -203,8 +203,11 @@ impl Device {
         }
         let Kept { bytes: block, held, edge, made, .. } = image.kept;
         let row = part.size[0] / edge * block;
-        let own = part.size[0] / edge * held;
+        // A row of blocks kept as texels is four of them.
+        let tall = made.rows();
+        let own = part.size[0] / (edge / tall) * held;
         let lines = part.size[1] / edge;
+        let all = image.own_size(part);
         let frame = &mut self.frame;
         if frame.clears(image.serial) {
             frame.settle(image.serial, &mut self.said);
@@ -218,7 +221,7 @@ impl Device {
         // Rows closer than they are long, or apart by no whole block, a queue takes only gathered,
         // and so are those kept as something else.
         let gathered = pitch < row || pitch % block != 0 || made != Made::AsTheyAre;
-        let run = (PIECE / pitch.max(row)).max(1);
+        let run = (PIECE / pitch.max(row).max(own * tall)).max(1);
         let mut packed = Vec::new();
         for z in 0..part.size[2] {
             // Bytes the program did not give are nobody's: what would read them is not sent.
@@ -243,10 +246,10 @@ impl Device {
                 };
                 let to = Place { texture: image.gpu, level: part.level, x: part.corner[0],
                     y: part.corner[1] + line * edge, z: part.corner[2] + z, aspect: Aspect::All };
-                let size = [part.size[0], lines * edge, 1];
-                let rows = Rows { offset: 0, bytes: pitch, rows: lines };
+                let size = [all[0], (lines * edge).min(all[1] - line * edge), 1];
+                let rows = Rows { offset: 0, bytes: pitch, rows: size[1].div_ceil(edge / tall) };
                 if after {
-                    frame.write_texels_after(&to, size, (held, edge), &rows, from);
+                    frame.write_texels_after(&to, size, (held, edge / tall), &rows, from);
                 } else {
                     write_texels(&to, &rows, size, from);
                 }
@@ -342,7 +345,10 @@ impl Device {
             aspect: Aspect::All };
         let (source_place, place) = (place(source, &copied.from), place(image, &copied.to));
         let [width, height, _] = copied.from.size;
-        let kept = source.kept;
+        // Of blocks kept as texels, as many as both levels have.
+        let (kept, one, other) = (source.kept, source.own_size(&copied.from),
+            image.own_size(&copied.to));
+        let size = [one[0].min(other[0]), one[1].min(other[1]), one[2]];
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
@@ -352,7 +358,7 @@ impl Device {
             return;
         }
         if copied.alike {
-            self.frame.copy_image(&source_place, &place, copied.from.size);
+            self.frame.copy_image(&source_place, &place, size);
         } else {
             self.frame.copy_bytes(&source_place, &place,
                 (width / kept.edge * kept.held, height / kept.edge),
@@ -594,6 +600,11 @@ impl Device {
         self.reach_part(from.0, from.1, false);
         let Object::Image(image) = &self.objects[from.0 as usize].object else { return };
         let Kept { held, edge, made, .. } = image.kept;
+        if let Made::Blocks { .. } = made {
+            lacks(&format!("blocks this GPU keeps as texels read back, of {}; {}", image.shape,
+                image.sides()));
+            return;
+        }
         let Part { level, corner: [x, y, z], size } = *from.1;
         if image.kept.depth() {
             let (words, room) = self.depths.read(image, from.1, (&mut self.blits,
@@ -654,6 +665,11 @@ impl Device {
             return;
         }
         let Kept { held, edge, made, .. } = image.kept;
+        if let Made::Blocks { .. } = made {
+            lacks(&format!("bytes on their way back written into blocks kept as texels, of {}; {}",
+                image.shape, image.sides()));
+            return;
+        }
         let Part { level, corner: [x, y, z], size } = *part;
         let place = Place { texture: image.gpu, level, x, y, z, aspect: Aspect::All };
         self.frame.fill_image(lines, made, size[0] / edge * held, &place, size);

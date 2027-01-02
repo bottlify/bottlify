@@ -10,7 +10,7 @@ import { testRun } from '../../../system/byte-run.fixture.js';
 import { guidBytes } from '../../../system/guid.js';
 import { deviceRooms } from '../device-rooms.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { createDirectDraw, depthFormatForDepth } from '../ddraw/objects.js';
+import { createDirectDraw, depthFormatForDepth } from '../ddraw/objects.reference.fixture.js';
 import { writePixelFormat } from '../ddraw/structs.js';
 import {
     DDCKEY_SRCBLT, DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCL_NORMAL,

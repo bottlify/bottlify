@@ -1633,7 +1633,8 @@ const ALL = Symbol('all of it');
  * explicit AddDirty call. A null result refuses it without changing held.
  * @template T
  * @typedef {(width: number, height: number, depth: number, faces: number, face: number,
- *     level: number, held: T | null, area: T | null) => T | null} DirtyMerger
+ *     level: number, held: T | null, area: T | null,
+ *     spare?: T | null) => T | null} DirtyMerger
  */
 
 /** @param {LockRectangle} rect @param {number} width @param {number} height */
@@ -1671,6 +1672,8 @@ class ResourceTexture {
     #dirty;
     /** @type {DirtyMerger<LockRectangle | typeof ALL> | undefined} */
     #mergeDirty;
+    /** By face, the region last carried. @type {(LockRectangle | null)[]} */
+    #carried = [];
 
     /** @param {DirtyMerger<LockRectangle | typeof ALL>} merge */
     useDirtyMerger(merge){
@@ -1846,7 +1849,7 @@ class ResourceTexture {
             if (held !== ALL)
             {
                 this.#dirty[face] = this.#mergeDirty(width, height, 0, this.#faces, face,
-                    level, held, rect);
+                    level, held, rect, this.#carried[face]);
             }
             return;
         }
@@ -2050,7 +2053,7 @@ class ResourceTexture {
         {
             const held = this.#dirty[face];
             const next = this.#mergeDirty(this.#how.width, this.#how.height, 0, this.#faces,
-                face, -1, held, rect);
+                face, -1, held, rect, this.#carried[face]);
             if (!next)
             {
                 return D3DERR_INVALIDCALL;
@@ -2078,6 +2081,8 @@ class ResourceTexture {
     takeDirtyRegion(face = 0){
         const region = this.#dirty[face] ?? null;
         this.#dirty[face] = null;
+        // Read by this update alone: the next mark is made in it.
+        this.#carried[face] = region === ALL ? null : region;
         return region === ALL ? this.#whole() : region;
     }
 

@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
 import { RESERVE_BYTES } from '../../cache/scratch.js';
+import { devicesRun } from '../../cache/testing.fixture.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createRenderer } from '../d3d8/render.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
@@ -39,6 +40,7 @@ import { sharedGuest } from './lending.fixture.js';
 import { constantPixelShader, guestMemory } from './played-fixtures.js';
 import { refusingRooms } from './refused-rooms.fixture.js';
 import { placeRings } from './ring.js';
+import { createRenderer as createRenderer10 } from '../d3d10/render.js';
 
 const FRAMES = 6;
 const STRIDE = 24;
@@ -76,6 +78,7 @@ async function direct3D(version, refuse, reserved){
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
         divergence: losses(lost),
+        direct3d10Renderer: createRenderer10,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         allocate: (/** @type {number} */ bytes)=>{
             const at = heap;
@@ -193,10 +196,11 @@ async function direct3D10(eleven, refuse, reserved){
     /** @type {string[]} */
     const lost = [];
     const root = recordedDirect3D10(createDirect3D10, { ...own.services, guest: guest.storage,
-        holdPages: guest.shared.holdPages },
+        run: devicesRun, holdPages: guest.shared.holdPages },
     playedAtOnce(playedDirect3D10(createDirect3D10, { ...rooms.services,
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
+        direct3d10Renderer: createRenderer10,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: losses(lost), borrower: guest.shared.borrower,
         writeBack: guest.shared.raw.setBytes }), guest.shared));

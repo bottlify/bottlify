@@ -27,18 +27,15 @@ const eleven = (bits, geometry = true)=>()=>
 /** Its vertex shader writes through a view, which the core has no part for. */
 const stores = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, stores: true,
     another });
-const SHADERS = 'JavaScript, its shaders by Rust';
 /** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
     // Whatever is asked of Direct3D.
     [FIXED, false, 'Rust'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
     [glslProgram, undefined, 'Rust'],
-    [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
-    [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
-    [eleven(64, false), 'direct3d10', 'Rust', 'd3d10'],
-    [eleven(32), 'direct3d10', 'Rust', 'd3d10'],
-    [eleven(64), 'direct3d10', 'Rust', 'd3d10'],
-    [eleven(64), true, SHADERS, 'd3d10']];
+    ...[undefined, true, false, 'direct3d10'].map(rust=>/** @type {any} */ (
+        [eleven(32), rust, 'Rust', 'd3d10'])),
+    [eleven(32, false), undefined, 'Rust', 'd3d10'], [eleven(64), undefined, 'Rust', 'd3d10'],
+    [eleven(64, false), undefined, 'Rust', 'd3d10']];
 
 /**
  * What a run's report says of its graphics, with a graphics worker or with none.
@@ -102,35 +99,14 @@ for (const [executable, rust, by] of RUNS.filter(one=>one.length === 3))
             assert.equal(told.drawnBy, `this thread, opengl in ${by}`)));
 }
 
-test('what the core of Direct3D 10 and 11 has not stops the program by name', { timeout: 120000 },
-    async()=>{
-        const gpu = createFakeDevice();
-        const { thread, openWorker } = graphicsThread({ frames: 'none' });
-        try
-        {
-            const app = await createApp({ executable: stores(),
-                graphics: { rust: 'direct3d10' },
-                device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
-                    canvas: gpu.canvas, openWorker,
-                    adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
-            try
-            {
-                const ended = await app.run({ timeoutMs: 60000 }).then(
-                    (/** @type {number} */ code)=>`ended with ${code}`, String);
-                assert.match(ended, /cannot draw this yet: a vertex shader that writes/);
-            }
-            finally
-            {
-                await app.dispose();
-            }
-        }
-        finally
-        {
-            await thread.terminate();
-        }
-    });
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`with no graphics worker Direct3D 11 is drawn by the same core, ${bits} bits`,
+        { timeout: 120000 }, ()=>reported(eleven(bits)(), undefined, false, told=>
+            assert.equal(told.drawnBy, 'this thread, Direct3D in Rust')));
+}
 
-test('what the core has not is counted in one run, drawn in JavaScript to its end',
+test('what the core of Direct3D 10 and 11 has not is a loss, and the program goes to its end',
     { timeout: 120000 }, async()=>{
         const gpu = createFakeDevice();
         const { thread, openWorker } = graphicsThread({ frames: 'none' });
@@ -139,31 +115,27 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
         try
         {
             const app = await createApp({ executable: stores(true),
-                graphics: { rust: 'direct3d10-census' },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, openWorker,
                     adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
             try
             {
-                app.on('divergence', (/** @type {any} */ one)=>said.push(one.detail));
+                app.on('loss', (/** @type {any} */ one)=>said.push(one.detail));
                 assert.equal(await app.run({ timeoutMs: 60000 }), 0);
-                const SILENT = 'not said yet by the device that draws: ask again';
                 const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
                     one.name === 'graphics').metrics;
-                for (let look = 0; look < 500 && told().d3d10Lacks === SILENT; look++)
+                // A worker answers with what it said the time before.
+                for (let look = 0; look < 500 && !told().d3d10Lacks; look++)
                 {
                     await setTimeout(20);
                 }
-                // Once it is made, and the draws by it are lost.
-                assert.match(told().d3d10Lacks, new RegExp('^\\d{3,} calls asked of it; 1 times, '
-                    + 'frames 0 to 0, from [\\d.]+ s: a vertex shader that writes through views '
-                    + '\\| 50 times, frames 0 to 9, .*: lost: a draw was skipped'));
-                assert.match(told().drawnBy, /^d3d10 in JavaScript, .*counted beside it: 1$/);
-                const now = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'graphics');
-                assert.equal(now.metrics.d3d10Lacks, told().d3d10Lacks);
-                assert.deepEqual(said, ['a vertex shader that writes through views', 'lost: a draw '
-                    + 'was skipped: its vertex shader writes through views'].map(one=>
-                    `the core has not, frame 0: ${one}`));
+                // Once it is made, and every draw by it is lost.
+                assert.equal(told().d3d10Lacks,
+                    '1 times, frames 0 to 0: a vertex shader that writes through views');
+                assert.match(told().drawnBy, /^d3d10 in Rust: 1$/);
+                assert.deepEqual([...new Set(said)], [
+                    'the core in Rust has not: a vertex shader that writes through views',
+                    'a draw was skipped: its vertex shader writes through views']);
             }
             finally
             {

@@ -18,6 +18,20 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32'],
         wide: true,
     },
+    take: {
+        convention: 'stdcall',
+        params: ['u32'],
+        returns: 'u32',
+        uses: ['u32', 'compareExchange'],
+        wide: true,
+    },
+    tally: {
+        convention: 'stdcall',
+        params: ['u32'],
+        returns: 'u32',
+        uses: ['u32', 'compareExchange'],
+        wide: true,
+    },
     reserve: {
         convention: 'stdcall',
         params: ['u32', 'u32'],
@@ -273,6 +287,20 @@ const FUNCTIONS = /** @type {const} */ ({
     ClearDepthStencilView: {
         convention: 'stdcall',
         params: ['ptr', 'u32', 'u32', 'f32bits', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    CopyResource: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    CopySubresourceRegion: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'u32', 'u32', 'u32', 'u32', 'u32', 'u32', 'ptr'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         wide: true,

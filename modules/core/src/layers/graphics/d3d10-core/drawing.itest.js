@@ -446,7 +446,9 @@ function worldOf(dice, sides, eleven){
 }
 
 /** Every call of ordinary drawing, as often as a program makes it. @param {Dice} dice
- * @param {ReturnType<typeof worldOf>} world @param {(at: number, offset: number,
+ * @param {ReturnType<typeof worldOf> & { blocks: boolean }} world  `blocks`: whether the GPU has
+ *     them
+ * @param {(at: number, offset: number,
  *     bytes: Uint8Array) => void} update @param {(address: number, bytes: Uint8Array) => void}
  *     store
  * @param {(make: (side: Side) => any) => Promise<never[]>} both
@@ -530,7 +532,8 @@ function callsOf(dice, world, update, store, both){
         const edge = staged.edge ?? 1;
         const there = placeIn(staged);
         const one = once(4) ? placeIn(staged) : somewhere(pick(staged.of));
-        const inward = one.number === staged.number || once(2);
+        // Blocks kept as texels are never made blocks again.
+        const inward = one.number === staged.number || (once(2) && (edge === 1 || world.blocks));
         const [from, to] = inward ? [one, there] : [there, one];
         if (from.number === to.number && from.at === to.at)
         {
@@ -724,11 +727,13 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
         const can = { features: dice.once(2) ? ['dual-source-blending', 'float32-blendable'] : [],
             unclips: dice.once(2), samples: dice.pick([0, 1, 7]), eleven: dice.once(2),
             // Frames that stand behind one another, some of them.
-            delay: seed % 3 === 0 ? 1 : undefined };
-        can.features.push('texture-compression-bc');
+            delay: seed % 3 === 0 ? 1 : undefined,
+            // On every fourth GPU none of blocks: both keep them as texels.
+            blocks: seed % 4 !== 0 };
+        can.blocks && can.features.push('texture-compression-bc');
         const sides = [inJavaScript(can), inRust(can)];
         const seen = sides.map(()=>clearsAsSeen(false));
-        const world = worldOf(dice, sides, can.eleven);
+        const world = { ...worldOf(dice, sides, can.eleven), blocks: can.blocks };
         /** @type {number[]} */
         let records = [];
         const play = ()=>{

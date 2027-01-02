@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { filledIndices } from '../../modules/core/src/layers/graphics/d3d8/render.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -23,7 +24,7 @@ function fixture(indices, { vertices = 65536, offset = 0, wide = false } = {}){
     const log = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, (/** @type {any[]} */ ...args)=>log.push([m.name, ...args])]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(32, 32), 0);
     /** @param {any} records */
     const send = (records, live = false)=>{
@@ -193,7 +194,7 @@ test('triangles filled as lines or points are the list JavaScript makes of them'
 
 test('bytes brought for a mirror are put over it from the first that differs to the last', ()=>{
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>0]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     const memory = new Uint8Array(core.memory.buffer);
     const from = core.texels(), to = core.input();
     for (const length of [1, 15, 16, 17, 47, 64])

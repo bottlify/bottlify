@@ -16,7 +16,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DFMT as F, D3DERR_INVALIDCALL as INVALID } from '../d3d9/constants.js';
 import { readSurfaceDesc, SURFACE_DESC2 } from '../ddraw/structs.js';
 import * as dd from '../ddraw/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/objects.reference.fixture.js';
 import { writeFrontBuffer } from '../d3d9/resources.js';
 import { testRun } from '../../../system/byte-run.fixture.js';
 import { createLegacyDirect3D, createTextureHandles } from '../d3d7/legacy.js';

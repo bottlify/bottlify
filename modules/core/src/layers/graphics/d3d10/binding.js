@@ -8,16 +8,21 @@
 // Its callback belongs to this process even when the object is a proxy.
 export const AFTER_UNBIND = Symbol('afterUnbind');
 
+/** What an object nothing binds any more is told. @param {any} object */
+export function leftUnbound(object){
+    object.unbound?.();
+    const settled = object[AFTER_UNBIND];
+    if (settled)
+    {
+        object[AFTER_UNBIND] = undefined;
+        settled();
+    }
+}
+
 /** @param {any} object */
 export function dropBinding(object){
     if (object && object.bound > 0 && --object.bound === 0)
     {
-        object.unbound?.();
-        const settled = object[AFTER_UNBIND];
-        if (settled)
-        {
-            object[AFTER_UNBIND] = undefined;
-            settled();
-        }
+        leftUnbound(object);
     }
 }
