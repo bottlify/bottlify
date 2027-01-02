@@ -70,8 +70,10 @@ const READ = 1;
  *
  * @param {any} device  a GPUDevice
  * @param {(image: any) => void} [show]  puts a picture where it is seen
+ * @param {(texture: any, number: number) => boolean} [leaves]  told of each texture let go of:
+ *     whether it is another's too, and not to be destroyed
  */
-export function createPlayer(device, show){
+export function createPlayer(device, show, leaves = ()=>false){
     /** @type {any[]} */
     const own = [];
     /** @type {any[]} */
@@ -436,13 +438,12 @@ export function createPlayer(device, show){
                     tell(KIND.BUFFER, number);
                 }, (/** @type {Error} */ why)=>tell(KIND.BUFFER, number, why));
             },
-            /** @param {number} kind @param {number} number */
-            drop(kind, number){
-                if (kind === KIND.BUFFER || kind === KIND.TEXTURE || kind === KIND.COUNTS)
-                {
-                    own[number].destroy();
-                }
-                own[number] = undefined;
+            /** @param {number} _ @param {number} number */
+            drop(_, number){
+                const one = named(number);
+                // A buffer, a texture and a set of counts have it; the others are let go of alone.
+                leaves(one, number) || one.destroy?.();
+                (number >>> 31 === 0 ? own : given)[number & 0x7fffffff] = undefined;
             },
             /** @param {number} number @param {number} offset @param {number} at
              * @param {number} bytes */
@@ -483,7 +484,8 @@ export function createPlayer(device, show){
         named,
         /** Lets go of all it made. */
         close(){
-            own.splice(0).forEach((/** @type {any} */ one)=>one?.destroy?.());
+            own.splice(0).forEach(one=>leaves(one, 0) || one?.destroy?.());
+            given.splice(0).forEach(one=>leaves(one, 0));
         },
     };
 }

@@ -18,25 +18,30 @@ import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../webgpu/internal/change
 /** What can be made, by `objects.rs`. */
 export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, RASTER: 5,
     SAMPLER: 6, BUFFER: 7, BUFFER_VIEW: 10,
-    TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14, WRITTEN: 15 });
+    TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14, WRITTEN: 15,
+    GIVEN: 16 });
+/** Of a texture's flags, beside those: another device may open it. */
+export const SHARED = 1 << 31;
 /** Of a buffer's flags, beside D3D10_BIND_FLAG's: draws may have their counts in it. */
 export const HOLDS_COUNTS = 1 << 31;
 /** The stages no record names, and what one is bound, as `setStage` names them. */
 export const STAGE = Object.freeze({ COMPUTE: 3, HULL: 4, DOMAIN: 5 });
 export const BINDS = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3 });
 
-/** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
+/** What the core says: done otherwise than asked, lost, a mistake of its own, which stops it, or
+ * what it has no part for. */
 export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2, LACKS: 3 });
 
 /** What the core holds, in the order of `held.rs`, and what of its memory is free. */
 const HELD = ['programs', 'constants', 'objects', 'commands', 'uniforms', 'read back', 'taken',
     'resting on the GPU', 'free'];
 
+const BLOCKS = 'texture-compression-bc';
 /** What the GPU can do, a bit each, as `begin` takes them. @type {readonly string[]} */
 const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable',
-    'texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1',
+    BLOCKS, 'depth32float-stencil8', 'texture-formats-tier1',
     'rg11b10ufloat-renderable', 'float32-filterable'];
-const UNCLIPS = 8, FLOORS = 9, KEEPS = 10, COUNTED = 11;
+const UNCLIPS = 8, FLOORS = 9, KEEPS = 10;
 /** @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
  *     back: number }} Box */
 /** Whether there is a box, and its words. @param {Box | null} box */
@@ -46,24 +51,36 @@ const NO_BYTES = new Uint8Array(0);
 /** What the streams are counted by: two words a stream, what was written and what there was. */
 const STREAMED = 8;
 
+/* `guest`: where what a program maps lies; `floors`: a viewport begins at a whole pixel past the
+ * edge, as at feature level 11; `keeps`: what is bound is kept by that alone; `blocks`: compressed
+ * ones are kept where the GPU has them; `leaves`: whether a texture let go of is another device's
+ * too; `submitting`, `answered`: told before a submit, and after the GPU's answer. */
 /**
- * @param {WebAssembly.Module} module @param {any} device  a GPUDevice
- * @param {{ say: (detail: string, what: number) => void, show?: (texture: any) => void,
- *     guest?: import('../d3d10/render.js').GuestStorage, unclips?: boolean,
- *     floors?: boolean, keeps?: boolean, counted?: boolean, submitting?: () => void,
- *     answered?: () => void }} host  `guest`: where what a program maps lies; `floors`: a viewport
- *     begins at a whole pixel past the edge, as at feature level 11; `keeps`: what is bound is kept
- *     by that alone; `counted`: what the core has not is said and left out (`census.mjs`);
- *     `submitting`, `answered`: told before a submit, and after the GPU's answer
+ * Who a device is drawn for.
+ *
+ * @typedef {{ say: (detail: string, what: number) => void, show?: (texture: any) => void,
+ *     guest?: import('../d3d10/render.js').GuestStorage, unclips?: boolean, floors?: boolean,
+ *     keeps?: boolean, blocks?: boolean, leaves?: (texture: any) => any,
+ *     submitting?: () => void, answered?: () => void }} Host
  */
+/** @param {WebAssembly.Module} module @param {any} device  a GPUDevice @param {Host} host */
 export function createDrawing(module, device, { say, show, guest, unclips = false,
-    floors = false, keeps = false, counted = false, submitting, answered: hears })
+    floors = false, keeps = false, blocks = true, submitting, answered: hears,
+    leaves = ()=>false })
 {
-    const player = createPlayer(device, show);
+    /** The numbers of other devices' textures, those free again first. @type {number[]} */
+    const spare = [];
+    let given = 0;
+    const player = createPlayer(device, show, (texture, number)=>{
+        const shared = Boolean(leaves(texture));
+        shared && number >>> 31 && spare.push(number & 0x7fffffff);
+        return shared;
+    });
     const table = { ...player.table, run(/** @type {number} */ at, /** @type {number} */ count){
         submitting?.();
         player.table.run(at, count);
     } };
+    let closed = false;
     /** The watch over each place a mapped buffer's bytes lie. @type {Map<number, any>} */
     const watched = new Map();
     /** What the program wrote at a place, into `WRITTEN_SPANS`: how many numbers. All of it with no
@@ -114,7 +131,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             const detail = utf8.decode(new Uint8Array(core.memory.buffer, at >>> 0, bytes));
             if (what === SAID.CANNOT)
             {
-                throw new Error(`the Direct3D 10 core cannot draw this yet: ${detail}`);
+                throw new Error(`the Direct3D 10 core: ${detail}`);
             }
             say(detail, what);
         },
@@ -156,6 +173,10 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
                 bytes: new Uint8Array(core.memory.buffer, from >>> 0, bytes).slice() });
         } } }).exports;
     player.connect({ memory: core.memory, done(kind, number, whether, why){
+        if (closed)
+        {
+            return;
+        }
         // Said here, in the GPU's words; the core leaves out what would be drawn by it.
         if (!whether)
         {
@@ -166,9 +187,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         hears?.();
         wake();
     } });
-    core.begin(FEATURES.reduce((bits, name, at)=>bits | Number(device.features.has(name)) << at,
-        Number(unclips) << UNCLIPS | Number(floors) << FLOORS | Number(keeps) << KEEPS
-            | Number(counted) << COUNTED),
+    core.begin(FEATURES.reduce((bits, name, at)=>bits
+        | Number(device.features.has(name) && (blocks || name !== BLOCKS)) << at,
+    Number(unclips) << UNCLIPS | Number(floors) << FLOORS | Number(keeps) << KEEPS),
     device.limits.maxSampledTexturesPerShaderStage ?? 16);
 
     /** Bytes where the core is to read them, and those words of it.
@@ -406,8 +427,15 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         frameGone: ()=>core.frame_gone(),
         /** Once every frame has gone. */
         gone: ()=>until(()=>core.waits()),
-        /** What the GPU has of it all is let go of. */
-        close: player.close,
+        /** What the GPU has of it all is let go of, and nothing that comes is heard any more. */
+        close(){
+            closed = true;
+            player.close();
+        },
+        /** A texture as the GPU has it, for another device to take. @param {number} number */
+        share: number=>player.named(core.texture_of(number)),
+        /** The number of one another device made, as `OBJECT.GIVEN` takes it. @param {any} texture */
+        take: texture=>player.adopt(spare.pop() ?? ++given, texture),
         present: (/** @type {number} */ number)=>(core.present(number) ? until(()=>core.waits()) : undefined),
     };
 }
