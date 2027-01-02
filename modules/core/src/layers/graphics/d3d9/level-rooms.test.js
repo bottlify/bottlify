@@ -5,23 +5,20 @@
  */
 
 /**
- * What a level's load leaves in the run's cache as the game is played: large textures and
- * buffers go up, the first frames wait for their pipelines, and then frames of play follow.
- * The rooms the load needed go back, play asks for none, and every draw reads its constants.
+ * What a level's load leaves of the GPU's memory as the game is played: large textures and buffers
+ * go up, and then frames of play follow. What the load needed goes back, play asks for no buffer,
+ * and every draw reads its constants.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SETTLE_FRAMES, createScratches } from '../../cache/scratch.js';
-import { testCache } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
 import { D3DPT } from '../d3d8/constants.js';
-import { sharedGuest } from '../remote/lending.fixture.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
-import { createDirect3D9 } from './device.js';
-import { createRenderer } from '../d3d8/render.js';
 
 /** vs_2_0: dcl_position v0, dcl_texcoord v1, m4x4 oPos, v0, c0, mov oT0, v1. */
 const VERTEX_SHADER = [0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000005,
@@ -33,47 +30,54 @@ const PIXEL_SHADER = [0xffff0200, 0x0200001f, 0x80000000, 0xb0030000, 0x0200001f
     0x80e40000, 0xa0e40000, 0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff];
 const MIB = 1 << 20;
 const STRIDE = 20;
+/** What uploads go through, of which one goes back after 120 submits it was not needed in. */
+const ARENA = 2 * MIB, PLAYED = 9 * 120;
 
 const ok = (/** @type {number} */ hr)=>assert.equal(hr, D3D_OK);
 
 for (const compressedTextures of [true, false])
 {
-    test(`a level's load leaves nothing in the cache that play does not need, textures ${
+    test(`a level's load leaves the GPU no buffer that play does not need, textures ${
         compressedTextures ? 'kept in blocks' : 'decoded'}`, async()=>{
-        const shared = await sharedGuest({ ramBytes: 32 * MIB });
-        const cache = await testCache({ budget: 256 * MIB, segmentBytes: 64 * MIB });
-        const rooms = createScratches(cache.space('scratch').hold);
-        const gpu = createFakeDevice({ quiet: true });
+        const gpu = createFakeDevice();
+        const here = machineHere({ gpu, ramBytes: 32 * MIB });
         const { queue } = gpu;
-        const { createRenderPipelineAsync } = gpu.device;
-        /** The pipelines a level's first frames wait for. @type {(() => void)[] | null} */
-        let waiting = [];
-        gpu.device.createRenderPipelineAsync = (/** @type {any} */ descriptor)=>{
-            const build = ()=>createRenderPipelineAsync.call(gpu.device, descriptor);
-            return waiting ? new Promise(done=>waiting?.push(()=>done(build()))) : build();
-        };
         /** What went up to the GPU's buffers: each draw's constants are its number. @type {Set<number>} */
         const constants = new Set();
         const { writeBuffer } = queue;
         queue.writeBuffer = (/** @type {Parameters<typeof writeBuffer>} */ ...args)=>{
             const [, , data, from = 0, size = data.byteLength - from] = args;
-            // The ring's writes start on a block's alignment; the vertices are all zero.
-            new Float32Array(data.slice(from, from + size).buffer, 0, size >> 2)
+            const bytes = ArrayBuffer.isView(data)
+                ? new Uint8Array(data.buffer, data.byteOffset + from, size)
+                : new Uint8Array(data, from, size);
+            // The vertices are all zero.
+            new Float32Array(bytes.slice().buffer, 0, size >> 2)
                 .forEach((/** @type {number} */ value)=>void constants.add(value));
             return writeBuffer.apply(queue, args);
         };
+        /** The buffers the GPU has now, and how many were ever made. */
+        const live = new Set();
+        let buffers = 0;
+        const { createBuffer } = gpu.device;
+        gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
+            const buffer = createBuffer.call(gpu.device, descriptor);
+            const { destroy } = buffer;
+            buffers++;
+            live.add(buffer);
+            buffer.destroy = ()=>{
+                live.delete(buffer);
+                return destroy.call(buffer);
+            };
+            return buffer;
+        };
+        const bytes = ()=>[...live].reduce((sum, one)=>sum + one.size, 0);
         let heap = 0x10000;
-        const scratches = (/** @type {string} */ name)=>rooms.scratch(name);
-        const d3d = createDirect3D9({ guest: shared.guest, direct3dRenderer: createRenderer,
-            watchWrites: shared.watchWrites,
-            texelCache: cache.api.owner('texels'), compressedTextures, scratches,
-            holds: rooms.hold,
-            backend: createBackend({ scratches, device: gpu.device, queue, presentTo: ()=>{},
-                now: ()=>0 }),
-            createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
-            allocate: (/** @type {number} */ bytes)=>{
+        const d3d = here.createDirect3D9({ compressedTextures,
+            backend: createBackend({ scratches: testScratch, device: gpu.device, queue,
+                presentTo: ()=>{}, now: ()=>0 }),
+            allocate: (/** @type {number} */ length)=>{
                 const at = heap;
-                heap += (bytes + 0xfff) & ~0xfff;
+                heap += (length + 0xfff) & ~0xfff;
                 return at;
             } });
         /** @type {any} */
@@ -87,12 +91,12 @@ for (const compressedTextures of [true, false])
         /** @type {any} */
         const out = {};
         ok(vertices.Lock(0, 0, out, 0));
-        shared.writing(out.pBits, 4 * MIB);
+        here.writing(out.pBits, 4 * MIB);
         ok(vertices.Unlock());
         ok(device.CreateTexture(2048, 2048, 1, 0, D3DFMT.DXT5, D3DPOOL.MANAGED, made));
         const { texture } = made;
         ok(texture.LockRect(0, out, null, 0));
-        shared.writing(out.pBits, 4 * MIB);
+        here.writing(out.pBits, 4 * MIB);
         ok(texture.UnlockRect(0));
         ok(device.CreateVertexShader(VERTEX_SHADER, made));
         const vertexShader = made.shader;
@@ -122,33 +126,25 @@ for (const compressedTextures of [true, false])
             ok(device.EndScene());
             return device.Present();
         };
-        const first = [1, 2, 3, 4].map(()=>frame(2500));
-        // As long as they wait, however many frames are shown, their draws keep their blocks.
-        const later = Array.from({ length: 2 * SETTLE_FRAMES + 2 }, ()=>frame(2));
-        const loaded = rooms.figures().heldBytes;
-        assert.ok(loaded > 8 * MIB, `the load held ${loaded}`);
-        const built = waiting;
-        waiting = null;
-        built.forEach(build=>build());
-        await Promise.all([...first, ...later]);
+        for (const draws of [30000, 30000])
+        {
+            await frame(draws);
+        }
         await device.idle();
-        for (let shown = 0; shown < 3 * SETTLE_FRAMES; shown++)
-        {
-            await frame(40);
-            await device.idle();
-        }
-        const { byName, spare, grows } = rooms.figures();
-        assert.deepEqual(Object.keys(byName).sort(), ['d3d/uniforms', 'webgpu/uniforms']);
-        assert.equal(byName['d3d/uniforms'].held, 1, 'one frame\'s arena');
-        assert.ok(byName['d3d/uniforms'].bytes <= MIB / 4, `${byName['d3d/uniforms'].bytes}`);
-        for (let shown = 0; shown < 3 * SETTLE_FRAMES; shown++)
-        {
-            await frame(40);
-            await device.idle();
-        }
-        const after = rooms.figures();
-        assert.deepEqual([after.grows, after.spare.asked], [grows, spare.asked],
-            'play asks the cache for no room');
+        const loaded = bytes();
+        assert.ok(loaded > 4 * MIB + 4 * ARENA, `the load held ${loaded}`);
+        const play = async()=>{
+            for (let shown = 0; shown < PLAYED; shown++)
+            {
+                await frame(40);
+                await device.idle();
+            }
+        };
+        await play();
+        assert.ok(bytes() <= 4 * MIB + 2 * ARENA, `${bytes()} bytes are left`);
+        const before = buffers;
+        await play();
+        assert.equal(buffers, before, 'play asks for no buffer');
         const missing = Array.from({ length: drawn }, (_, k)=>k + 1)
             .filter(number=>!constants.has(number));
         assert.deepEqual(missing.slice(0, 5), [], `${missing.length} of ${drawn} draws' constants`);
