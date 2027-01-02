@@ -118,7 +118,7 @@ test('a store that waits on a held page is counted with how long it waited and b
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, ranges: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
         timedOut: 0, refused: 0, untested: 0, copied: 0, roomless: 0, faulted: 0, raced: 0,
-        rewritten: 0, rewrittenBytes: 0, holds: 0,
+        rewritten: 0, rewrittenBytes: 0, kept: 0, holds: 0, keeping: 0,
         refusedFor: '', waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');
@@ -607,7 +607,7 @@ test('frames are kept until what was lent there is read, and no page is closed',
     assert.equal(frames.get(0x20000), 2, 'the last of them is still to be read');
     lends[7].read = true;
     holds.sweep();
-    assert.deepEqual([...frames], [[0x20000, 1], [0x30000, 1]]);
+    assert.deepEqual([...frames], [[0x20000, 2], [0x30000, 1]], 'the next reaches into it');
     assert.equal(holds.readsOut(), true, 'who waits for pages is told that some are read');
     lends[8].read = true;
     assert.equal(holds.readsOut(), false);
