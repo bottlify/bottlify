@@ -886,7 +886,8 @@ setInterval(async()=>{
             if (dumpAt > 0 && !dumpAsked && Number(seconds()) >= dumpAt)
             {
                 dumpAsked = true;
-                app.debug.dumpFrames(1);
+                app.debug.dumpFrames(1).catch((/** @type {Error} */ error)=>
+                    console.log(seconds(), 'DUMP', error.message));
                 console.log(seconds(), 'DUMP asked');
             }
             else if (dumpAsked && !dumpWritten && app.debug.dumped())
