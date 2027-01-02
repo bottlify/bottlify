@@ -96,7 +96,7 @@ export const PARTS = Object.freeze({
     // Keep the D3D8 adapter table out of shared memory.
     d3dDevice: { source: 'layers/graphics/d3d-device-rust/lib.rs',
         target: 'layers/graphics/d3d-device-rust/device.bytes.js', name: 'D3D_DEVICE',
-        own: ['-Cjump-tables=no'] },
+        own: ['-Cjump-tables=no', '-C', 'target-feature=+atomics'] },
     mix: { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix.bytes.js', name: 'MIX' },
     // The same, which calls a test before every word it shares with the engine.
