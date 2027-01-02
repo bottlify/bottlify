@@ -106,6 +106,7 @@ const IUNKNOWN_IN_HOST = Object.freeze(IUNKNOWN_METHODS.map(method=>(
 
 /**
  * @typedef {Object} ComMethodDescription
+ * @property {boolean} [usesStack]  As `HostFunction`'s.
  * @property {string} name
  * @property {number} [argBytes]  Counting the interface pointer.
  * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
