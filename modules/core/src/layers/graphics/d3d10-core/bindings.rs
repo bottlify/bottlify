@@ -545,6 +545,10 @@ fn constants(object: &mut Object, declared: u32, zeros: &mut Laid, frame: &mut F
     -> (Number, u32)
 {
     let (bytes, laid): (&[u8], _) = match object {
+        Object::Buffer(buffer) if buffer.constant && buffer.gpu != NONE => {
+            buffer.touched = frame.number;
+            return (buffer.gpu, 0);
+        }
         Object::Buffer(buffer) if buffer.constant => (&buffer.kept, &mut buffer.laid),
         Object::Buffer(_) => {
             lacks("a buffer bound as constants and made for something else");

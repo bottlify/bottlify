@@ -109,12 +109,17 @@ pub struct Device {
     /// What a draw with no target is drawn into, and the sides it has had.
     blind: Option<Target>,
     blind_sides: (u32, u32),
+    /// The bytes of what was let go of since a frame was sent.
+    leaving: u64,
     pub said: Said,
     /// What was last read of the program's memory.
     pub taken: Vec<u8>,
     /// The spans of a place the program wrote, kept to be filled again.
     pub spans: Vec<[u32; 2]>,
 }
+
+/// The most bytes let go of that wait for a frame to be sent.
+const LEAVING: u64 = 64 << 20;
 
 impl Device {
     pub fn new(can: Can) -> Self {
@@ -143,6 +148,7 @@ impl Device {
             shown: Shown::default(),
             blind: None,
             blind_sides: (0, 0),
+            leaving: 0,
             said: Said::default(),
             taken: Vec::new(),
             spans: Vec::new(),
@@ -216,14 +222,16 @@ impl Device {
             let given = (kind == objects::GIVEN).then(|| request.word());
             let numbers = &mut self.frame.numbers;
             let serial = (self.serials + 1) | textures::OF_PROGRAM;
-            return Some(Object::Image(textures::image(request, serial, given, &self.can, numbers,
-                &mut self.said)));
+            return Some(textures::image(request, serial, given, &self.can, numbers, &mut self.said)
+                .map_or(Object::Unmade, Object::Image));
         }
         let number = request.word();
         let number = self.seen_as(number, request.peek()).unwrap_or(number);
         let numbers = &mut self.frame.numbers;
-        let Object::Image(image) = &mut self.objects.get_mut(number as usize)?.object else {
-            return None;
+        let image = match &mut self.objects.get_mut(number as usize)?.object {
+            Object::Image(image) => image,
+            Object::Unmade => return Some(Object::Unmade),
+            _ => return None,
         };
         image.kin.settled = true;
         if kind == objects::TEXTURE_VIEW {
@@ -249,10 +257,20 @@ impl Device {
     /// The program has no reference to it any more. It is there while a view sees it, and while it is
     /// bound where that is kept: everything by Direct3D 11, and a rasterizer state by both.
     pub fn let_go(&mut self, number: u32) {
+        self.leaving += match &self.objects[number as usize].object {
+            Object::Buffer(buffer) => buffer.room as u64,
+            Object::Image(image) => image.room(),
+            _ => 0,
+        };
         if self.is_held(number) {
             self.going.push(number);
         } else {
             self.end(number);
+        }
+        // The GPU has it until the frame that may name it is sent. A program that unloads and loads
+        // with no frame between would have both.
+        if self.leaving > LEAVING {
+            self.finish(NONE);
         }
     }
     pub fn take_back(&mut self, number: u32) {
@@ -1039,6 +1057,7 @@ impl Device {
     /// The frame is whole, and `show` of it is to be seen, or none. It goes to the GPU now, or as
     /// the last of what it waits for is there; what is called till then is of the next.
     pub fn finish(&mut self, show: Number) {
+        self.leaving = 0;
         self.frame.end(&mut self.said);
         self.sweep();
         self.counts.resolve(&mut self.returns, &mut self.frame);
