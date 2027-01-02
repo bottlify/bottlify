@@ -360,8 +360,9 @@ function cachePlace(joined, { channel, prefix }){
  *     serve: import('../../cache/module.js').Serve, persist?: () => void }} cache
  *     `persist`: what is kept is written out soon
  * @param {string | null} bottle  whose pipelines are kept there, null where there is no disk
+ * @param {Uint8Array} [pipelines]  what a first run begins with in place of its own
  */
-export async function lendBackend(worker, cache, bottle){
+export async function lendBackend(worker, cache, bottle, pipelines){
     const served = cache.serve('scratch');
     const joined = served && cache.join();
     if (!served || !joined)
@@ -371,7 +372,8 @@ export async function lendBackend(worker, cache, bottle){
     // What the worker kept for the next run is on the disk soon, however this one ends.
     worker.handlers.cache = { kept: ()=>cache.persist?.() };
     // cold: once a run.
-    await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle }]);
+    await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle,
+        ...pipelines && { pipelines } }]);
     return { prefix: served.prefix };
 }
 

@@ -107,6 +107,10 @@ async function play(){
         await speaker?.close();
     }
 
+    // The pipelines another run of it asked for, made while it loads; most bottles have none.
+    const list = await fetch(`${base}/pipelines`);
+    const pipelines = list.ok ? new Uint8Array(await list.arrayBuffer()) : undefined;
+
     // Where the bottle is mounted on C: -- where its installation put it
     // (`root`), or C:\App for a bottle packed from a directory -- and the
     // program is started from there.
@@ -126,6 +130,7 @@ async function play(){
         storage: 'opfs',
         id,
         ...options,
+        graphics: { ...options.graphics, pipelines },
         ...running ? { audio: speaker.audioOptions() } : {},
     });
     running && speaker.connect(app);

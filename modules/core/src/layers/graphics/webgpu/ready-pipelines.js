@@ -7,7 +7,9 @@
 /**
  * The render pipelines a run asked for, made again while the next one loads
  * (`roadmap/ready-pipelines.md`): kept as the GPU was told of them, so the renderer whose they are
- * does not matter and what is handed over is what was asked for.
+ * does not matter and what is handed over is what was asked for. A text whose renderer says what it
+ * was made from is kept by that (`source`): a build that writes it otherwise, or a machine that was
+ * only given the recipes, makes the same pipelines as soon as the program creates its shaders.
  * cold: once a pipeline, a module or a layout is made, and once a run.
  */
 
@@ -27,10 +29,14 @@ import { utf8 } from '../../../system/text.js';
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
 export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
-const FORMAT = 2;
+const FORMAT = 3;
 const NOTHING_ASKED = Object.freeze({});
+const NO_TEXT = Object.freeze({ text: null, by: '' });
 /** The parts a run keeps after its first body, each what came since the last, before one of all. */
 const MOST_PARTS = 64;
+/** Made at a time: as soon done as all at once on four cores, and no frame meanwhile waits for the
+ * GPU longer than one of them takes (`roadmap/ready-pipelines.md`). */
+const TOGETHER = 4;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
 const IDLE_RUNS = 1;
 
@@ -47,6 +53,12 @@ const textsOf = key=>{
     const { vertex, fragment } = JSON.parse(key);
     return [vertex.module, fragment?.module].filter(Boolean);
 };
+
+/** A source as a list may hold it: a short array of hashes and numbers, and no words of a text. */
+const NAMED = /^\[[\w\-",+[\]]{1,300}$/;
+
+/** @param {string} name */
+const listed = name=>NAMED.test(name);
 
 /** @returns {Promise<void>} */
 const aFrame = ()=>new Promise(go=>{
@@ -69,9 +81,19 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     /** What each object of the device's was made of: a module's text, a layout's JSON.
      * @type {WeakMap<object, string>} */
     const madeOf = new WeakMap();
-    /** The texts of the recipes by name, and the modules made of them here.
-     * @type {Map<string, { text: string, module: any }>} */
+    /** The texts of the recipes by name, null while not known, and the modules made of them here.
+     * `by`: the translator that made it from its source, '' for one of its own words.
+     * @type {Map<string, { text: string | null, by: string, module: any }>} */
     const texts = new Map();
+    /** What a module's text was made from, as its renderer names it, and by which translator.
+     * @type {WeakMap<object, { source: string, by: string }>} */
+    const sourceOf = new WeakMap();
+    /** A text's name: two sources may come to one text, and the first of them names it.
+     * @type {Map<string, string>} */
+    const nameOfText = new Map();
+    /** The renderers that make texts from their sources, by the translator each has.
+     * @type {Map<string, Set<(source: string) => string | null>>} */
+    const translators = new Map();
     /** By recipe: made, being made or neither, the runs since one asked for it.
      * @type {Map<string, { pipeline: any, making: Promise<any> | null, idle: number,
      *     names: string[] }>} */
@@ -124,6 +146,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             return held;
         }
         const made = noted(module(asked), asked.code);
+        asked.source && sourceOf.set(made, { source: asked.source, by: asked.by ?? '' });
         figures.modules++;
         alive.set(asked.code, new WeakRef(made));
         collected.register(made, asked.code);
@@ -150,11 +173,58 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             return null;
         }
-        const [vertex, fragment] = stages.map(text=>(text ? nameOf(text) : undefined));
-        return { texts: stages, names: [vertex, fragment], key: JSON.stringify({ ...asked,
-            layout: places, vertex: { ...asked.vertex, module: vertex },
-            fragment: asked.fragment && { ...asked.fragment, module: fragment } }, plain) };
+        const from = [asked.vertex, asked.fragment].map(stage=>stage && sourceOf.get(stage.module));
+        const [vertex, fragment] = stages.map((text, i)=>(text
+            ? nameOfText.get(text) ?? from[i]?.source ?? nameOf(text) : undefined));
+        return { texts: stages, names: [vertex, fragment],
+            by: from.map(one=>one?.by ?? ''), key: JSON.stringify({ ...asked,
+                layout: places, vertex: { ...asked.vertex, module: vertex },
+                fragment: asked.fragment && { ...asked.fragment, module: fragment } }, plain) };
     };
+    /**
+     * A text by its name. False for another by the same hashes: its pipeline is made as ever.
+     *
+     * @param {string} name @param {string} text @param {string} by
+     */
+    const known = (name, text, by)=>{
+        const held = texts.get(name);
+        if (held?.text === text)
+        {
+            return true;
+        }
+        if (held?.text && by === '')
+        {
+            return false;
+        }
+        // Its source is translated otherwise now: what was made of the old text is no answer.
+        for (const one of held?.text ? recipes.values() : [])
+        {
+            one.names.includes(name) && (one.pipeline = one.making = null);
+        }
+        texts.set(name, { text, by, module: null });
+        nameOfText.has(text) || nameOfText.set(text, name);
+        return true;
+    };
+    /** Whether a recipe's texts are there, or can be made by now. @param {string[]} names */
+    const resolved = names=>names.every(name=>{
+        const held = texts.get(name);
+        if (held?.text && (held.by === '' || translators.has(held.by)))
+        {
+            return true;
+        }
+        for (const [by, renderers] of translators)
+        {
+            for (const textOf of renderers)
+            {
+                const text = textOf(name);
+                if (text !== null)
+                {
+                    return known(name, text, by);
+                }
+            }
+        }
+        return false;
+    });
     /**
      * A pipeline asked for, as what this has of it, kept for the next run.
      *
@@ -174,13 +244,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         for (const [i, name] of recipe.names.entries())
         {
             const text = /** @type {string} */ (recipe.texts[i]);
-            const held = name && texts.get(name);
-            // Another text by the same hashes: this pipeline is made as ever.
-            if (held && held.text !== text)
+            if (name && !known(name, text, recipe.by[i]))
             {
                 return null;
             }
-            name && !held && texts.set(name, { text, module: null });
         }
         let one = recipes.get(recipe.key);
         if (one && used.has(recipe.key))
@@ -217,14 +284,34 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         return makeLater(asked);
     };
 
+    /**
+     * A renderer that makes texts from sources: `textOf` answers one it can make by now, `came`
+     * says that it can make more, as the program created a shader, and `end` that it goes.
+     *
+     * @param {string} by  what tells its translator from another build's
+     * @param {(source: string) => string | null} textOf
+     */
+    device.sources = (by, textOf)=>{
+        const all = translators.get(by) ?? new Set();
+        translators.set(by, all.add(textOf));
+        const came = ()=>{
+            waiting.push(...unborn);
+            unborn = [];
+            waiting.length > 0 && !closed && void go();
+        };
+        came();
+        return { came, end: ()=>void all.delete(textOf) };
+    };
+
     /** A kept text's module, one for all its pipelines. @param {string} name */
     const moduleOf = name=>{
         const one = texts.get(name);
-        if (!one)
+        if (!one?.text)
         {
             throw new Error(`no text ${name}`);
         }
-        return one.module ??= moduleFor({ code: one.text });
+        return one.module ??= moduleFor({ code: one.text,
+            ...one.by && { source: name, by: one.by } });
     };
     /** @param {string} key */
     const madeAgain = key=>{
@@ -236,79 +323,94 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             vertex: { ...vertex, module: moduleOf(vertex.module) },
             fragment: fragment && { ...fragment, module: moduleOf(fragment.module) } });
     };
-    /** The last run's, one at a time: the GPU's process has the program's own work as well.
-     * @param {string[]} all */
-    const makeWaiting = async all=>{
-        // As the last run came to them: a menu's before a battle's.
-        /** How many are to be made of each text yet: its module goes with the last of them.
-         * @type {Map<string, number>} */
-        const uses = new Map();
-        for (const key of all)
+    /** How many are to be made of each text yet: its module goes with the last of them.
+     * @type {Map<string, number>} */
+    const uses = new Map();
+    /** @param {string[]} names */
+    const over = names=>{
+        for (const name of names)
         {
-            for (const name of recipes.get(key)?.names ?? [])
-            {
-                uses.set(name, (uses.get(name) ?? 0) + 1);
-            }
+            const left = (uses.get(name) ?? 1) - 1;
+            uses.set(name, left);
+            const text = left === 0 && texts.get(name);
+            text && (text.module = null);
         }
-        const over = (/** @type {string[]} */ names)=>{
-            for (const name of names)
-            {
-                const left = (uses.get(name) ?? 1) - 1;
-                uses.set(name, left);
-                const text = left === 0 && texts.get(name);
-                text && (text.module = null);
-            }
-        };
-        for (const [i, key] of all.entries())
-        {
-            figures.making = all.length - i;
-            await turn();
-            if (closed)
-            {
-                return;
-            }
-            const one = recipes.get(key);
-            const names = one?.names ?? textsOf(key);
-            // Asked for by now, and made in the asking.
-            if (!one || used.has(key))
-            {
-                over(names);
-                continue;
-            }
-            device.pushErrorScope?.('validation');
-            try
-            {
-                one.making = madeAgain(key);
-            }
-            catch (e){
-                one.making = Promise.reject(e);
-            }
-            const scope = device.popErrorScope?.();
-            try
-            {
-                one.pipeline = await one.making;
-                if (await scope)
-                {
-                    throw new Error('refused');
-                }
-            }
-            catch {
-                // Of another browser's version, or another GPU's: the next one is asked for anew.
-                recipes.delete(key);
-                used.delete(key);
-                figures.refused++;
-                changed = true;
-            }
-            one.making = null;
-            over(names);
-        }
-        figures.making = 0;
     };
+    /** One recipe's pipeline, unless a draw asked for it first. @param {string} key */
+    const makeOne = async key=>{
+        const one = recipes.get(key);
+        if (!one || used.has(key))
+        {
+            return;
+        }
+        device.pushErrorScope?.('validation');
+        const making = one.making = (async()=>madeAgain(key))();
+        const scope = device.popErrorScope?.();
+        try
+        {
+            const pipeline = await making;
+            if (await scope)
+            {
+                throw new Error('refused');
+            }
+            // A text may have become another while it was being made.
+            one.making === making && (one.pipeline = pipeline);
+        }
+        catch {
+            // Of another browser's version, or another GPU's: the next one is asked for anew.
+            recipes.delete(key);
+            used.delete(key);
+            figures.refused++;
+            changed = true;
+        }
+        one.making = null;
+    };
+    /** Those whose shaders the program has not created yet. @type {string[]} */
+    let unborn = [];
+    /** @type {Promise<void> | null} */
+    let underWay = null;
+    /** The last run's, a few at a time: the GPU's process has the program's own work as well. As
+     * that run came to them: a menu's before a battle's. */
+    const makeWaiting = async()=>{
+        while (waiting.length > 0)
+        {
+            const all = waiting;
+            waiting = [];
+            figures.making = all.length + unborn.length;
+            await turn();
+            /** @type {Set<Promise<void>>} */
+            const flying = new Set();
+            for (let i = 0; i < all.length; i++)
+            {
+                if (closed)
+                {
+                    return;
+                }
+                const names = recipes.get(all[i])?.names ?? textsOf(all[i]);
+                if (!used.has(all[i]) && !resolved(names))
+                {
+                    unborn.push(all[i]);
+                    continue;
+                }
+                const one = makeOne(all[i]).then(()=>{
+                    over(names);
+                    flying.delete(one);
+                    figures.making--;
+                });
+                flying.add(one);
+                flying.size >= TOGETHER && await Promise.race(flying);
+            }
+            await Promise.all(flying);
+        }
+        figures.making = unborn.length;
+        underWay = null;
+    };
+    const go = ()=>underWay ??= makeWaiting();
 
     /** @param {readonly (readonly [string, number])[]} all  recipes and their runs idle
      * @param {number} part  0 for the body of all */
     const bodyOf = (all, part)=>{
-        /** @type {Record<string, string>} */
+        /** Each with its translator, '' for none. @type {Record<string, [string, string]>} */
         const named = {};
         /** @type {(readonly [string, number])[]} */
         const pipelines = [];
@@ -317,7 +419,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             const names = recipes.get(one[0])?.names ?? [];
             for (const name of names)
             {
-                size.text += written.has(name) ? 0 : texts.get(name)?.text.length ?? 0;
+                size.text += written.has(name) ? 0 : texts.get(name)?.text?.length ?? 0;
             }
             if (size.recipes === most.pipelines || size.text > most.text)
             {
@@ -328,7 +430,8 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                 if (!written.has(name))
                 {
                     written.add(name);
-                    named[name] = texts.get(name)?.text ?? '';
+                    const { text, by } = texts.get(name) ?? NO_TEXT;
+                    text && (named[name] = [text, by]);
                 }
             }
             pipelines.push(one);
@@ -391,9 +494,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
          * Takes a body the last run kept: what is no such body is nothing.
          *
          * @param {Uint8Array | null} bytes @param {number} [part]  the number it was kept under
+         * @param {boolean} [alone]  another machine's list: recipes, and a text in it is not taken
          * @returns {boolean}  whether there may be a part after it
          */
-        take(bytes, part = 0){
+        take(bytes, part = 0, alone = false){
             try
             {
                 const last = bytes ? JSON.parse(utf8.decode(bytes)) : null;
@@ -403,19 +507,26 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                     return false;
                 }
                 lastRun = last.run;
-                for (const [name, text] of Object.entries(last.texts))
+                for (const [name, [text, by]] of alone ? [] : Object.entries(last.texts))
                 {
-                    texts.has(name) || texts.set(name, { text, module: null });
+                    texts.has(name) || texts.set(name, { text, by, module: null });
+                    nameOfText.has(text) || nameOfText.set(text, name);
                 }
                 for (const [key, idle] of last.pipelines)
                 {
-                    const known = recipes.get(key);
-                    if (known)
+                    const mine = recipes.get(key);
+                    if (mine)
                     {
-                        known.idle = Math.min(known.idle, idle);
+                        mine.idle = Math.min(mine.idle, idle);
                         continue;
                     }
-                    recipes.set(key, { pipeline: null, making: null, idle, names: textsOf(key) });
+                    const names = textsOf(key);
+                    if (recipes.size >= most.pipelines || alone && !names.every(listed))
+                    {
+                        continue;
+                    }
+                    recipes.set(key, { pipeline: null, making: null, idle, names });
+                    names.forEach(name=>uses.set(name, (uses.get(name) ?? 0) + 1));
                     waiting.push(key);
                 }
                 return true;
@@ -428,16 +539,33 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         /**
          * Begins to make what was taken, and what is in `bytes`.
          *
-         * @param {Uint8Array | null} [bytes]
+         * @param {Uint8Array | null} [bytes] @param {boolean} [alone]  as `take`'s
          * @returns {Promise<void>}  once all of them are made
          */
-        begin(bytes = null){
-            this.take(bytes);
-            const all = waiting;
-            waiting = [];
-            return makeWaiting(all);
+        begin(bytes = null, alone = false){
+            this.take(bytes, 0, alone);
+            return go();
+        },
+        /**
+         * A list for another machine's first run: what this one asked for, then what it was given
+         * or had and did not come to. Recipes alone, of the shaders named by their sources: no
+         * text, and nothing of a program's.
+         *
+         * @returns {Uint8Array}
+         */
+        recipes(){
+            const named = [...new Set([...used, ...recipes.keys()])].filter(key=>
+                recipes.get(key)?.names.every(listed)).slice(0, most.pipelines);
+            return utf8.encode(JSON.stringify({ format: FORMAT, run: 0, part: 0,
+                pipelines: named.map(key=>[key, 0]), texts: {} }));
         },
         figures: ()=>({ ...figures }),
+        /** There is nothing to keep them in, and what was given is made all the same.
+         * @param {string} why  for the report */
+        unstored(why){
+            figures.store = why;
+            keep = null;
+        },
         /** What was asked for since is kept now: the program's last device went. */
         keep: keepNow,
         /**
@@ -452,7 +580,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             keep = null;
             recipes.clear();
             used.clear();
+            waiting = [];
             texts.clear();
+            nameOfText.clear();
+            translators.clear();
             alive.clear();
         },
     };

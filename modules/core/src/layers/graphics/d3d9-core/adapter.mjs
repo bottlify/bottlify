@@ -126,8 +126,16 @@ export function createProbeSync(device, compiledModule, width, height,
         throw new RangeError('Bad D3D9 probe extent');
     }
     core.auto_depth(Number(options.autoDepth ?? true));
-    /** The bytecode of the program's shaders by its name, for a text to be made before a draw. */
+    /** The bytecode of every shader the program created, by its name, for a text to be made before
+     * a draw: each once, and kept, as a level come back to creates the same. */
     const programs = new Map();
+    /** A shader the program has, which nothing is made for yet. @param {Uint32Array} tokens */
+    function knowShader(tokens){
+        const name = contentName(tokens);
+        programs.has(name) || programs.set(name, tokens);
+        sources?.came();
+        return name;
+    }
     /**
      * Translates a program's words, or a transformed vertex without any, in the one way a draw
      * asks for: how long the text is, or why there is none.
@@ -150,11 +158,13 @@ export function createProbeSync(device, compiledModule, width, height,
     const textMade = (/** @type {number} */ length)=>
         utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), checked(length)));
     /** What a text is made from, as the next run or another build of ours finds it again. */
+    // cold: once a text is translated.
     const sourceOf = (/** @type {any} */ program, /** @type {any} */ decl, /** @type {any} */ how)=>
         JSON.stringify([program ?? 0, declarations.get(decl)?.name ?? 0, how]);
     /** @param {string} source  one of `sourceOf`'s, and the uses its lines are marked for */
     function textOf(source){
         const [from, ...uses] = source.split('+');
+        // cold: once a recipe of another run is tried.
         const [program, layout, how] = JSON.parse(from);
         const decl = layout && [...declarations].find(([, { name }])=>name === layout)?.[0];
         if (program && !programs.has(program) || decl === undefined)
@@ -2011,7 +2021,8 @@ export function createProbeSync(device, compiledModule, width, height,
                 moduleBytes > moduleRoom && letModuleGo(one, 1);
             }
             const began = performance.now();
-            shader = device.createShaderModule({ code: shared.code, source: shared.name });
+            shader = device.createShaderModule({ code: shared.code, source: shared.name,
+                by: options.translator });
             spend(MODULES, began);
             // Either has the GPU test depth after it.
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
@@ -2139,7 +2150,6 @@ export function createProbeSync(device, compiledModule, width, height,
         which.modules.delete(id);
         entry.shared && drop(entry.shared);
         entry.variants?.forEach(dropOf);
-        programs.delete(entry.program);
     }
     /** @param {any} which @param {number} id @param {any} tokens @param {number} fvf */
     function create(which, id, tokens, fvf){
@@ -2169,8 +2179,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 + ' (opcode ' + meta[1] + ')');
         }
         // The program's words may be another's by then.
-        const kept = tokens.slice(), program = contentName(kept);
-        const old = (tokens[0] >>> 8 & 255) < 3;
+        const kept = tokens.slice(), program = knowShader(kept), old = (tokens[0] >>> 8 & 255) < 3;
         const varies = (which === vertex && !fvf) || meta[1] || (which === pixel && old);
         checked(core.register_shader(unsigned(id), Number(which === pixel), meta[0], fvf,
             Number(Boolean(varies)), meta[42]));
@@ -2181,25 +2190,16 @@ export function createProbeSync(device, compiledModule, width, height,
             legacy: Boolean(varies) && old, textured: meta[1] > 0,
             signature: reads.join(',') + '/' + explicit, tokens: varies ? kept : null,
             variants: varies ? new Map() : null });
-        programs.set(program, kept);
-        sources?.came();
     }
     return {
         /** @param {number} id @param {Uint32Array} tokens */
-        createVertexShader(id, tokens, fvf = 0){
-            create(vertex, id, tokens, fvf);
-        },
+        createVertexShader: (id, tokens, fvf = 0)=>create(vertex, id, tokens, fvf),
         /** @param {number} id @param {Uint32Array} tokens */
-        createPixelShader(id, tokens){
-            create(pixel, id, tokens, 0);
-        },
-        boundDeclaration(){
-            return core.bound_declaration() >>> 0;
-        },
+        createPixelShader: (id, tokens)=>create(pixel, id, tokens, 0),
+        knowShader,
+        boundDeclaration: ()=>core.bound_declaration() >>> 0,
         /** @param {any} isPixel */
-        boundShader(isPixel){
-            return core.bound_shader(Number(isPixel)) >>> 0;
-        },
+        boundShader: isPixel=>core.bound_shader(Number(isPixel)) >>> 0,
         /** @param {number} id */
         releaseVertexShader(id){
             release(vertex, id);

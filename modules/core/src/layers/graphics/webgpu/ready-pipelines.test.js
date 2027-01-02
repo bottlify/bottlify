@@ -250,3 +250,162 @@ test('a shader\'s module is one for its text while it lives, and nobody holds it
     round();
     assert.deepEqual(made, [...codes, ...codes], 'and made again');
 });
+
+/** A renderer that makes its texts from sources, as `build` writes them, of the shaders `born`.
+ * @param {ReturnType<typeof run>} one @param {string} build */
+function translating({ device, asked }, build){
+    /** @type {Set<string>} */
+    const born = new Set();
+    /** @param {string} source */
+    const textOf = source=>(born.has(source) ? `// ${build}
+        @vertex fn v() -> @builtin(position) vec4f { return vec4f(${source.slice(1, -1)}.0); }
+        @fragment fn f() -> @location(0) vec4f { return vec4f(${source.slice(1, -1)}.0); }` : null);
+    const sources = /** @type {any} */ (device).sources(build, textOf);
+    return { create: (/** @type {string} */ source)=>{
+        born.add(source);
+        sources.came();
+    }, draw: (/** @type {string} */ source, over = {})=>{
+        const module = device.createShaderModule({ code: textOf(source), source, by: build });
+        const all = asked(1, over);
+        return device.createRenderPipeline({ ...all, vertex: { ...all.vertex, module },
+            fragment: { ...all.fragment, module } });
+    } };
+}
+const settled = ()=>new Promise(done=>setImmediate(done));
+
+test('another build finds the last one\'s pipelines by what its texts are made from', async()=>{
+    const first = run();
+    const old = translating(first, 'build 1');
+    for (const source of ['[1]', '[2]', '[3]'])
+    {
+        old.create(source);
+        old.draw(source);
+    }
+    const kept = first.ready.kept();
+
+    // The same build has its texts: nothing is waited for but its renderer.
+    const same = run();
+    void same.ready.begin(kept);
+    await settled();
+    assert.equal(same.made(), 0);
+    translating(same, 'build 1');
+    await settled();
+    assert.equal(same.made(), 3);
+
+    const second = run();
+    void second.ready.begin(kept);
+    const next = translating(second, 'build 2');
+    await settled();
+    assert.equal(second.made(), 0, 'of a text of another build none is made');
+    next.create('[2]');
+    await settled();
+    assert.equal(second.made(), 1, 'the one whose shader is there');
+    next.create('[1]');
+    await settled();
+    ['[1]', '[2]'].forEach(source=>next.draw(source));
+    assert.deepEqual([second.made(), second.ready.figures().ready], [2, 2]);
+    // And what it keeps has its own texts, and those it did not come to as well.
+    const third = run();
+    void third.ready.begin(second.ready.kept());
+    translating(third, 'build 2');
+    await settled();
+    assert.equal(third.made(), 2);
+    assert.equal(third.ready.figures().making, 1, 'the third waits for its shader');
+    assert.deepEqual([...first.gpu.errors, ...second.gpu.errors, ...third.gpu.errors], []);
+});
+
+test('recipes alone make a first run\'s pipelines on another machine, and say no text', async()=>{
+    const first = run();
+    const own = translating(first, 'build 1');
+    ['[1]', '[2]'].forEach(source=>{
+        own.create(source);
+        own.draw(source);
+    });
+    // One whose text is its only name would carry the text: it is left out.
+    first.device.createRenderPipeline(first.asked(9));
+    const given = first.ready.recipes();
+    assert.doesNotMatch(new TextDecoder().decode(given), /vec4f/);
+
+    const second = run();
+    void second.ready.begin(given, true);
+    const there = translating(second, 'build 2');
+    ['[1]', '[2]'].forEach(there.create);
+    await settled();
+    assert.equal(second.made(), 2);
+    there.draw('[1]');
+    there.draw('[2]');
+    there.draw('[2]', { primitive: { topology: 'line-list' } });
+    assert.deepEqual([second.made(), second.ready.figures().ready], [3, 2]);
+    // What it lists has the first's as well, though it came to one alone.
+    const third = run();
+    void third.ready.begin(given, true);
+    const later = translating(third, 'build 3');
+    later.create('[2]');
+    later.create('[3]');
+    await settled();
+    later.draw('[2]');
+    later.draw('[3]');
+    const all = JSON.parse(new TextDecoder().decode(third.ready.recipes())).pipelines;
+    assert.equal(all.length, 3);
+    assert.match(all[0][0], /\[2\]/, 'its own first');
+    const few = run({ most: { pipelines: 2, text: 1 << 20 } });
+    void few.ready.begin(third.ready.recipes(), true);
+    translating(few, 'build 4');
+    await settled();
+    assert.equal(few.ready.figures().making, 2, 'no more than there is room for');
+    assert.deepEqual(second.gpu.errors, []);
+});
+
+test('a source translated otherwise within a run is not answered with the old text', async()=>{
+    const first = run();
+    const own = translating(first, 'build');
+    own.create('[1]');
+    const old = own.draw('[1]');
+    const second = run();
+    void second.ready.begin(first.ready.kept());
+    translating(second, 'build');
+    await settled();
+    assert.equal(second.made(), 1);
+    // A tree that is worked in says one build of two texts.
+    const all = second.asked(5);
+    const module = second.device.createShaderModule({ code: `${'// other'}
+        @vertex fn v() -> @builtin(position) vec4f { return vec4f(0.0); }
+        @fragment fn f() -> @location(0) vec4f { return vec4f(0.0); }`,
+    source: '[1]', by: 'build' });
+    const drawn = second.device.createRenderPipeline({ ...all,
+        vertex: { ...all.vertex, module }, fragment: { ...all.fragment, module } });
+    assert.notEqual(drawn, old);
+    assert.deepEqual([second.made(), second.ready.figures().ready], [2, 0]);
+});
+
+test('a list of another machine brings no text of its own, and a few are made at a time', async()=>{
+    const first = run();
+    const own = translating(first, 'build');
+    const sources = Array.from({ length: 9 }, (_, k)=>`[${k + 1}]`);
+    sources.forEach(source=>{
+        own.create(source);
+        own.draw(source);
+    });
+    const kept = first.ready.kept();
+    const second = run();
+    let flying = 0, most = 0;
+    // The body of a run has texts: as a list its recipes are taken and they are not.
+    void second.ready.begin(kept, true);
+    translating(second, 'build');
+    await settled();
+    assert.equal(second.made(), 0, 'a text given is no text of ours');
+    const gpu = createFakeDevice();
+    const make = gpu.device.createRenderPipelineAsync;
+    gpu.device.createRenderPipelineAsync = async(/** @type {any} */ asked)=>{
+        most = Math.max(most, ++flying);
+        await settled();
+        flying--;
+        return make(asked);
+    };
+    const third = readyPipelines(gpu.device, { turn: async()=>{} });
+    const all = third.begin(kept);
+    /** @type {any} */ (gpu.device).sources('build', ()=>null);
+    await all;
+    assert.equal(third.figures().making, 0);
+    assert.equal(most, 4);
+});

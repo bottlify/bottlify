@@ -8,12 +8,16 @@
 /**
  * How many of the render pipelines a program asked for could be made before its draws ask, by which
  * rule? Read from what a run keeps of them for the next (`webgpu/ready-pipelines.js`): the body of
- * all and the parts after it. Numbers alone are printed, and no text, name or hash of a shader.
+ * all and the parts after it; or from the list beside a bottle (`graphics.pipelines`), which is
+ * also checked to hold hashes, states and formats alone. Numbers are printed, and no text, name
+ * or hash of a shader.
  *
  *     node tools/read/pipeline-recipes.mjs <body> [<part 1> ...]
+ *     node tools/read/pipeline-recipes.mjs <bottle>/pipelines
  */
 
 import { readFileSync } from 'node:fs';
+import { inflateRawSync } from 'node:zlib';
 import { isMain } from '../lib/common.mjs';
 
 /** @param {Iterable<string>} keys @returns {Map<string, number>} */
@@ -89,6 +93,47 @@ export function recipeNumbers(bodies){
         guessed: [1, 2, 3, 5, 8, 12].map(most=>({ most, recipes: guessed(most) })) };
 }
 
+/** A shader by its source: two hashes, and numbers of how it was translated. */
+const SOURCE = /^\[("[\da-f]{16}-[\da-z]{1,7}"|0),("[\da-f]{16}-[\da-z]{1,7}"|0),\[\[[\d,]{1,48}\](,(null|\[[\d,]{1,180}\]))?\]\](\+(flat|clip|tested))*$/;
+/** A word of WebGPU's, or an entry point's name of ours. */
+const WORD = /^[a-z][\w-]{0,39}$/i;
+
+/**
+ * What a list holds that it may not: anything but hashes, states, formats and numbers. It goes
+ * from one person's machine to everybody's.
+ *
+ * @param {any} body  as parsed @returns {string[]}  where each is, and never what it says
+ */
+export function foreignIn(body){
+    /** @type {string[]} */
+    const found = [];
+    /** @param {any} value @param {string} at @param {string} name */
+    const look = (value, at, name)=>{
+        if (typeof value === 'string')
+        {
+            const words = name === 'module' ? SOURCE : WORD;
+            name === 'layout' && value.startsWith('[') ? look(JSON.parse(value), at, '')
+                : words.test(value) || found.push(at);
+        }
+        else if (Array.isArray(value))
+        {
+            value.length > 64 && found.push(`${at}: ${value.length} of them`);
+            value.forEach((one, k)=>look(one, `${at}[${k}]`, name));
+        }
+        else if (value && typeof value === 'object')
+        {
+            Object.entries(value).forEach(([key, one], k)=>(WORD.test(key)
+                ? look(one, `${at}.${key}`, key) : found.push(`${at}, the name of ${k}`)));
+        }
+    };
+    const { pipelines, texts, ...head } = body;
+    Object.keys(texts ?? {}).length > 0 && found.push('texts');
+    look(head, 'head', '');
+    pipelines.forEach((/** @type {any} */ [key, idle], /** @type {number} */ k)=>
+        look([JSON.parse(key), idle], `recipe ${k}`, ''));
+    return found;
+}
+
 /** @param {number} part @param {number} all */
 const share = (part, all)=>`${part} (${(100 * part / Math.max(1, all)).toFixed(0)} %)`;
 
@@ -121,7 +166,21 @@ if (isMain(import.meta.url))
         console.error('usage: node tools/read/pipeline-recipes.mjs <body> [<part 1> ...]');
         process.exit(2);
     }
-    const bodies = files.map(file=>JSON.parse(readFileSync(file, 'utf8')));
+    /** A list is deflated, a body of a run's cache is not. @param {string} file */
+    const read = file=>{
+        const bytes = readFileSync(file);
+        const list = bytes[0] !== '{'.charCodeAt(0);
+        const body = JSON.parse((list ? inflateRawSync(bytes) : bytes).toString());
+        const foreign = list ? foreignIn(body) : [];
+        if (foreign.length > 0)
+        {
+            console.error(`${file}: not hashes, states and formats alone: ${
+                foreign.slice(0, 9).join('; ')}`);
+            process.exit(1);
+        }
+        return body;
+    };
+    const bodies = files.map(read);
     const wrong = bodies.findIndex(one=>!Array.isArray(one?.pipelines));
     if (wrong >= 0)
     {

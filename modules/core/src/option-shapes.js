@@ -179,6 +179,7 @@ const SHAPE = {
         }],
         raster: 'boolean',
         ringBytes: 'number',
+        pipelines: 'object',
     }],
     screen: ['object', {
         width: 'number',
