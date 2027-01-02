@@ -971,18 +971,22 @@ unsafe fn prepare(
     {
         return fail(s, 0x502);
     }
-    if matches!(format, 0x1900 | 0x1901) {
+    if format == 0x1900 {
         return fail(s, 0x502);
     }
-    if format == 0x1902 {
-        if framebuffer::query(s, 0xd56) == 0 {
-            return fail(s, 0x502);
-        }
-        if !readable {
-            return fail(s, 0x500);
-        }
-        return false; // A depth copy needs its own GPU path.
+    let bits = |s: &State, key| image.is_some() || unsafe { framebuffer::query(s, key) } != 0;
+    if matches!(format, 0x1901 | 0x84f9) {
+        if !bits(s, 0xd57) { return fail(s, 0x502); }
+        // Right, and not done: no error of the program's.
+        glsl::lose("a stencil is not read back");
+        return true;
     }
+    // A depth is read as the one number it is.
+    let deep = format == 0x1902;
+    if deep && !bits(s, 0xd56) {
+        return fail(s, 0x502);
+    }
+    let format = if deep { 0x1903 } else { format };
     let Some(slots) = components(format) else {
         return fail(s, 0x500);
     };
@@ -1045,7 +1049,8 @@ unsafe fn prepare(
         }
         return fail(s, 0x502);
     }
-    let Some((width, height, src)) = image.or_else(|| framebuffer::source(s)) else {
+    let window = |s: &mut State| if deep { framebuffer::depth_source(s) } else { framebuffer::source(s) };
+    let Some((width, height, mut src)) = image.or_else(|| window(s)) else {
         return true;
     };
     let x0 = x.clamp(0, width as i64);
@@ -1057,7 +1062,7 @@ unsafe fn prepare(
         (x0 - x).clamp(0, w as i64) as u32,
         (y0 - y).clamp(0, h as i64) as u32,
     );
-    let kept = framebuffer::kept_in(s, src);
+    let kept = if deep { encoder::NUMBERS } else { framebuffer::kept_in(s, src) };
     let kept = if texels::four_bytes(kept) { 0 } else { kept };
     let Some(pitch) = cols
         .checked_mul(texels::bytes(kept))
@@ -1074,6 +1079,12 @@ unsafe fn prepare(
         return fail(s, 0x505);
     }
     drain(s);
+    let (mut across, mut down) = (x0 as u32, y0 as u32);
+    if deep && cols * lines != 0 {
+        // WebGPU gives no bytes of a depth: it is drawn into an image of numbers, which are read.
+        encoder::numbers_of_depth(s, src, [width, height], [across, down, cols, lines]);
+        (src, across, down) = (encoder::GIVEN, 0, 0);
+    }
     (*(s[PLAN] as *mut Encoder)).pixels.pending = Read {
         id,
         offset,
@@ -1102,12 +1113,8 @@ unsafe fn prepare(
     emit(
         12,
         [
-            x0 as u32,
-            if src == 0 {
-                height - y1 as u32
-            } else {
-                y0 as u32
-            },
+            across,
+            if src == 0 { height - y1 as u32 } else { down },
             cols,
             lines,
             pitch,
@@ -1119,6 +1126,7 @@ unsafe fn prepare(
         8,
         src,
     );
+    if src == encoder::GIVEN { emit(50, core::ptr::null(), src, 0); }
     s[BATCH] = 0;
     true
 }
@@ -1597,15 +1605,18 @@ pub unsafe extern "C" fn read_texture(
     // Named and robust reads share getTextureSubImage's storage path.
     // Validate the client format before the box, even for an empty box.
     let legacy_read = kind == 0 && !volume;
-    if texture::depth_format(internal) && matches!(format, 0x1902 | 0x84f9) {
+    if texture::depth_format(internal) && (format == 0x84f9 || (format == 0x1902 && layers != 1)) {
         // Right, and not done: no error of the program's.
-        glsl::lose("a depth image's texels are not read back");
+        glsl::lose("a depth image's stencil, or its layers together, are not read back");
         return;
     }
     let flat = texture::rows(s, id);
     let (y, z, height, depth) = if flat { (z, y, depth, height) } else { (y, z, height, depth) };
+    let deep = texture::depth_format(internal);
     let (format, mut transfer) = match ReadLayout::texture(internal, legacy_read, format, ty) {
         Ok(layout) => layout,
+        Err(_) if deep && format == 0x1902 && texture_width(ty).is_some() && layers == 1 =>
+            (format, ReadLayout::default()),
         Err(code) => {
             fail(s, code);
             return;
@@ -1624,8 +1635,8 @@ pub unsafe extern "C" fn read_texture(
     if d == 0 || w == 0 || h == 0 {
         return;
     }
-    if (!volume && !encoder::colour_storage(s, id))
-        || (volume && texture::block_bytes(internal) != 0) || format == 0x1902 {
+    if !deep && ((!volume && !encoder::colour_storage(s, id))
+        || (volume && texture::block_bytes(internal) != 0)) {
         fail(s, 0x502);
         return;
     }

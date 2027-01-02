@@ -1571,7 +1571,7 @@
    "category": "bench",
    "browser": true,
    "question": "Are a frame's pipelines there sooner asked for together (createRenderPipelineAsync) than one by one, and on how many threads of the browser's GPU process is each step made?",
-   "command": "node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3]; on a real card open tools/bench/pipelines-together.html, which needs nothing beside it",
+   "command": "node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it",
    "tests": [],
    "parts": [
     "tools/bench/pipelines-together.html"
@@ -4441,6 +4441,15 @@
    "browser": false,
    "question": "A Direct3D 9 program that lends the graphics worker more than its stash holds, beside a thread of priority 15 that wakes every 20 ms, for what a stall of the worker holds up",
    "command": "graphicsWaitProgram({ by: 'stores' | 'updates', rounds }) (imported by modules/core/src/graphics-wait.itest.js)",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d9-beside-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program that draws on a thread held to another executor while its first thread has the engine at the same device by UpdateTexture, for how often a setter leaves for the engine because of the device's lock",
+   "command": "besideProgram({ frames, draws }) (imported by modules/core/src/device-lock.itest.js)",
    "tests": []
   },
   {
