@@ -867,6 +867,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         block: ()=>theirBlock,
         /** Its runs of guest code so far, odd while one is on (`Word.EPOCH`). */
         epoch: ()=>state.load(Word.EPOCH),
+        /** Till when of the guest's time the wait its thread asks for lasts, begun there by itself;
+         * 0 for what the call says. */
+        until: ()=>(state.view[Word.UNTIL + 1] >>> 0) * 2 ** 32 + (state.view[Word.UNTIL] >>> 0),
         /** Whether its thread sleeps there by itself, and how long it did in the slice out. */
         asleep: ()=>state.load(Word.ASLEEP) === 1,
         sleptMs: ()=>state.load(Word.SLEPT) / 1000,

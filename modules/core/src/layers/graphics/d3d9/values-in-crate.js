@@ -41,12 +41,14 @@ const nothingHeld = ()=>({ renderStates: /** @type {Set<number>} */ (new Set()),
 
 /**
  * @param {import('../../../system/slot-rows.js').Run} run  whose memory they lie in
+ * @param {(api: string, detail: string, severity: 'loss') => unknown} [divergence]  told of what
+ *     there was no room for
  * @returns {(of: import('./states.js').ValuesOf) => import('./states.js').Values}  for one device
  */
-export const valuesInCrate = run=>of=>{
+export const valuesInCrate = (run, divergence)=>of=>{
     const { caps } = of;
     const engine = createD3DDevices(run, { devices: 1, blocks: BLOCKS,
-        divergence: (_, detail)=>of.report(detail, detail) });
+        divergence });
     const place = run.place(ROOM * 4, { name: 'device' });
     const lo = place >>> 0;
     const hi = Math.floor(place / HIGH);

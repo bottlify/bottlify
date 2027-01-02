@@ -40,6 +40,8 @@ export const DRAWING_LIBRARIES = Object.freeze({
 const IMPORTS = {
     direct3d: ()=>import('./parts/direct3d.js'),
     direct3d10: ()=>import('./parts/direct3d10.js'),
+    // Brought where it is drawn on this thread's device.
+    direct3d10Here: ()=>import('./remote/direct3d10-here.js'),
     opengl: ()=>import('./parts/opengl.js'),
     // What answers the program's OpenGL, where there is a GPU to draw it.
     openglModel: ()=>import('./parts/opengl-model.js'),

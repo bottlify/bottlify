@@ -48,7 +48,8 @@ export function direct3dHere(api, factory, services, process){
     const played = player.PLAY[api]({ ...services, run, gpuDevice: device, borrower: here.borrower,
         writeBack: here.writeBack });
     // cold: once a root.
-    const recorded = { ...services, holdPages, direct3dValues: valuesInCrate(run) };
+    const recorded = { ...services, holdPages,
+        direct3dValues: valuesInCrate(run, services.divergence) };
     const transport = here.carrier(played);
     const root = api === 'd3d7' ? recordedDirect3D7(services.ddraw, recorded, transport)
         : recordedDirect3D(factory, recorded, transport);

@@ -87,12 +87,19 @@ pub extern "C" fn image_part(
 // checking the bounds, including synthetic out-of-range arguments.
 static mut DIRTY: [f64; 6] = [0.0; 6];
 
+/// The area given and the one held, which `merge_dirty` is called over.
+static mut MERGED: [[f64; 6]; 2] = [[0.0; 6]; 2];
+#[no_mangle]
+pub extern "C" fn merged_areas() -> usize {
+    addr_of!(MERGED) as usize
+}
 #[no_mangle]
 pub extern "C" fn merge_dirty(
     width: u32, height: u32, depth: u32, faces: u32, face: f64, level: i32,
-    given: u32, left: f64, top: f64, right: f64, bottom: f64, front: f64, back: f64,
-    old_l: f64, old_t: f64, old_r: f64, old_b: f64, old_f: f64, old_z: f64,
+    given: u32,
 ) -> usize {
+    let [[left, top, right, bottom, front, back], [old_l, old_t, old_r, old_b, old_f, old_z]] =
+        unsafe { MERGED };
     if face < 0.0 || face >= faces as f64 || !(-1..32).contains(&level) {
         return 0;
     }

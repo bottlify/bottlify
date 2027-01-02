@@ -19,7 +19,7 @@
  * holds may be gone, and every read goes through `stillAlive`.
  */
 
-import { dropBinding as drop } from './binding.js';
+import { countsSet, dropBinding as drop } from './binding.js';
 import { isPast, pastSlots } from './slot-calls.js';
 import {
     D3D10_DEFAULTS, D3D10_LIMITS, D3D10_PRIMITIVE_TOPOLOGY,
@@ -260,20 +260,6 @@ function emptyPipeline(){
 /** @typedef {ReturnType<typeof emptyPipeline>} Pipeline */
 
 /**
- * The hidden counts views are bound with; none named, each keeps its own.
- *
- * @param {readonly any[] | null | undefined} views
- * @param {ArrayLike<number> | null | undefined} counts
- */
-const countsSet = (views, counts)=>{
-    const count = views?.length ?? 0;
-    for (let index = 0; index < count; index++)
-    {
-        views?.[index]?.setInitialCount?.(counts?.[index] ?? 0xffffffff);
-    }
-};
-
-/**
  * The bindings as they stand, apart from the ones a context goes on to
  * change: what a command list starts from (`d3d11/context.js`). The objects
  * are shared, not held.
@@ -281,7 +267,7 @@ const countsSet = (views, counts)=>{
  * @param {Pipeline} bound
  * @returns {Pipeline}
  */
-export function copyPipeline(bound){
+function copyPipeline(bound){
     return {
         ...bound,
         stages: /** @type {Pipeline['stages']} */ (Object.fromEntries(Object.entries(bound.stages)
@@ -310,7 +296,7 @@ export function copyPipeline(bound){
  * @param {Pipeline} bound
  * @returns {any[]}
  */
-export function bindingsOf(bound){
+function bindingsOf(bound){
     return [...Object.values(bound.stages).flatMap(stage=>[stage.shader,
         ...stage.constantBuffers, ...stage.shaderResources, ...stage.samplers]),
     bound.inputLayout, ...bound.vertexBuffers, bound.indexBuffer, ...bound.renderTargets,
@@ -976,9 +962,17 @@ export function createPipelineState(services){
             }
             pipeline = emptyPipeline();
         },
-        /** The bindings, kept whole to be put back (`ExecuteCommandList`). */
-        capture(){
-            return pipeline;
+        /** A copy of what is bound, a reference taken of each object: what a command list starts
+         * from. */
+        copy(){
+            // cold: a command list's start.
+            bindingsOf(pipeline).forEach(object=>object.addRef());
+            return copyPipeline(pipeline);
+        },
+        /** @param {Pipeline} copied  what `copy` gave, its references with it */
+        dropCopy(copied){
+            // cold: a command list's start.
+            bindingsOf(copied).forEach(object=>object.release());
         },
         /**
          * The bindings put in place of the ones there, which are handed back
@@ -1004,8 +998,9 @@ export function createPipelineState(services){
                 drop(kept.rasterizerState);
             }
         },
-        /** @param {Pipeline} kept what `capture` gave */
-        restore(kept){
+        /** @param {Pipeline} copied  bound in the place of what is, and still the list's */
+        restore(copied){
+            const kept = copyPipeline(copied);
             if (keeps)
             {
                 everyBinding(kept, hold);
@@ -1017,6 +1012,10 @@ export function createPipelineState(services){
                 drop(pipeline.rasterizerState);
             }
             pipeline = kept;
+        },
+        /** The context is gone. */
+        dispose(){
+            this.clear();
         },
     };
 }

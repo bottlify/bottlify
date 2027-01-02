@@ -132,7 +132,8 @@ gate is one: the seeded programs of `replay-contract.itest.js` and the seam's co
 the place of the JavaScript device, every answer and the block the guest reads compared.
 
 1. The five gaps above, in the crate alone, each with a test. Here it is known whether it can be.
-2. **State**: states, transforms, lights, constants, blocks. Fed by the run, read by getters and `ringState`.
+2. **State**: states, transforms, lights, constants, blocks. Direct3D 9's is the crate's since 2027-01-02
+   (`d3d9/values-in-crate.js`), fed by what the walk lays as it is asked for; 8's and 7's are not.
 3. **Objects and bindings**, with the count and the table. `owed-states.js` goes.
 4. **The graphics thread reads the ring** ([the last step](one-ring-d3d9.md#the-last-step-the-worker-reads-the-ring)).
    It can be here and not at the end: after 3 nothing on the engine's thread needs a draw. This is where

@@ -32,7 +32,7 @@ import { wholeAddress } from '../../../system/address.js';
  * What a record is. A FENCE, its number after it, is answered once the played side
  * has played every record before it (`fence`): what a call it could not lend waits on.
  */
-export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6 };
+export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6, RING: 7 };
 /** What an error calls each of them. @type {Record<number, string>} */
 const OP_NAMES = Object.fromEntries(Object.entries(OP).map(([name, op])=>[op, name]));
 
@@ -242,8 +242,8 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     /** The least bytes of the program's a call hands over that go as their place, and who is told
      * of each to lend it (`placing`). */
     let placedFrom = Infinity;
-    /** @type {(address: number, length: number) => void} */
-    let placed = ()=>{};
+    /** @type {(address: number, length: number) => boolean} */
+    let placed = ()=>false;
     /** @param {ArrayBufferView | GuestSpan} array */
     const typed = array=>{
         const kind = array instanceof GuestSpan ? BYTE_KIND : KINDS.get(array.constructor) ?? -1;
@@ -256,14 +256,14 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         {
             throw new RangeError('remote: typed argument length does not fit the wire');
         }
-        if (array instanceof GuestSpan && byteLength >= placedFrom)
+        if (array instanceof GuestSpan && byteLength >= placedFrom
+            && placed(array.address, byteLength))
         {
             room(13);
             bytes[at++] = TAG.PLACE;
             view.setFloat64(at, array.address, true);
             view.setUint32(at + 8, byteLength, true);
             at += 12;
-            placed(array.address, byteLength);
             return;
         }
         room(16);
@@ -714,11 +714,24 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
          * the call lends them. By value they go through the ring, and the reader has to find room
          * for the whole record in one piece.
          *
-         * @param {number} least @param {(address: number, length: number) => void} told
+         * @param {number} least @param {(address: number, length: number) => boolean} told  answers
+         *     whether it may
          */
         placing(least, told){
             placedFrom = least;
             placed = told;
+        },
+        /** A word about a ring read where it lies (`ring-reads.js`). @param {number} kind
+         * @param {number} place @param {number} marks @param {number} first @param {number} last */
+        ring(kind, place, marks, first, last){
+            room(18);
+            bytes[at] = OP.RING;
+            bytes[at + 1] = kind;
+            view.setUint32(at + 2, place / 4, true);
+            view.setUint32(at + 6, marks / 4, true);
+            view.setUint32(at + 10, first, true);
+            view.setUint32(at + 14, last, true);
+            at += 18;
         },
         /** Whether anything has been written since the last `finish`. */
         empty: ()=>!begun || length() === 0,
@@ -1267,6 +1280,14 @@ export function createReader({ ref, service, owned = false, run, guest }){
         if (op === OP.FENCE)
         {
             call.serial = emit32();
+            return call;
+        }
+        if (op === OP.RING)
+        {
+            need(17);
+            call.serial = bytes[at];
+            call.lentAt = at + 1;
+            at += 17;
             return call;
         }
         need(8);

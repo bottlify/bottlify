@@ -16,7 +16,7 @@ import { NoRoom } from '@bottlify/cellar';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { splitGuestOver } from '../../win32/common/guest.fixture.js';
 import { PrivateInput, attachCom } from './com.js';
-import { createPipelineState } from './pipeline.js';
+import { createPipelineState } from './pipeline.fixture.js';
 import { STATE_KIND, createStateStore } from './states.js';
 import {
     D3D10_BLEND, D3D10_BLEND_OP, D3D10_COMPARISON, D3D10_FILTER, D3D10_TEXTURE_ADDRESS,

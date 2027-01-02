@@ -94,6 +94,8 @@ const SAVED = { ebx: 0x11111111, esi: 0x22222222, edi: 0x33333333, ebp: 0x444444
  *     The host's handler a function hands a call to, over the case's memory,
  *     with the x87 arguments (the last in ST0) as the call left them: EAX, an
  *     i64's EDX:EAX as a bigint, or a double that replaces them in ST0.
+ * @property {readonly number[]} [counters]  Dwords of the data area that count, which alone a
+ *     function may have written before it hands over.
  */
 
 /**
@@ -242,6 +244,14 @@ const SOURCE = new Uint8Array(1 << 20);
 const HANDED_OVER = new Uint8Array(1 << 20);
 
 /**
+ * Where the data area is not as the call found it, its counters aside: the first byte, or -1.
+ * @param {Uint8Array} data @param {Uint8Array} before @param {readonly number[]} [counters]
+ */
+const writtenBefore = (data, before, counters = [])=>(Buffer.compare(data, before) === 0 ? -1
+    : data.findIndex((byte, i)=>byte !== before[i]
+        && !counters.some(word=>DATA + i >= word && DATA + i < word + 4)));
+
+/**
  * The data area a function is held to: all of it for one that takes a
  * helper of the guest's memory or calls the guest, none for one that takes
  * nothing but `host` -- it names no address, and a run of maths is spared
@@ -388,12 +398,9 @@ export function equivalence(compiled, sources, model, long){
                 `${handed}: the stack's arguments kept`);
             assert.equal(df, false, `${handed}: the direction flag clear`);
             const data = m.read(DATA, span);
-            if (Buffer.compare(data, before) !== 0)
-            {
-                const at = data.findIndex((byte, i)=>byte !== before[i]);
-                assert.fail(`${handed}: memory written before, first at 0x${(DATA + at)
-                    .toString(16)}`);
-            }
+            const at = writtenBefore(data, before, double.counters);
+            assert.equal(at, -1, `${handed}: memory written before, first at 0x${(DATA + at)
+                .toString(16)}`);
             if (!double.host)
             {
                 throw new Error(`${name} hands a call to the host, and the case gives no stand-in`);
@@ -631,11 +638,9 @@ export function equivalence(compiled, sources, model, long){
         pushed.forEach((value, i)=>assert.ok(sameDouble(value, (input.x87 ?? [])[i]),
             `${what}: x87 argument ${i} ${value} where the call left ${(input.x87 ?? [])[i]}`));
         const data = m.read(DATA, before.length);
-        if (Buffer.compare(data, before) !== 0)
-        {
-            const at = data.findIndex((byte, i)=>byte !== before[i]);
-            assert.fail(`${what}: memory written before, first at 0x${(DATA + at).toString(16)}`);
-        }
+        const at = writtenBefore(data, before, double.counters);
+        assert.equal(at, -1, `${what}: memory written before, first at 0x${
+            (DATA + at).toString(16)}`);
         if (!double.host)
         {
             throw new Error(`${name} hands a call to the host, and the case gives no stand-in`);

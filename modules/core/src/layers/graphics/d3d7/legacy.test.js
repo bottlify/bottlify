@@ -33,7 +33,7 @@ import {
 } from './constants.js';
 import { D3DCLEAR, D3DPT, D3DTOP, D3DTSS } from '../d3d8/constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import {
     DDPF_ALPHAPIXELS, DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE,
     DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH,

@@ -151,7 +151,7 @@ impl Device {
     /// Whether the description was one.
     pub fn make(&mut self, kind: u32, number: u32, request: &mut Request) -> bool {
         let object = match kind {
-            objects::TEXTURE | objects::TEXTURE_VIEW | objects::TEXTURE_TARGET => {
+            objects::TEXTURE | objects::GIVEN | objects::TEXTURE_VIEW | objects::TEXTURE_TARGET => {
                 self.read_texture(kind, request)
             }
             objects::STAGED => Some(Object::Staged(textures::staged(request, &self.can))),
@@ -209,10 +209,11 @@ impl Device {
 
     /// A texture, or what is seen of one.
     fn read_texture(&mut self, kind: u32, request: &mut Request) -> Option<Object> {
-        if kind == objects::TEXTURE {
+        if kind == objects::TEXTURE || kind == objects::GIVEN {
+            let given = (kind == objects::GIVEN).then(|| request.word());
             let numbers = &mut self.frame.numbers;
             let serial = (self.serials + 1) | textures::OF_PROGRAM;
-            return Some(Object::Image(textures::image(request, serial, &self.can, numbers,
+            return Some(Object::Image(textures::image(request, serial, given, &self.can, numbers,
                 &mut self.said)));
         }
         let number = request.word();
@@ -233,6 +234,13 @@ impl Device {
                 Object::None
             }
         })
+    }
+
+    pub fn texture_of(&self, number: u32) -> Number {
+        match &self.objects[number as usize].object {
+            Object::Image(image) => image.gpu,
+            _ => NONE,
+        }
     }
 
     /// The program has no reference to it any more. It is there while a view sees it, and while it is
@@ -328,14 +336,13 @@ impl Device {
     pub fn play(&mut self, mut records: &[u32]) -> bool {
         while let [slot, bytes, ..] = *records {
             let length = bytes as usize / 4;
-            if length < 2 || length > records.len() {
+            let whole = length >= 2 && length <= records.len();
+            if !whole || !self.call(slot, &records[2..length]) {
+                self.said.lose(&format!("a record of slot {slot} and {bytes} bytes, {} on from it \
+                    to the run's end: {:x?}", records.len() * 4, &records[..records.len().min(12)]));
                 return false;
             }
-            let (record, rest) = records.split_at(length);
-            if !self.call(slot, &record[2..]) {
-                return false;
-            }
-            records = rest;
+            records = &records[length..];
         }
         records.is_empty()
     }

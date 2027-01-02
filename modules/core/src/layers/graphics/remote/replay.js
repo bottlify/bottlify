@@ -31,6 +31,7 @@ import {
     SENT, WRITTEN_SPANS, pagesAsked, sentFrom, unsentOf, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
+import { RING } from './ring-reads.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -965,8 +966,14 @@ export function createRecording(options){
     if (options.placesFrom !== undefined)
     {
         transport.writer.placing(options.placesFrom, (address, length)=>{
+            if (open === RUN)
+            {
+                // A ring's own records: it is cleared and written again as the call returns.
+                return false;
+            }
             placed.push(address);
             placed.push(length);
+            return true;
         });
     }
     const drawn = new NumberList();
@@ -2412,6 +2419,11 @@ export function createRecording(options){
         called(WAIT.NONE, MADE);
     };
 
+    /** @type {import('./ring-reads.js').Through} */
+    const throughRing = (at, marks, from, to)=>{
+        writer.ring(RING.THROUGH, at, marks, from, to);
+        transport.recorded();
+    };
     /** The number `refsTo` has in the writer's table, once it has one. */
     let refsToId = -1;
     const countSite = createSite();
@@ -2810,6 +2822,9 @@ export function createRecording(options){
             transport.writing?.();
             placed.clear();
             begins(name);
+            /** The ring the run lies in, where the played side reads it there too. */
+            const ring = running ? args[0].hand ?? null : null;
+            ring !== null && writer.ring(RING.LIES, ring.lies(), 0, 0, args[0].length);
             const start = writer.size();
             open = name;
             if (nameId < 0)
@@ -2978,6 +2993,7 @@ export function createRecording(options){
                 }
                 open = '';
                 freeInside();
+                ring?.recorded(throughRing, transport);
                 // Which calls the batches are made of, for a report; a batch
                 // sent while the record was written leaves it uncounted.
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && writer.size() >= start)

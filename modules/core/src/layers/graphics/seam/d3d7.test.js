@@ -38,7 +38,7 @@ import { guidBytes } from '../../../system/guid.js';
 import { BUFFER, COMMAND, COMMAND_RING_BYTES, DRAW, FLAG_STALE, SHADOW, VERTEX_BUFFER7 }
     from './block.js';
 import { D3D7_COMMANDS } from '../d3d7/commands.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { DDSURFACEDESC2, writeSurfaceDesc } from '../ddraw/structs.js';
 import {
     DDPF_RGB, DDPF_ZBUFFER, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE,

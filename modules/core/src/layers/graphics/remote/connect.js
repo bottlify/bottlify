@@ -232,6 +232,23 @@ const phasesOf = senders=>{
     return sum;
 };
 
+/** What the worker compared with the rings where they lie, every root's as it said it last.
+ * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string }
+ *     | null }[]} senders */
+const ringChecks = senders=>{
+    let said = '';
+    for (const sender of senders)
+    {
+        const one = sender.ringCheck();
+        if (one !== null && one.runs > 0)
+        {
+            said += `${said && '; '}${one.runs} runs of ${one.bytes} bytes compared,`
+                + ` ${one.others} others${one.first && `: ${one.first}`}`;
+        }
+    }
+    return said || null;
+};
+
 /**
  * Every root's GPU bound, as each said it last: its frames and the presents
  * it held summed, the most frames any was behind, and the bound they were
@@ -357,7 +374,6 @@ export async function lendBackend(worker, cache, bottle){
  * @property {(reason?: string, message?: string, recent?: string[]) => void} lost  the device
  * @property {(message: string, seen: number) => void} refused  GPU rejected a frame
  * @property {(message: string) => void} unshown  a frame the worker made is not shown
- * @property {(message: string) => void} unloaded  another draws than the run asked for
  * @property {(message: string) => void} late  the GPU has owed an answer for long
  */
 
@@ -518,8 +534,6 @@ function join(worker, connection, run, link){
             },
             /** @param {string} message */
             unshown: message=>showing(connections)?.unshown(message),
-            /** @param {string} message */
-            unloaded: message=>showing(connections)?.unloaded(message),
             /** @param {string} message */
             late: message=>showing(connections)?.late(message),
             // One GPU, told once, by whichever connection shows it.
@@ -824,7 +838,6 @@ export function connectGraphicsWorker(options){
             lost?.();
         },
         unshown: message=>divergence?.('graphics', message, 'loss'),
-        unloaded: message=>divergence?.('graphics', message, 'loss'),
         late: message=>divergence?.('graphics', message),
         refused: (message, seen)=>divergence?.('graphics', `the GPU refused a frame: ${message}`
             + (seen > 1 ? ` (x${seen})` : ''), 'loss'),
@@ -954,7 +967,7 @@ export function connectGraphicsWorker(options){
                     return apiCode.get('direct3d').recordedDirect3D(factory,
                         { ...services,
                             ...api === 'd3d9' ? { sharing, direct3dValues:
-                                apiCode.get('direct3d').valuesInCrate(run) } : {},
+                                apiCode.get('direct3d').valuesInCrate(run, divergence) } : {},
                             gone: letGo,
                             walkRoom: rooms?.room,
                             countsInGuest: Boolean(lending) && countsInGuest,
@@ -1003,6 +1016,7 @@ export function connectGraphicsWorker(options){
                 behind: senders.map(sender=>sender.behind()), readBack: { ...readBack },
                 phases: phasesOf(senders),
                 latency: latencyOf(senders),
+                ringCheck: ringChecks(senders),
                 // One device serves the worker's roots: the first that said.
                 gpuMemory: senders.map(sender=>sender.gpuMemory()).find(held=>held) ?? null,
                 // The same device's bytes as the root that presented last heard them: read, not

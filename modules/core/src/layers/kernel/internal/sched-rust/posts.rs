@@ -17,7 +17,7 @@ const HEAD: u32 = 1;
 pub const OUT: u32 = 2;
 pub const TABLES: u32 = 3;
 pub const CALLS: u32 = 4;
-const ENTRY: u32 = 36;
+const ENTRY: u32 = CALLS + super::calls::ROWS * super::calls::ROW;
 const ENTRIES: u32 = 256;
 /// Left free, as several executors may find room at once.
 const SPARE: u32 = 32;
@@ -35,6 +35,8 @@ pub const MUTEX: u32 = 3;
 /// Of the table alone, never in the ring: the waits its executor sleeps through (`sleeps.rs`).
 pub const WAIT: u32 = 4;
 pub const WAIT_SET: u32 = 5;
+/// Sleep: a wait for nothing but its time.
+pub const SLEEP: u32 = 6;
 
 /// Where things lie, by word: the handles' words, then two spans of objects' words, the events'
 /// with the semaphores' and the mutexes'.
@@ -100,9 +102,41 @@ pub unsafe fn claim(ring: u32) -> Option<u32> {
         }
     }
 }
-/// Whether anything is posted and not done yet.
-pub unsafe fn waiting(ring: u32) -> bool {
-    shared(ring + HEAD).load(SeqCst) != ((shared(ring + TAIL).load(SeqCst) as i32) >> 1) as u32
+/// The word, by its place, of the event or the semaphore an entry is of; 0 where its handle names
+/// none: closed as its call was being posted it names nothing now, or another object.
+unsafe fn word_of(tables: u32, kind: u32, handle: u32) -> u32 {
+    let said = get(get(tables + HANDLES) + handle / 4);
+    let index = (said & !3).wrapping_sub(get(tables + FIRST_SPAN + FROM)) / 4;
+    let tag = if kind == EVENT { EVENT_TAG } else { SEMAPHORE_TAG };
+    if said & 3 != tag || index >= get(tables + FIRST_SPAN + COUNT) {
+        return 0;
+    }
+    get(tables + FIRST_SPAN + WORDS) + index
+}
+
+/// Whether what is posted and not done yet changes the event or the semaphore whose word is at
+/// `at`. One posted and not written yet is of a call that has not returned: it may as well come
+/// after.
+pub unsafe fn changes(ring: u32, tables: u32, at: u32) -> bool {
+    let end = ((shared(ring + TAIL).load(SeqCst) as i32) >> 1) as u32;
+    let mut turn = shared(ring + HEAD).load(SeqCst);
+    while turn != end {
+        let entry = ring + ENTRY + turn % ENTRIES * WIDTH;
+        if shared(entry).load(SeqCst) == written_at(turn) {
+            let kind = get(entry + KIND);
+            if (kind == EVENT || kind == SEMAPHORE)
+                && word_of(tables, kind, get(entry + HANDLE)) == at
+            {
+                return true;
+            }
+        }
+        turn = after(turn);
+    }
+    false
+}
+/// The turn after one, which has 31 bits of a word.
+fn after(turn: u32) -> u32 {
+    ((turn.wrapping_add(1) << 1) as i32 >> 1) as u32
 }
 pub unsafe fn publish(ring: u32, turn: u32, kind: u32, handle: u32, amount: u32) {
     let entry = ring + ENTRY + turn % ENTRIES * WIDTH;
@@ -152,33 +186,34 @@ pub unsafe extern "C" fn posts_take(ring: u32, tables: u32, woken: u32) -> u32 {
         let kind = get(entry + KIND);
         let handle = get(entry + HANDLE);
         let amount = get(entry + AMOUNT);
-        // A turn has 31 bits of a word.
-        shared(ring + HEAD).store(((head.wrapping_add(1) << 1) as i32 >> 1) as u32, SeqCst);
-        if kind == MUTEX {
-            mutex_moved(tables, amount, woken);
-            did += 1;
-        }
-        if kind != EVENT && kind != SEMAPHORE {
-            continue;
-        }
-        let said = get(get(tables + HANDLES) + handle / 4);
-        let index = (said & !3).wrapping_sub(get(tables + FIRST_SPAN + FROM)) / 4;
-        let tag = if kind == EVENT { EVENT_TAG } else { SEMAPHORE_TAG };
-        // A handle closed as its call was being posted names nothing now, or another object.
-        if said & 3 == tag && index < get(tables + FIRST_SPAN + COUNT) {
-            let at = get(tables + FIRST_SPAN + WORDS) + index;
-            if kind == EVENT {
-                shared(at).fetch_or(SIGNALLED, SeqCst);
-            } else if shared(at).load(SeqCst) / ONE + amount <= get(at + 1) {
-                shared(at).fetch_add(amount * ONE, SeqCst);
-            }
-            moved(tables, FIRST_SPAN, index, woken);
-        }
+        did += done(tables, kind, handle, amount, woken) as u32;
         // Into the count before it is off what is posted: who reads one and then the other misses
         // it in neither.
         if kind == SEMAPHORE {
             shared(ring + OUT).fetch_sub(amount, SeqCst);
         }
-        did += 1;
+        // Done, and posted no more: an executor that finds it in neither would miss it (`changes`).
+        shared(ring + HEAD).store(after(head), SeqCst);
     }
+}
+
+/// Does one of them; whether it was anything.
+unsafe fn done(tables: u32, kind: u32, handle: u32, amount: u32, woken: u32) -> bool {
+    if kind == MUTEX {
+        mutex_moved(tables, amount, woken);
+        return true;
+    }
+    if kind != EVENT && kind != SEMAPHORE {
+        return false;
+    }
+    let at = word_of(tables, kind, handle);
+    if at != 0 {
+        if kind == EVENT {
+            shared(at).fetch_or(SIGNALLED, SeqCst);
+        } else if shared(at).load(SeqCst) / ONE + amount <= get(at + 1) {
+            shared(at).fetch_add(amount * ONE, SeqCst);
+        }
+        moved(tables, FIRST_SPAN, at - get(tables + FIRST_SPAN + WORDS), woken);
+    }
+    true
 }

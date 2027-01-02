@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScratches } from '../../cache/scratch.js';
-import { testCache } from '../../cache/testing.fixture.js';
+import { devicesRun, testCache } from '../../cache/testing.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { boundAtDraws } from '../webgpu/internal/bound-at-draws.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -31,6 +31,7 @@ import { createDirect3D10 } from './root.js';
 import {
     add, assemble, cb, dclConstantBuffer, dclInput, dclOutput, dclOutputSiv, mov, o, ret, v,
 } from './shader-fixtures.js';
+import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 /** The registers each stage's shaders declare, by slot: past LAID_BYTES, and more than offsets. */
 const DECLARED = [[1, 4], [2, 1, 3], [6, 1, 1, 1, 1, 2, 1], [1100, 2]];
@@ -77,13 +78,13 @@ async function run(seed, { offsets, recorded }){
     const before = backend.recordUniforms().reserve((1 << 20) / 4);
     assert.equal(before.dynamicOffset, 0);
     assert.ok(backend.recordUniforms().reserve(4).dynamicOffset > 0);
-    const drawing = { ...holding(rooms), backend,
+    const drawing = { ...holding(rooms), backend, ...drawnInJavaScript,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             void said.push(`${api}: ${detail}`) };
     const root = recorded
         ? recordedDirect3D10(createDirect3D10, { ...holding(own), guest: guest.storage,
-            holdPages: guest.shared.holdPages },
+            run: devicesRun, holdPages: guest.shared.holdPages },
         playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
             borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
         guest.shared))

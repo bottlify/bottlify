@@ -387,9 +387,11 @@ export function commandSet(slots, table){
     /** The most arguments a record of the set carries. */
     const mostArgs = Math.max(0, ...Object.values(table).map(entry=>entry.args));
 
+    /** The bytes of the records `commandObjects` last went over. */
+    let walked = 0;
     /**
-     * The objects the records name, in `runCommands`'s order, into one of the lists the
-     * caller keeps across runs (`sizedList`). `each` sees every record on the way.
+     * The objects the records name, in `runCommands`'s order, into one of the caller's lists
+     * (`sizedList`). `each` sees every record. It ends at a call the table has not (`walkedBytes`).
      *
      * @param {ByteSource} records
      * @param {(pointer: number) => any} objectAt
@@ -430,6 +432,7 @@ export function commandSet(slots, table){
             at += length;
         }
         READ.all = EMPTY_WORDS;
+        walked = (at - base) * 4;
         const objects = sizedList(lists, count);
         for (let k = 0; k < count; k++)
         {
@@ -806,7 +809,8 @@ export function commandSet(slots, table){
         return walk === null ? made : made + (/** @type {any} */ (owed).taken() - before | 0);
     };
 
-    return { COMMANDS: table, commandSlot, commandName, commandObjects, namedArguments, numbered,
+    return { COMMANDS: table, commandSlot, commandName, commandObjects, walkedBytes: ()=>walked,
+        namedArguments, numbered,
         runCommands, leftOut, appliesBlocks, tokensApplied };
 }
 

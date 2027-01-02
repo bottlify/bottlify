@@ -60,7 +60,10 @@ impl Numbers {
     }
     pub fn let_go(&mut self, kind: Kind, number: Number) {
         drop_object(kind, number);
-        self.give(number);
+        // One made outside has its maker's number, which is not the core's to give again.
+        if number & MADE_OUTSIDE == 0 {
+            self.give(number);
+        }
     }
 }
 

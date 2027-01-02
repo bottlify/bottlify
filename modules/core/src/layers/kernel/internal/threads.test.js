@@ -3913,20 +3913,20 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     assert.equal(first.frozen, 0);
     first.cpuMs = 0.125;
     first.instructions = 2 ** 32 + 3;
-    assert.equal(slots.get(row, 3), 0x100000300);
-    assert.equal(slots.get(row, 4), 0x2000);
-    assert.equal(slots.get(row, 5), first.stackTop);
-    assert.equal(slots.get(row, 6), first.stackTop, 'its stack ends where it starts, unless told');
-    slots.set(row, 8, -2);
+    assert.equal(slots.get(row, 2), 0x100000300);
+    assert.equal(slots.get(row, 3), 0x2000);
+    assert.equal(slots.get(row, 4), first.stackTop);
+    assert.equal(slots.get(row, 5), first.stackTop, 'its stack ends where it starts, unless told');
+    slots.set(row, 7, -2);
     assert.equal(first.priority, -2);
     sched.suspend(first);
-    assert.equal(slots.get(row, 9), 1);
+    assert.equal(slots.get(row, 8), 1);
     sched.resume(first);
-    assert.equal(slots.get(row, 9), 0);
+    assert.equal(slots.get(row, 8), 0);
     sched.terminate(first, 0xffffffff);
-    assert.equal(slots.get(row, 11), 0xffffffff);
-    assert.equal(slots.get(row, 12), -1);
-    assert.equal(THREAD_STATES[slots.get(row, 2)], ThreadState.TERMINATED);
+    assert.equal(slots.get(row, 10), 0xffffffff);
+    assert.equal(slots.get(row, 11), -1);
+    assert.equal(first.state, ThreadState.TERMINATED);
     for (let i = 0; i < 32; i++)
     {
         sched.create({ entry: 1, stackTop: 0x4000, tebAddress: 0, stackLimit: 0x3000 });

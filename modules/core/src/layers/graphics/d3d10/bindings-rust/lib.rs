@@ -5,9 +5,10 @@
  */
 
 //! What a Direct3D 10 or 11 context holds bound, kept by one walk over the records of the
-//! program's ring (`bindings.js`). `pipeline.js` is the reference it is held to. Each place is told
+//! program's ring (`bindings.js`). `pipeline.fixture.js` is the reference it is held to. Each place is told
 //! by a 32-bit word: a device's head, and a block for each context. An object is a number, 0 none,
-//! with a row that says what of a resource a view reaches and how often it is bound.
+//! with a row that says what of a resource a view reaches and how often it is bound. The records name
+//! objects by the program's pointers, which are the host's to know: it gives their numbers beside.
 
 #![no_std]
 
@@ -18,22 +19,24 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
-/// The head: its rows, and how many; the table from the program's pointers to numbers, pairs of
-/// words, and its mask; what its contexts keep alive (`KEEPS`); then what a walk tells.
+/// The head: its rows; the numbers of the objects a run's records name, in order, and how many of
+/// them were taken; what its contexts keep alive (`KEEPS`); then what a walk tells.
 const ROWS: u32 = 0;
-const ROW_COUNT: u32 = 1;
-const NAMES: u32 = 2;
-const MASK: u32 = 3;
+const NAMED: u32 = 1;
+const TAKEN: u32 = 2;
+/// How many records were walked since the host last said 0.
+const MADE: u32 = 3;
 const KEEPS: u32 = 4;
 /// What was bound otherwise than asked, a bit each (`SAID_`), and the calls past their slots, a
 /// bit each by slot.
 const SAID: u32 = 5;
 const PAST: u32 = 6;
-/// The records that are the host's too, by word, and the objects nothing holds bound any more.
+/// The records that are the host's too, each by its word and its object, and the objects nothing
+/// holds bound any more.
 const HOSTS: u32 = 10;
 const LOOSE: u32 = 11;
 const HOST_LIST: u32 = 16;
-const LOOSE_LIST: u32 = HOST_LIST + LISTED;
+const LOOSE_LIST: u32 = HOST_LIST + LISTED * 2;
 const LISTED: u32 = 512;
 /// Twice what one record may let go of: every target, the depth's and every view over one.
 const MOST_LOOSE: u32 = TARGET_SLOTS + 1 + STAGES * VIEWS;
@@ -48,7 +51,8 @@ const SAID_SET_NONE: u32 = 1;
 const SAID_UNBOUND: u32 = 2;
 
 /// A row: how often it is bound, whether the program or its device still has it, the resource a
-/// view is of, what it reaches of it, its `FLAG_`s, and a target's size and samples.
+/// view is of, what it reaches of it, its `FLAG_`s, a target's size and samples, and whether the
+/// list of what came loose has it: a run binds and lets go of the same few many times.
 const HOLDS: u32 = 0;
 const LIVE: u32 = 1;
 const RESOURCE: u32 = 2;
@@ -60,6 +64,7 @@ const FLAGS: u32 = 7;
 const WIDTH: u32 = 8;
 const HEIGHT: u32 = 9;
 const SAMPLES: u32 = 10;
+const LISTED_LOOSE: u32 = 11;
 const ROW: u32 = 12;
 const FLAG_RANGE: u32 = 1;
 const FLAG_VOLUME: u32 = 2;
@@ -148,64 +153,16 @@ unsafe fn row(head: u32, object: u32) -> u32 {
     get(head + ROWS) + object * ROW
 }
 
-// The program's pointers.
-
+/// The next `count` of the objects the records name: where their numbers lie.
 #[inline(always)]
-fn hashed(pointer: u32) -> u32 {
-    (pointer >> 2).wrapping_mul(0x9e37_79b1) >> 12
+unsafe fn taken(head: u32, count: u32) -> u32 {
+    let at = get(head + TAKEN);
+    set(head + TAKEN, at + count);
+    get(head + NAMED) + at
 }
-/// Where a pointer's pair is, or the empty one it would have.
 #[inline(always)]
-unsafe fn pair_of(head: u32, pointer: u32) -> u32 {
-    let mask = get(head + MASK);
-    let mut slot = hashed(pointer) & mask;
-    loop {
-        let at = get(head + NAMES) + slot * 2;
-        let there = get(at);
-        if there == pointer || there == 0 {
-            return at;
-        }
-        slot = (slot + 1) & mask;
-    }
-}
-/// The object a record names by the program's pointer; none for one that is no object's.
-#[inline(always)]
-unsafe fn named(head: u32, pointer: u32) -> u32 {
-    if pointer == 0 { 0 } else { get(pair_of(head, pointer) + 1) }
-}
-
-/// The object a pointer names from now on, 0 for none. The table has always an empty pair.
-#[no_mangle]
-pub unsafe extern "C" fn name(head: u32, pointer: u32, object: u32) {
-    let mut at = pair_of(head, pointer);
-    if object != 0 {
-        set(at, pointer);
-        set(at + 1, object);
-        return;
-    }
-    if get(at) == 0 {
-        return;
-    }
-    // Those after it that were put past it come back over it: no pair is ever marked as gone.
-    let (names, mask) = (get(head + NAMES), get(head + MASK));
-    let mut slot = (at - names) / 2;
-    loop {
-        slot = (slot + 1) & mask;
-        let from = names + slot * 2;
-        let pointer = get(from);
-        if pointer == 0 {
-            break;
-        }
-        let home = hashed(pointer) & mask;
-        let hole = (at - names) / 2;
-        if slot.wrapping_sub(home) & mask >= slot.wrapping_sub(hole) & mask {
-            set(at, pointer);
-            set(at + 1, get(from + 1));
-            at = from;
-        }
-    }
-    set(at, 0);
-    set(at + 1, 0);
+unsafe fn next(head: u32) -> u32 {
+    get(taken(head, 1))
 }
 
 // What is held.
@@ -222,10 +179,11 @@ unsafe fn drop_hold(head: u32, object: u32) {
     if object == 0 {
         return;
     }
-    let at = row(head, object) + HOLDS;
-    let left = get(at) - 1;
-    set(at, left);
-    if left == 0 {
+    let at = row(head, object);
+    let left = get(at + HOLDS) - 1;
+    set(at + HOLDS, left);
+    if left == 0 && get(at + LISTED_LOOSE) == 0 {
+        set(at + LISTED_LOOSE, 1);
         let count = get(head + LOOSE);
         set(head + LOOSE_LIST + count, object);
         set(head + LOOSE, count + 1);
@@ -387,7 +345,9 @@ fn of_stage(call: u32) -> (u32, u32) {
 /// A stage's run of slots: constant buffers, views or samplers, by where they begin in it.
 #[inline(always)]
 unsafe fn stage_slots(head: u32, context: u32, call: u32, stage: u32, what: u32, start: u32,
-    count: u32, object: impl Fn(u32) -> u32) {
+    count: u32) {
+    let list = taken(head, count);
+    let object = |index: u32| get(list + index);
     let slots = if what == BUFFERS { CONSTANTS } else if what == RESOURCES { VIEWS }
         else { SAMPLED };
     if past(start, count, slots) {
@@ -404,9 +364,21 @@ unsafe fn stage_slots(head: u32, context: u32, call: u32, stage: u32, what: u32,
         }
         return;
     }
-    // A view of what is drawn into is set as none, as the runtime forces it to.
-    put(head, to, count, |index| {
-        let view = object(index);
+    bind_views(head, context, to, count, list);
+}
+
+// What the host binds, past its checks: by where in the run's memory the numbers lie.
+
+/// A run of objects into places from `at` on.
+#[no_mangle]
+pub unsafe extern "C" fn bind(head: u32, at: u32, count: u32, list: u32) {
+    put(head, at, count, |index| get(list + index));
+}
+/// The same of a stage's views: one of what is drawn into is set as none, as the runtime forces it.
+#[no_mangle]
+pub unsafe extern "C" fn bind_views(head: u32, context: u32, at: u32, count: u32, list: u32) {
+    put(head, at, count, |index| {
+        let view = get(list + index);
         if view != 0 && reads_target(head, context, view) {
             set(head + SAID, get(head + SAID) | SAID_SET_NONE);
             return 0;
@@ -414,16 +386,67 @@ unsafe fn stage_slots(head: u32, context: u32, call: u32, stage: u32, what: u32,
         view
     });
 }
-
-#[inline(always)]
-unsafe fn targets(head: u32, context: u32, call: u32, count: u32, depth: u32,
-    object: impl Fn(u32) -> u32) {
-    if past(0, count, TARGET_SLOTS) {
-        return say_past(head, call);
-    }
-    replace(head, context + TARGETS, TARGET_SLOTS, count, object);
+/// All the targets and the depth's, in the place of those there.
+#[no_mangle]
+pub unsafe extern "C" fn bind_targets(head: u32, context: u32, count: u32, depth: u32, list: u32) {
+    replace(head, context + TARGETS, TARGET_SLOTS, count, |index| get(list + index));
     swap(head, context + DEPTH, depth, keeps(head, KEEPS_ALL));
     unbind_targets(head, context);
+}
+#[no_mangle]
+pub unsafe extern "C" fn bind_rasterizer(head: u32, context: u32, object: u32) {
+    swap(head, context + RASTERIZER, object, keeps(head, KEEPS_ALL | KEEPS_RASTERIZER));
+}
+
+/// Every run of places in a block that hold objects: where it begins, and how many.
+#[inline(always)]
+unsafe fn places(mut each: impl FnMut(u32, u32)) {
+    for stage in 0..STAGES {
+        each(stage * STAGE + SHADER, 1 + CONSTANTS);
+        each(stage * STAGE + RESOURCES, VIEWS + SAMPLED);
+    }
+    each(LAYOUT, 1 + STREAMS);
+    each(INDICES, 1);
+    each(RASTERIZER, 1 + TARGET_SLOTS + 1 + WRITTEN * 2 + 1);
+    each(DEPTH_STATE, 1);
+    each(STREAMED, STREAMED_SLOTS);
+    each(PREDICATE, 1);
+}
+/// All a block binds, held once more or let go of: a copy of it, or one that goes.
+#[no_mangle]
+pub unsafe extern "C" fn hold_all(head: u32, context: u32, more: u32) {
+    let all = keeps(head, KEEPS_ALL);
+    let change = |at: u32| {
+        let object = get(context + at);
+        if more != 0 { hold(head, object) } else { drop_hold(head, object) }
+    };
+    if all {
+        places(|from, count| for at in from..from + count { change(at); });
+    } else if keeps(head, KEEPS_RASTERIZER) {
+        change(RASTERIZER);
+    }
+}
+/// The numbers of all a block binds, one for each place that does: how many.
+#[no_mangle]
+pub unsafe extern "C" fn names(context: u32, into: u32) -> u32 {
+    let mut count = 0;
+    places(|from, places| for at in from..from + places {
+        let object = get(context + at);
+        if object != 0 {
+            set(into + count, object);
+            count += 1;
+        }
+    });
+    count
+}
+/// Whether a place of the block has the object yet, held or not.
+#[no_mangle]
+pub unsafe extern "C" fn has(context: u32, object: u32) -> u32 {
+    let mut found = 0;
+    places(|from, count| for at in from..from + count {
+        found |= (get(context + at) == object) as u32;
+    });
+    found
 }
 
 /// What the input assembler makes of so many vertices or indices.
@@ -507,53 +530,56 @@ pub unsafe extern "C" fn walk(head: u32, context: u32, at: u32, end: u32) -> u32
             break;
         }
         let args = at + 2;
-        let keep = keeps(head, KEEPS_ALL);
+        let one = |to: u32| put(head, context + to, 1, { let object = next(head); move |_| object });
         let (stage, what) = of_stage(call);
         if what == SHADER {
-            swap(head, context + stage * STAGE, named(head, get(args)), keep);
+            one(stage * STAGE);
         } else if what != STAGE {
-            stage_slots(head, context, call, stage, what, get(args), get(args + 1),
-                |index| named(head, get(args + 2 + index)));
+            stage_slots(head, context, call, stage, what, get(args), get(args + 1));
         } else if call == DRAW_INDEXED || call == DRAW {
             drawn(head, context, get(args), 1);
         } else if call == DRAW_INDEXED_INSTANCED || call == DRAW_INSTANCED {
             drawn(head, context, get(args), get(args + 1));
         } else if call == VERTEX_BUFFERS {
             let (start, count) = (get(args), get(args + 1));
+            let list = taken(head, count);
             if past(start, count, STREAMS) {
                 say_past(head, call);
             } else {
-                put(head, context + VERTICES + start, count,
-                    |index| named(head, get(args + 2 + index)));
+                bind(head, context + VERTICES + start, count, list);
                 for index in 0..count {
                     set(context + STRIDES + start + index, get(args + 2 + count + index));
                     set(context + OFFSETS + start + index, get(args + 2 + count * 2 + index));
                 }
             }
         } else if call == INPUT_LAYOUT {
-            swap(head, context + LAYOUT, named(head, get(args)), keep);
+            one(LAYOUT);
         } else if call == INDEX_BUFFER {
-            swap(head, context + INDICES, named(head, get(args)), keep);
+            one(INDICES);
             set(context + INDEX_FORMAT, get(args + 1));
             set(context + INDEX_OFFSET, get(args + 2));
         } else if call == PRIMITIVES {
             set(context + TOPOLOGY, get(args));
         } else if call == RENDER_TARGETS {
-            targets(head, context, call, get(args), named(head, get(args + 1)),
-                |index| named(head, get(args + 2 + index)));
+            let depth = next(head);
+            let list = taken(head, get(args));
+            if past(0, get(args), TARGET_SLOTS) {
+                say_past(head, call);
+            } else {
+                bind_targets(head, context, get(args), depth, list);
+            }
         } else if call == BLEND_STATE {
-            swap(head, context + BLEND, named(head, get(args)), keep);
+            one(BLEND);
             set(context + SAMPLE_MASK, get(args + 1));
             for index in 0..4 {
                 set(context + FACTOR + index,
                     if get(args + 2) == 0 { 1f32.to_bits() } else { get(args + 3 + index) });
             }
         } else if call == DEPTH_STENCIL_STATE {
-            swap(head, context + DEPTH_STATE, named(head, get(args)), keep);
+            one(DEPTH_STATE);
             set(context + STENCIL_REF, get(args + 1));
         } else if call == RASTERIZER_STATE {
-            swap(head, context + RASTERIZER, named(head, get(args)),
-                keeps(head, KEEPS_ALL | KEEPS_RASTERIZER));
+            bind_rasterizer(head, context, next(head));
         } else if call == SET_VIEWPORTS || call == FLOAT_VIEWPORTS {
             let count = get(args);
             if past(0, count, AREAS) {
@@ -580,17 +606,29 @@ pub unsafe extern "C" fn walk(head: u32, context: u32, at: u32, end: u32) -> u32
             }
         } else if call == BUFFER_UNMAP || call == UPDATE {
             let count = get(head + HOSTS);
-            set(head + HOST_LIST + count, at);
+            set(head + HOST_LIST + count * 2, at);
+            set(head + HOST_LIST + count * 2 + 1, next(head));
             set(head + HOSTS, count + 1);
-        } else if call != CLEAR_TARGET && call != CLEAR_DEPTH {
+        } else if call == CLEAR_TARGET || call == CLEAR_DEPTH {
+            taken(head, 1);
+        } else {
             break;
         }
+        set(head + MADE, get(head + MADE) + 1);
         at += length;
     }
     at
 }
 
 // A context's life.
+
+/// So many words of one block into another that does not meet it.
+#[no_mangle]
+pub unsafe extern "C" fn copy(from: u32, to: u32, count: u32) {
+    for word in 0..count {
+        set(to + word, get(from + word));
+    }
+}
 
 /// A fresh context's bindings. Nothing is let go of: `hold_all` first, of one that held any.
 #[no_mangle]
@@ -617,8 +655,8 @@ pub mod layout {
             pub extern "C" fn $name() -> u32 { super::$name }
         )* };
     }
-    told! { HEAD ROWS ROW_COUNT NAMES MASK KEEPS SAID PAST HOSTS LOOSE HOST_LIST LOOSE_LIST ROW
-        HOLDS LIVE RESOURCE MIP LEVELS FIRST COUNT FLAGS WIDTH HEIGHT SAMPLES BLOCK STAGE SHADER BUFFERS
+    told! { HEAD ROWS NAMED TAKEN MADE KEEPS SAID PAST HOSTS LOOSE HOST_LIST LOOSE_LIST ROW
+        HOLDS LIVE RESOURCE MIP LEVELS FIRST COUNT FLAGS WIDTH HEIGHT SAMPLES LISTED_LOOSE BLOCK STAGE SHADER BUFFERS
         WINDOW_FIRST WINDOW_COUNT RESOURCES SAMPLERS LAYOUT VERTICES STRIDES OFFSETS INDICES
         INDEX_FORMAT INDEX_OFFSET TOPOLOGY RASTERIZER TARGETS DEPTH PIXEL_VIEWS COMPUTE_VIEWS BLEND
         FACTOR SAMPLE_MASK DEPTH_STATE STENCIL_REF STREAMED STREAMED_OFFSETS PREDICATE

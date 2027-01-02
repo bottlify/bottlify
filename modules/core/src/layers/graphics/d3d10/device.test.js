@@ -1742,7 +1742,7 @@ test('an occlusion query counts the samples its draws cover, and none for no dra
     assertFullyReleased(device);
 });
 
-test('a draw where nothing draws looks at what it is counted by, not at all that is bound', ()=>{
+test('a draw where nothing draws looks at no object that is bound', ()=>{
     // The engine's side of a worker that draws: each look reads a count in the program's memory,
     // and every slot was looked at before every draw.
     const device = createDevice();
@@ -1773,7 +1773,7 @@ test('a draw where nothing draws looks at what it is counted by, not at all that
     device.Draw(4, 0);
     device.DrawIndexed(6, 0, 0);
     device.DrawAuto();
-    assert.ok(looks > 0 && looks <= 2 * 5, `${looks} looks for three draws`);
+    assert.equal(looks, 0, 'what a draw is counted by is known without a look');
     for (const object of [...views, texture, ...bound])
     {
         object?.release();
@@ -3153,7 +3153,7 @@ test('D3D11 retains private interfaces through replay and swaps until the last b
     const first = makeState();
     const second = makeState();
     device.SwapDeviceContextState(first, null);
-    const layout = attachCom({ bound: 0 }, { interfaces: [] });
+    const layout = attachCom({}, { interfaces: [] });
     layout.SetPrivateDataInterface('held', owner);
     device.IASetInputLayout(layout);
     assert.equal(layout.release(), 0);

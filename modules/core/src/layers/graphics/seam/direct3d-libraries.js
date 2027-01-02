@@ -70,7 +70,7 @@ const DEVICE_VTABLE_COPY = 'D3D9DeviceVtable';
 /** @param {import('./library-services.js').LibraryServices} services */
 export function createDirect3DLibraries(services){
     const { graphics, memory, publisher, publishInterface, screen, gdi, present, flipQueued,
-        callGuest, moduleExportAddress, processHeapAllocate, currentThread, scratch, scratches,
+        callGuest, moduleExportAddress, processHeapAllocate, currentThread, scratch,
         render, allocate, free, allocateCode, divergence, cursor, placeCursor, cursorAt, resolution,
         windowClientSize, windowExists, windowShown, windowClient, gamma, deactivated,
         deactivations, now, waitUntil, presented, refresh, onModeSet, phases, ringBytes, guestTraps,
@@ -239,7 +239,7 @@ export function createDirect3DLibraries(services){
     }));
     const ddraw = once(()=>createDirectDrawSeam({
         publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,
-        scratches, privateHeap,
+        privateHeap,
         aroundCall: (call, target, args)=>d3d7().aroundDevices(call, target, args),
         now, schedule, refresh,
         extraInterfaces: [d3d7().interface, ...d3dLegacy().interfaces],

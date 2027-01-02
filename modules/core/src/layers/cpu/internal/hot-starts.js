@@ -22,9 +22,12 @@ const PASSED = 255;
 const LEAST = 64;
 /** Begun again, a count still says that its start ran: a region is formed of code that did. */
 const MET = 1;
-/** Starts that wait, each in the place its address has: one that takes another's sends it back
- * to be hot for the first time. */
-const PLACES = 4096;
+/** Starts that wait, each in one of the places its address has. All a frame comes to once are hot
+ * in one frame and wait for the next time together, tens of thousands in a large game: those that
+ * find no place are hot for the first time again, and have one once the others passed. */
+const PLACES = 1 << 14;
+/** The places a start looks at, one after another. */
+const LOOKS = 4;
 /** The first of a slice's hot starts so many begin the next one ahead, each by so many jumps of the
  * one after it: of a loop's starts the first hot is where a region holds all of it, and a slice
  * begins in the middle of a turn. */
@@ -37,8 +40,10 @@ const WANTED_MOST = 240;
 /**
  * @param {Uint8Array} counts  the interpreter's, by start @param {number} threshold  the count it
  *     first tells of a start at
+ * @param {boolean} [warm]  a start loses its place to none (`warmCode`); else each has the one
+ *     place of the first 4,096, and one that takes another's sends it back to the first time
  */
-export function createHotStarts(counts, threshold){
+export function createHotStarts(counts, threshold, warm = false){
     const mask = counts.length - 1;
     /** By place, the start that waits, the slice it became hot in, and how often it was hot there:
      * 0 where none waits. */
@@ -51,6 +56,31 @@ export function createHotStarts(counts, threshold){
     /** What became hot in an earlier slice than this waits no more. */
     let since = 0;
     let wanted = 1;
+    /** Where a start waits, or is to: its own of the places it looks at, else the first where
+     * none waits any more; -1 where each has one that does, which passes first.
+     * @param {number} address */
+    const placeOf = address=>{
+        const hash = Math.imul(address, 0x9e3779b1);
+        if (!warm)
+        {
+            return hash >>> 20;
+        }
+        const first = hash >>> 18;
+        let free = -1;
+        for (let near = 0; near < LOOKS; near++)
+        {
+            const at = first + near & PLACES - 1;
+            if (times[at] > 0 && starts[at] === address >>> 0)
+            {
+                return at;
+            }
+            if (free < 0 && (times[at] === 0 || times[at] === PASSED || slices[at] < since))
+            {
+                free = at;
+            }
+        }
+        return free;
+    };
     return {
         /** Whether a start told hot is a candidate now; else it is counted again from the start.
          * @param {number} address */
@@ -59,7 +89,12 @@ export function createHotStarts(counts, threshold){
             {
                 return true;
             }
-            const at = Math.imul(address, 0x9e3779b1) >>> 20;
+            const at = placeOf(address);
+            if (at < 0)
+            {
+                counts[(address >>> 2) & mask] = MET;
+                return false;
+            }
             const waits = times[at] > 0 && starts[at] === address >>> 0 && slices[at] >= since;
             if (waits && times[at] >= wanted && (slices[at] < slice || times[at] >= AT_WORK - 1))
             {

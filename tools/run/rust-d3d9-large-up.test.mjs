@@ -17,6 +17,7 @@ import { record } from './d3d9-scenes.mjs';
 import { largeScenes } from './d3d9-large-up-scenes.mjs';
 import { paint } from './d3d9-direct-up-scenes.mjs';
 import { GuestSpan } from '../../modules/core/src/layers/graphics/internal/guest-span.js';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -104,7 +105,7 @@ test('the external vertex path accepts only one UP record and exact vertex and i
     const events = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, (/** @type {any[]} */ ...args)=>events.push([m.name, ...args])]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(16, 16), 0);
     const words = new Uint32Array(core.memory.buffer, core.input(), core.capacity()/4);
     words.set(record('SetFVF', 0x44));

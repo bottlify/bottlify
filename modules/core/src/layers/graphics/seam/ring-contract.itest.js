@@ -37,7 +37,7 @@ import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { COMMAND_MIRRORS as MIRRORS_7 } from './d3d7.js';
 import { createDirect3D7 } from '../d3d7/device.js';
 import { DEVICE_IDS as DEVICE_IDS_7 } from '../d3d7/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import {
     DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER, DDSCL_NORMAL,
     DDSD_CAPS, DDSD_HEIGHT, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH,

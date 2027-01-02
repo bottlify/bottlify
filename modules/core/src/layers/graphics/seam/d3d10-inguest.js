@@ -52,9 +52,15 @@ const COMMANDS = 4;
 const COMMAND_BYTES = 8;
 const COMMAND_HEAD = 12;
 const HELD = 5488;
-/** `FLAG_SLOW_PATH` and `HELD_GUEST`. */
+/** `SHADOW.LEFT_HELD`, `LEFT_HOST` and `HELD_WAITED`: how a lock found taken ended. */
+const LEFT_HELD = 5524;
+const LEFT_HOST = 5944;
+const HELD_WAITED = 5948;
+/** `FLAG_SLOW_PATH`, `HELD_GUEST`, `HELD_HOST` and `HELD_TRIES`. */
 const FLAG_SLOW_PATH = 1;
 const HELD_GUEST = 1;
+const HELD_HOST = 2;
+const HELD_TRIES = 1000;
 /** Where a record's arguments begin. */
 const ARGS = 8;
 
@@ -87,6 +93,8 @@ const RS_SET_VIEWPORTS = 30;
 const RS_SET_SCISSOR_RECTS = 31;
 const CLEAR_RENDER_TARGET_VIEW = 35;
 const CLEAR_DEPTH_STENCIL_VIEW = 36;
+const COPY_SUBRESOURCE_REGION = 32;
+const COPY_RESOURCE = 33;
 const UPDATE_SUBRESOURCE = 34;
 /** The ring's record of a buffer's unmap, numbered past the device's slots (`commands.js`). */
 const BUFFER_UNMAP = 98;
@@ -99,8 +107,13 @@ const B_DEVICE = 4;
 const B_CURRENT = 8;
 const B_LENGTH = 12;
 const B_MAPPED = 16;
-const B_FREE = 24;
-const B_STORAGES = 28;
+const B_COUNT = 20;
+const B_STRIDE = 24;
+const B_AT = 28;
+const B_MOVES = 32;
+const B_PLAYED = 36;
+const B_WANTED = 40;
+const B_CHUNKS = 44;
 /** D3D10_MAP_WRITE_DISCARD and _WRITE_NO_OVERWRITE. */
 const WRITE_DISCARD = 4;
 const WRITE_NO_OVERWRITE = 5;
@@ -146,9 +159,60 @@ export function touch({ u32 }, array, bytes){
 }
 
 /**
+ * Takes the device's lock: 1, or 0 where the host holds it, at once, or a routine on another
+ * executor still does after `HELD_TRIES` looks, as `takeHeld` of Direct3D 8 and 9 does
+ * (`routines/assemble.js`). Read before it is exchanged again, so that who waits does not write
+ * over the word of who holds it.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} device
+ * @returns {u32}
+ */
+export function take({ u32, compareExchange }, device){
+    let held = compareExchange(device + HELD, 0, HELD_GUEST);
+    if (held === 0)
+    {
+        return 1;
+    }
+    for (let tries = HELD_TRIES; tries > 0 && held !== HELD_HOST; tries--)
+    {
+        held = u32(device + HELD);
+        if (held === 0)
+        {
+            held = compareExchange(device + HELD, 0, HELD_GUEST);
+            if (held === 0)
+            {
+                return tally({ u32, compareExchange }, (device + HELD_WAITED) >>> 0);
+            }
+        }
+    }
+    const word = (device + (held === HELD_HOST ? LEFT_HOST : LEFT_HELD)) >>> 0;
+    const seen = tally({ u32, compareExchange }, word);
+    return (seen - 1) >>> 0;
+}
+
+/**
+ * One more in a word that routines on other executors count in too: 1.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} word
+ * @returns {u32}
+ */
+export function tally({ u32, compareExchange }, word){
+    let was = u32(word);
+    let seen = compareExchange(word, was, (was + 1) >>> 0);
+    while (seen !== was)
+    {
+        was = seen;
+        seen = compareExchange(word, was, (was + 1) >>> 0);
+    }
+    return 1;
+}
+
+/**
  * Room for a record of `length` bytes in the ring of the device whose block
  * is `block`, with the device's lock taken: its address, or 0 -- no block,
- * no ring, the host's flag, the lock held elsewhere, no room -- and then
+ * no ring, the host's flag, the lock held for long, no room -- and then
  * nothing was taken.
  *
  * @guestCode stdcall
@@ -161,7 +225,7 @@ export function reserve({ u32, compareExchange }, block, length){
     {
         return 0;
     }
-    if (compareExchange(block + HELD, 0, HELD_GUEST) !== 0)
+    if (take({ u32, compareExchange }, block) === 0)
     {
         return 0;
     }
@@ -1008,10 +1072,65 @@ export function ClearDepthStencilView({ u32, setU32, compareExchange, host, poin
 }
 
 /**
+ * void CopyResource(this, ID3D10Resource *to, ID3D10Resource *from).
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} to @param {u32} from
+ * @returns {u32}
+ */
+export function CopyResource({ u32, setU32, compareExchange, host, pointerBytes }, self, to, from){
+    const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), ARGS + 8);
+    if (record === 0)
+    {
+        return host();
+    }
+    setU32(record + ARGS, to);
+    setU32(record + ARGS + 4, from);
+    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record, COPY_RESOURCE,
+        ARGS + 8);
+}
+
+/**
+ * void CopySubresourceRegion(this, ID3D10Resource *to, UINT into, UINT x, UINT y, UINT z,
+ *     ID3D10Resource *from, UINT of, const D3D10_BOX *box): whether there is a box, and its six
+ * words after the arguments.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} to @param {u32} into @param {u32} x
+ * @param {u32} y @param {u32} z @param {u32} from @param {u32} of @param {ptr} box
+ * @returns {u32}
+ */
+export function CopySubresourceRegion({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    to, into, x, y, z, from, of, box)
+{
+    const boxed = box !== 0 ? 24 : 0;
+    const record = touch({ u32 }, box, boxed) !== 0 ? 0
+        : reserve({ u32, compareExchange }, u32(self + pointerBytes), (ARGS + 32 + boxed) >>> 0);
+    if (record === 0)
+    {
+        return host();
+    }
+    setU32(record + ARGS, to);
+    setU32(record + ARGS + 4, into);
+    setU32(record + ARGS + 8, x);
+    setU32(record + ARGS + 12, y);
+    setU32(record + ARGS + 16, z);
+    setU32(record + ARGS + 20, from);
+    setU32(record + ARGS + 24, of);
+    setU32(record + ARGS + 28, boxed);
+    for (let at = 0; at < boxed; at += 4)
+    {
+        setU32(record + ARGS + 32 + at, u32(box + at));
+    }
+    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
+        COPY_SUBRESOURCE_REGION, (ARGS + 32 + boxed) >>> 0);
+}
+
+/**
  * HRESULT ID3D10Buffer::Map(this, D3D10_MAP, UINT flags, void **data), for a
  * dynamic buffer whose bytes live in guest memory: NO_OVERWRITE hands out the
- * storage the buffer is on; DISCARD moves it onto a storage the host has
- * let go of (`B_FREE`), whose bytes no unmap in the ring still names. Every
+ * storage the buffer is on; DISCARD moves it onto the next of its storages,
+ * which go round, where no unmap in the ring still names it. Every
  * other map, a buffer mapped already, and a DISCARD with no storage free are
  * the host's.
  *
@@ -1092,24 +1211,41 @@ export function mapStorage({ u32, setU32, compareExchange, pointerBytes }, buffe
     }
     const device = u32(block + B_DEVICE);
     if (device === 0 || (u32(device) & FLAG_SLOW_PATH) !== 0
-        || compareExchange(device + HELD, 0, HELD_GUEST) !== 0)
+        || take({ u32, compareExchange }, device) === 0)
     {
         return 0;
     }
-    const free = u32(block + B_FREE);
-    if (type === WRITE_DISCARD && free === 0 && letGo({ compareExchange }, device) !== 0)
+    const moves = u32(block + B_MOVES);
+    const count = u32(block + B_COUNT);
+    // The storages left and not played yet are the ones behind: all but the one it is on, and
+    // the next is the oldest of them.
+    if (type === WRITE_DISCARD && ((moves - u32(block + B_PLAYED) + 1) >>> 0) >= count
+        && (tally({ u32, compareExchange }, (block + B_WANTED) >>> 0)
+            & letGo({ compareExchange }, device)) !== 0)
     {
         return 0;
     }
     if (type === WRITE_DISCARD)
     {
-        let index = 0;
-        while (((free >>> index) & 1) === 0)
+        let at = (u32(block + B_AT) + 1) >>> 0;
+        if (at >= count)
         {
-            index++;
+            at = 0;
         }
-        setU32(block + B_FREE, (free & ~(1 << index)) >>> 0);
-        setU32(block + B_CURRENT, u32(block + B_STORAGES + index * 4));
+        let next = (u32(block + B_CURRENT) + u32(block + B_STRIDE)) >>> 0;
+        if ((at & (at - 1)) === 0)
+        {
+            // The first of a chunk: of the n-th, from 1 on, number 2^(n-1).
+            let chunk = 0;
+            while ((at >>> chunk) !== 0)
+            {
+                chunk++;
+            }
+            next = u32(block + B_CHUNKS + chunk * 4);
+        }
+        setU32(block + B_AT, at);
+        setU32(block + B_CURRENT, next);
+        setU32(block + B_MOVES, (moves + 1) >>> 0);
     }
     setU32(block + B_MAPPED, type);
     const storage = u32(block + B_CURRENT);

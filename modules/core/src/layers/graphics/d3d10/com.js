@@ -347,6 +347,21 @@ export class ComObject {
     drawnGone = null;
     /** @type {((object: any) => void) | null} */
     drawnAgain = null;
+    /** How often contexts bind it: those that keep their bindings as objects here, and those that
+     * keep them by numbers in `boundIn`, `boundAs` its own there (`bound.js`). */
+    boundHere = 0;
+    boundAs = 0;
+    /** @type {{ holdsOf: (number: number) => number, gone: (object: any) => void,
+     *     again: (object: any) => void } | null} */
+    boundIn = null;
+
+    get bound(){
+        return this.boundHere + (this.boundIn === null ? 0 : this.boundIn.holdsOf(this.boundAs));
+    }
+    set bound(count){
+        this.boundHere = count - (this.boundIn === null ? 0
+            : this.boundIn.holdsOf(this.boundAs));
+    }
 
     get refCount(){
         return this[COM].counter.value;
@@ -384,6 +399,7 @@ export class ComObject {
             data?.clear();
             options.onGone?.(this);
             this.drawnGone?.(this);
+            this.boundIn?.gone(this);
         }
     }
 
@@ -400,6 +416,7 @@ export class ComObject {
         {
             options.onFirstRef?.(this);
             this.drawnAgain?.(this);
+            this.boundIn?.again(this);
         }
         return now;
     }
@@ -487,6 +504,9 @@ export function attachCom(target, options){
         object.drawnAs = 0;
         object.drawnGone = null;
         object.drawnAgain = null;
+        object.boundHere = 0;
+        object.boundAs = 0;
+        object.boundIn = null;
     }
     Object.defineProperty(object, COM, { value: new ComState(object, options) });
     if (!options.implicit)

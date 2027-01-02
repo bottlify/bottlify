@@ -18,6 +18,7 @@ await import('./stores-away.itest.js');
 await import('./left-behind.itest.js');
 await import('./thread-ended.itest.js');
 await import('./far-memory.itest.js');
+await import('./multi-draw.itest.js');
 
 const { begin, side, VERTICES } = await import('./two-sides.fixture.js');
 const { GL } = await import('./constants.js');

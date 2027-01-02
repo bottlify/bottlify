@@ -30,11 +30,10 @@ import {
     D3D11_DEVICE_CONTEXT, DXGI_ERROR_INVALID_CALL, E_OUTOFMEMORY, E_UNEXPECTED, IID, S_OK,
 } from '../d3d10/constants.js';
 import { attachCom } from '../d3d10/com.js';
-import { bindingsOf, copyPipeline, createPipelineState } from '../d3d10/pipeline.js';
 
 /**
  * The calls a context makes on the pipeline and its resources, past the
- * bindings' own setters and getters (`pipeline.js`): what an immediate
+ * bindings' own setters and getters (`d3d10/bound.js`): what an immediate
  * context hands to the device and a deferred one records.
  */
 const CONTEXT_COMMANDS = Object.freeze([
@@ -49,11 +48,6 @@ const CONTEXT_COMMANDS = Object.freeze([
     'WriteMapped',
 ]);
 
-/** The pipeline's methods, by name: setters and getters both. */
-const PIPELINE_METHODS = Object.freeze(Object.keys(createPipelineState({
-    diverge: ()=>{},
-}).methods));
-
 /** @param {string} name */
 const isGetter = name=>/^(?:[A-Z]{2})?Get/.test(name);
 
@@ -62,8 +56,18 @@ const isGetter = name=>/^(?:[A-Z]{2})?Get/.test(name);
  * @property {() => any} device  the device the context belongs to
  * @property {() => void} retainDevice
  * @property {() => void} releaseDevice
- * @property {(detail: string) => void} diverge
  * @property {(name: string, length: number) => ListBlock} [holds]
+ * @property {() => ContextState} state  a context's bindings, fresh
+ * @property {readonly string[]} methods  what the device answers of its own
+ */
+
+/**
+ * What a context has bound (`d3d10/bound.js`). A copy or another's bindings are its own to read.
+ *
+ * @typedef {{ methods: Record<string, any>, clear: () => void, copy: () => any,
+ *     dropCopy: (copied: any) => void, restore: (copied: any) => void,
+ *     exchange: (next: any) => any, letGo: (kept: any) => void,
+ *     dispose: () => void }} ContextState
  */
 
 /**
@@ -104,7 +108,8 @@ export function createImmediateContext(services){
      * (`SwapDeviceContextState`): Direct3D 11's calls are ignored, and its
      * getters see nothing bound.
      */
-    const ignored = createPipelineState({ diverge: ()=>{} }).methods;
+    /** @type {Record<string, any> | null} */
+    let ignored = null;
     /**
      * Under Direct3D 10's state a getter answers nothing bound -- but for the
      * pixel stage's samplers, which Windows leaves unwritten
@@ -114,12 +119,12 @@ export function createImmediateContext(services){
      */
     const forward = name=>(/** @type {any[]} */ ...args)=>(device().drawsAsTen?.()
         ? (isGetter(name) && name !== 'PSGetSamplers'
-            ? /** @type {any} */ (ignored)[name]?.(...args) : undefined)
+            ? (ignored ??= services.state().methods)[name]?.(...args) : undefined)
         : device()[name](...args));
     /** A call the context state does not decide about. @param {string} name */
     const always = name=>(/** @type {any[]} */ ...args)=>device()[name](...args);
     return attachCom({
-        ...Object.fromEntries([...PIPELINE_METHODS, ...CONTEXT_COMMANDS]
+        ...Object.fromEntries([...services.methods, ...CONTEXT_COMMANDS]
             .map(name=>[name, forward(name)])),
         ...Object.fromEntries(['Enter', 'Leave', 'SetMultithreadProtected',
             'GetMultithreadProtected', 'SwapDeviceContextState']
@@ -189,16 +194,13 @@ class CommandBatch {
     };
 
     /**
-     * @param {ContextServices['holds']} holds
-     * @param {import('../d3d10/pipeline.js').Pipeline | null} [start]
+     * @param {ContextServices['holds']} holds @param {ContextState} state
+     * @param {any} [start]  a copy of the state's bindings, the batch's to drop
      */
-    constructor(holds, start = null){
+    constructor(holds, state, start = null){
         this.holds = holds;
+        this.state = state;
         this.start = start;
-        if (start)
-        {
-            bindingsOf(start).forEach(object=>object.addRef());
-        }
     }
 
     /** @param {number} length */
@@ -316,7 +318,7 @@ class CommandBatch {
         this.calls.length = 0;
         if (this.start)
         {
-            bindingsOf(this.start).forEach(object=>object.release());
+            this.state.dropCopy(this.start);
             this.start = null;
         }
     }
@@ -355,15 +357,14 @@ function createCommandList(services, batch){
  * @param {ContextServices} services @param {number} flags
  */
 export function createDeferredContext(services, flags){
-    const state = createPipelineState({ diverge: services.diverge, keepsBound: true });
-    let batch = new CommandBatch(services.holds);
+    const state = services.state();
+    let batch = new CommandBatch(services.holds, state);
     /** @param {string} name @param {any[]} args */
     const record = (name, args)=>batch.record(name, args);
     /** @type {Record<string, Function>} */
     const setters = {};
-    for (const name of PIPELINE_METHODS)
+    for (const [name, method] of Object.entries(state.methods))
     {
-        const method = /** @type {Record<string, Function>} */ (state.methods)[name];
         setters[name] = isGetter(name)
             ? method
             : (/** @type {any[]} */ ...args)=>{
@@ -431,8 +432,8 @@ export function createDeferredContext(services, flags){
          */
         FinishCommandList(restore, out){
             const finished = batch;
-            const start = restore ? copyPipeline(state.capture()) : null;
-            batch = new CommandBatch(services.holds, start);
+            const start = restore ? state.copy() : null;
+            batch = new CommandBatch(services.holds, state, start);
             if (!restore)
             {
                 state.clear();
@@ -470,7 +471,7 @@ export function createDeferredContext(services, flags){
             IID.ID3DUserDefinedAnnotation],
         onFirstRef: services.retainDevice,
         onLastRef: ()=>{
-            state.clear();
+            state.dispose();
             batch.dispose();
             services.releaseDevice();
         },

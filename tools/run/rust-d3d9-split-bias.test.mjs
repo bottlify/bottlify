@@ -13,6 +13,7 @@ import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/command
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { splitBiasScenes } from './d3d9-split-bias-scenes.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -106,7 +107,7 @@ function deferred(){
         const state = new Uint32Array(core.memory.buffer, args[20], 64);
         draws.push([args[2], state[59], state[62], args.at(-1)]);
     };
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(edge, edge), 0);
     core.lazy_buffers(1);
     /** @param {...any} calls */

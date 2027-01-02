@@ -13,6 +13,7 @@ import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/command
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { xyzbScenes } from './d3d9-xyzb-scenes.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -92,7 +93,7 @@ test('reject invalid fixed beta layouts, short strides, bad indices and active b
     const events = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>events.push(m.name)]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(edge, edge), 0);
     /** @param {...any} calls */
     const send = (...calls)=>{

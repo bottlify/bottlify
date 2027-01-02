@@ -36,9 +36,7 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  Direct3D 7 to 9's and OpenGL's are in Rust; for
-  Direct3D 10 and 11 the same one with its shaders translated in Rust, or their core in Rust whole,
-  `d3d10-core`, where asked) and
+  Direct3D 7 to 9's, Direct3D 10 and 11's and OpenGL's are in Rust) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -243,10 +241,11 @@ flowchart TB
   one the cache has no room for as that one does. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
-  DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it
-  converted to the destination's format, a DXTn source's texels and the row it builds - each a
-  scratch held in the run's cache (`ddraw/blit.js` `blitRooms`, `cache/scratch.js`): a program
-  that blits its whole screen every frame grows them once. The WebGPU backend's copy of its
+  DirectDraw blit goes over the program's memory in place, each surface where its rows lie, by the
+  crate that keeps every surface of the process
+  (`d3d-device-rust`, `ddraw/table.js`); a surface whose pages are apart or away goes
+  by a copy of its rows and back, and a copy over itself or into DXTn blocks has a room to work in:
+  three scratches held in the run's cache. The WebGPU backend's copy of its
   uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), in
   pages of 1 MiB, as many as a frame needs and a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
@@ -409,12 +408,16 @@ flowchart TB
   With a graphics worker the engine's own device makes no call of the ring that only sets a render,
   stage or sampler state, a matrix or shader constants: it lays the values down in the ring's order
   and makes one call a state when something there may read them, a getter that reaches the host, a
-  state block, a reset (`d3d8/owed-states.js`). The states a draw reads there, the fill and shade
+  state block, a reset (`d3d8/owed-states.js`). What a Direct3D 9 device is set to, and the state
+  blocks of it, lie in the run's memory and are answered by the crate (`d3d9/values-in-crate.js`,
+  A392); the worker's device keeps of a block only the calls it is made of, its core the values
+  (`d3d9-core/live/block-values.mjs`). The states a draw reads there, the fill and shade
   modes and the scissor's switch, are set at once; textures, which no draw reads there, are bound
   once at the end of a run of the ring, as no Release of the program's comes within one.
   A routine that finds the device's lock held by another routine looks at it again for up to some
   two microseconds and then goes to the host; held by the host, which may be playing the ring, it
   goes there at once. The report counts the three apart (`left.held`, `left.host`, `left.waited`).
+  Direct3D 10's and 11's routines do the same.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

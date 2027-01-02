@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { copyPipeline, createPipelineState } from './pipeline.js';
+import { createPipelineState } from './pipeline.fixture.js';
 import { SLOT_CALLS, pastSlots } from './slot-calls.js';
 
 test('a resource bound as a target is no stage\'s shader resource, as the runtime forces', ()=>{
@@ -124,7 +124,7 @@ for (const keepsBound of [true, false])
                 // A command list: the bindings put away, others in their place, and back.
                 ()=>next(3) === 0 && kept.push(state.exchange(next(2) === 0 || kept.length === 0
                     ? null : kept.pop())),
-                ()=>next(3) === 0 && state.restore(copyPipeline(state.capture())),
+                ()=>next(3) === 0 && state.restore(state.pipeline),
             ];
             for (let step = 0; step < 300; step++)
             {

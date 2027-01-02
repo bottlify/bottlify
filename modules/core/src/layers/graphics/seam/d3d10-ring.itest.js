@@ -536,9 +536,14 @@ async function play(seed, steps, guestCode, worker, bits, live){
         0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
-    const sampled = make('CreateShaderResourceView', [make('CreateTexture2D', [{ words: [4, 4, 1,
+    const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
-        0] }, 0, 'out']), 0, 'out']);
+        0] }, 0, 'out']);
+    const sampled = make('CreateShaderResourceView', [texels, 0, 'out']);
+    const staging = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.STAGING, 0,
+        D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
+    const moved = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.DYNAMIC,
+        D3D10_BIND.VERTEX_BUFFER, D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
     // A depth texture of the target's size and a view of it.
     const depthTexture = make('CreateTexture2D', [{ words: [16, 16, 1, 1,
         DXGI_FORMAT.D24_UNORM_S8_UINT, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.DEPTH_STENCIL, 0,
@@ -709,8 +714,29 @@ async function play(seed, steps, guestCode, worker, bits, live){
             named: [dynamic, fixed, constants, updated], samplers,
             samplerWords: [0x15, 1, 1, 1, 0, 1, 8, 0, 0, 0, 0, 0, floatWord(1000)],
             bufferWords: [16, D3D10_USAGE.DEFAULT, D3D10_BIND.CONSTANT_BUFFER, 0, 0] }),
+        copies: ()=>copies(device, pick, { moved, fixed, staging, drawn, texels },
+            (on, type, write)=>{
+                call(on, 'buffer', 'Map', [type, 0, 'out']);
+                write(m);
+                call(on, 'buffer', 'Unmap');
+            }),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
+        },
+        constants: ()=>{
+            // A frame's: one small buffer, other constants for each draw, more of them than
+            // it had storages for when it came.
+            bindWhole(device, { vs, ps: pixel[1], layout, vertices: fixed, indices, target,
+                viewport: [0, 0, 16, 16, floatWord(0), floatWord(1)] });
+            device('PSSetConstantBuffers', [0, 1, { pointers: [constants] }]);
+            for (let left = 20 + pick.below(60); left > 0; left--)
+            {
+                call(constants, 'buffer', 'Map', [D3D10_MAP.WRITE_DISCARD, 0, 'out']);
+                m.writeBytes(m.readU32(OUT), new Uint8Array(Float32Array.from([pick.float(),
+                    pick.float(), pick.float(), 1]).buffer));
+                call(constants, 'buffer', 'Unmap');
+                device('Draw', [3, pick.below(VERTICES - 3)]);
+            }
         },
     };
     const names = /** @type {(keyof typeof actions)[]} */ (Object.keys(actions));
@@ -722,7 +748,7 @@ async function play(seed, steps, guestCode, worker, bits, live){
     await idle(m.gpu);
     return { answers, reads: m.reads, drawn: clearsAsSeen()(m.drawn()),
         trapped, trappedBy, carried, inGuest,
-        resourcesTrapped };
+        resourcesTrapped, maps: m.libraries.diagnostics().direct3d10.rings?.[0]?.maps };
 }
 
 for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
@@ -746,6 +772,8 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
         assert.ok(ring.trapped < traps.trapped / 4, `the ring carried the calls (${ring.trapped}`
             + ` of ${traps.trapped} trapped: ${JSON.stringify([...ring.trappedBy])})`);
         assert.ok(traps.resourcesTrapped > 0, 'shader resources were bound');
+        assert.ok(ring.maps.storages > 40, `the turn went round: ${JSON.stringify(ring.maps)}`);
+        assert.equal(ring.maps.capped, 0, 'no small buffer meets the cap');
         assert.equal(ring.resourcesTrapped, 0, 'every stage\'s 128 resources go in the ring');
         assert.deepEqual(ring.answers, traps.answers, 'every answer, through the ring');
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
@@ -846,8 +874,8 @@ WIDTHS.forEach(bits=>test(`Direct3D 10 at ${bits} bits: a buffer the guest maps 
     for (let round = 0; round < 12; round++)
     {
         let traps = 0;
-        // Eight maps in a frame, then a call of the host's, which plays the ring.
-        for (let map = 0; map < 8; map++)
+        // Two hundred maps in a frame, then a call of the host's, which plays the ring.
+        for (let map = 0; map < 200; map++)
         {
             const answer = m.run({ on: dynamic, kind: 'buffer', method: 'Map',
                 args: [D3D10_MAP.WRITE_DISCARD, 0, 'out'] }, false);
@@ -859,14 +887,81 @@ WIDTHS.forEach(bits=>test(`Direct3D 10 at ${bits} bits: a buffer the guest maps 
         trapped.push(traps);
     }
     // A buffer of a storage traps every DISCARD it cannot move off; the host
-    // gives it one more each time, and a frame's eight then fit.
-    assert.ok(trapped[0] > 0, `the first maps trapped: ${trapped}`);
+    // gives it as many more as it has each time, and a frame's then fit.
+    assert.equal(trapped.reduce((sum, count)=>sum + count, 0), 8,
+        `each doubles them, to 256: ${trapped}`);
     assert.deepEqual(trapped.slice(-4), [0, 0, 0, 0], `none trapped in the end: ${trapped}`);
     // The ring says why: every trapped DISCARD found no storage free and was given one.
     const [ring] = m.libraries.diagnostics().direct3d10.rings;
     assert.equal(ring.maps.added, trapped.reduce((sum, count)=>sum + count, 0));
     assert.ok(ring.syncs >= 12, `the ring was played at each host call: ${ring.syncs}`);
 }));
+
+WIDTHS.forEach(bits=>[undefined, rustLive].forEach(live=>test(`Direct3D 10 at ${bits} bits: the`
+    + ` storages of a buffer go back with it, drawn elsewhere by ${live ? 'the core'
+        : 'the JavaScript'}`, async()=>{
+    const m = await machine(true, true, { bits, live });
+    const create = ()=>/** @type {string} */ (m.run({ on: '#0', kind: 'device',
+        method: 'CreateBuffer', args: [{ words: [400, D3D10_USAGE.DYNAMIC,
+            D3D10_BIND.CONSTANT_BUFFER, D3D10_CPU_ACCESS.WRITE, 0] }, 0, 'out'] }, true).out);
+    /** @param {string} on @param {string} method @param {Given[]} [args] */
+    const buffer = (on, method, args = [])=>m.run({ on, kind: 'buffer', method, args }, false);
+    // What the device keeps for its first buffer stays: the second's own is counted.
+    buffer(create(), 'Release');
+    const before = m.heap.held();
+    const one = create();
+    for (let map = 0; map < 100; map++)
+    {
+        buffer(one, 'Map', [D3D10_MAP.WRITE_DISCARD, 0, 'out']);
+        buffer(one, 'Unmap');
+    }
+    assert.ok(m.heap.held() >= before + 64 * 400, 'a storage for most of them');
+    assert.equal(buffer(one, 'Release').eax, 0);
+    await idle(m.gpu);
+    m.run({ on: '#0', kind: 'device', method: 'IAGetPrimitiveTopology', args: ['out'] }, false);
+    assert.equal(m.heap.held(), before, 'nothing of it is left');
+    assert.deepEqual(m.heap.writtenFreed(), []);
+})));
+
+/**
+ * Copies as programs make them: what was written into a staging buffer moved into one that is drawn
+ * from, a few vertices at a time, and the staging written over after; a dynamic one's, whole or in
+ * part, and it DISCARDed after; texels of a target; and those the device makes nothing of.
+ *
+ * @param {(method: string, args: Given[]) => any} call  of the device or its context
+ * @param {ReturnType<typeof random>} pick
+ * @param {Record<'moved' | 'fixed' | 'staging' | 'drawn' | 'texels', string>} of
+ * @param {(buffer: string, type: number, write: (m: { readU32: (at: number) => number,
+ *     writeBytes: (at: number, bytes: Uint8Array) => void }) => void) => void} mapped
+ *     maps a buffer, has it written, and unmaps it
+ */
+function copies(call, pick, { moved, fixed, staging, drawn, texels }, mapped){
+    /** @param {number} count */
+    const bytes = count=>new Uint8Array(Float32Array.from({ length: count * STRIDE / 4 },
+        ()=>pick.float()).buffer);
+    /** @param {number} from @param {number} to */
+    const box = (from, to)=>({ words: [from * STRIDE, 0, 0, to * STRIDE, 1, 1] });
+    for (let times = 1 + pick.below(4); times > 0; times--)
+    {
+        const count = 1 + pick.below(8);
+        const from = pick.below(VERTICES - count);
+        mapped(staging, D3D10_MAP.WRITE, m=>m.writeBytes(m.readU32(OUT) + from * STRIDE,
+            bytes(count)));
+        call('CopySubresourceRegion', [fixed, 0, pick.below(VERTICES - count) * STRIDE, 0, 0,
+            staging, 0, box(from, from + count)]);
+    }
+    for (let times = 1 + pick.below(3); times > 0; times--)
+    {
+        mapped(moved, D3D10_MAP.WRITE_DISCARD, m=>m.writeBytes(m.readU32(OUT), bytes(VERTICES)));
+        const some = pick.below(VERTICES - 4);
+        pick.below(3) === 0 ? call('CopyResource', [fixed, moved])
+            : call('CopySubresourceRegion', [fixed, 0, some * STRIDE, 0, 0, moved, 0,
+                box(some, some + 4)]);
+    }
+    call('CopySubresourceRegion', [texels, 0, 1, 1, 0, drawn, 0, { words: [4, 4, 0, 7, 7, 1] }]);
+    call('CopyResource', [pick.pick([fixed, texels]), pick.pick([0, fixed])]);
+    call('CopySubresourceRegion', [fixed, 0, 0, 0, 0, staging, 0, box(4, pick.below(4))]);
+}
 
 /** The routines Direct3D 11's immediate context runs in the guest. */
 const CARRIED11 = new Set(Object.values(CONTEXT_RING));
@@ -940,9 +1035,14 @@ async function play11(seed, steps, guestCode, worker, bits, live){
         0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
-    const sampled = make('CreateShaderResourceView', [make('CreateTexture2D', [{ words: [4, 4, 1,
+    const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
-        0] }, 0, 'out']), 0, 'out']);
+        0] }, 0, 'out']);
+    const sampled = make('CreateShaderResourceView', [texels, 0, 'out']);
+    const staging = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.STAGING, 0,
+        D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
+    const moved = make('CreateBuffer', [{ words: [VERTICES * STRIDE, D3D10_USAGE.DYNAMIC,
+        D3D10_BIND.VERTEX_BUFFER, D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0, 'out']);
     const depthTexture = make('CreateTexture2D', [{ words: [16, 16, 1, 1,
         DXGI_FORMAT.D24_UNORM_S8_UINT, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.DEPTH_STENCIL, 0,
         0] }, 0, 'out']);
@@ -1111,6 +1211,12 @@ async function play11(seed, steps, guestCode, worker, bits, live){
             named: [dynamic, fixed, constants, updated], samplers,
             samplerWords: [0x15, 1, 1, 1, 0, 1, 8, 0, 0, 0, 0, 0, floatWord(1000)],
             bufferWords: [16, D3D10_USAGE.DEFAULT, D3D10_BIND.CONSTANT_BUFFER, 0, 0, 0] }),
+        copies: ()=>copies(context, pick, { moved, fixed, staging, drawn, texels },
+            (on, type, write)=>{
+                context('Map', [on, 0, type, 0, 'out']);
+                write(m);
+                context('Unmap', [on, 0]);
+            }),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },

@@ -47,23 +47,13 @@ extern "C" {
         bindings: *const Bindings,
     );
     fn draw(
-        key: u32,
+        words: *const DrawWords,
         stride: u32,
         vertex: usize,
         index: usize,
         format: u32,
         count: usize,
         uniform: usize,
-        vx: u32,
-        vy: u32,
-        vw: u32,
-        vh: u32,
-        near: f32,
-        far: f32,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
         high: usize,
         vs: u32,
         ps: u32,
@@ -99,6 +89,17 @@ extern "C" {
         bindings: *const Bindings,
     );
     fn submit();
+}
+
+/// What of a draw is no small integer, read in place by `adapter.mjs` (`DRAW_WORDS`): as arguments
+/// a fraction, and a word past 2^30, were each an object of the collector's.
+#[repr(C)]
+struct DrawWords {
+    key: u32,
+    view: [u32; 4],
+    near: f32,
+    far: f32,
+    scissor: [u32; 4],
 }
 
 const BLIT: &[u8] = include_bytes!("blit.wgsl");
@@ -587,23 +588,19 @@ impl Op {
                 let far = f32::from_bits(f);
                 let far = if far > near { far } else { (near as f64 + 0.001) as f32 };
                 draw(
-                    key,
+                    &DrawWords {
+                        key,
+                        view: [vx, vy, vw, vh],
+                        near: near.clamp(0., 1.),
+                        far: far.clamp(0., 1.),
+                        scissor: [x, y, r - x, b - y],
+                    },
                     stride,
                     vertex,
                     index,
                     format,
                     count,
                     uniform,
-                    vx,
-                    vy,
-                    vw,
-                    vh,
-                    near.clamp(0., 1.),
-                    far.clamp(0., 1.),
-                    x,
-                    y,
-                    r - x,
-                    b - y,
                     high,
                     vs,
                     ps,

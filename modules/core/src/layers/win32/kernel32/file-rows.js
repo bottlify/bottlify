@@ -36,13 +36,21 @@ const LONGEST = LARGE_BYTES / 2;
  * never does. One is kept by its address, its lowest bit said for a large one. */
 const LEFT_TO_READERS = 4;
 export const WINDOW_BYTES = 16384;
+/**
+ * How many reads of an open one thread makes, and no other, before its seeks alone are the guest's.
+ * Of an open that threads share they stay the host's as its reads are: between a seek that waits
+ * for nothing and a read that does, another thread's seek fits nearly always, and on Windows
+ * hardly ever.
+ */
+export const READS_BY_ONE = 16;
 /** FILE_NO_INTERMEDIATE_BUFFERING, of a handle's mode. */
 const UNBUFFERED = 0x8;
 
 /** @typedef {{ key?: string, path?: string }} Node  the volume's record of an open file */
 /** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
  *     mode?: number, terms?: { shareWrite?: boolean }, sharesPointer?: boolean,
- *     window?: { leave: (file: any) => void } | null }} File */
+ *     window?: { leave: (file: any) => void } | null, reader?: number, readsByOne?: number }} File
+ *     `reader`: the thread that last read it, and how many reads it made, no other having read */
 /** @typedef {{ at: number, window: number, room: number, left: number[], file: File | null,
  *     key: string, base: number,
  *     length: number, given: boolean, allowed: boolean, follows: boolean, used: number,
@@ -81,13 +89,13 @@ const keyOf = node=>node.key ?? node.path ?? '';
 /** @typedef {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
  *     changes?: () => Changes | null,
  *     compareExchange: (address: number, expected: number, value: number) => number,
- *     allocate: (bytes: number) => number,
+ *     allocate: (bytes: number) => number, reader?: () => number,
  *     giveWord: (handle: number, address: number) => number | null,
  *     copy: (to: number, from: number, length: number) => void }} RowsHost
  */
 /** @param {RowsHost} host */
 export function createFileRows({ guest, compareExchange, allocate, files, copy, giveWord, alone,
-    changes: lend = ()=>null })
+    changes: lend = ()=>null, reader = ()=>0 })
 {
     /** @type {Row[] | null} */
     let rows = null;
@@ -323,6 +331,11 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             {
                 row.allowed = false;
             }
+            const by = reader();
+            // Once another thread has read it, it is not one's again.
+            file.readsByOne = file.reader === undefined || file.reader === by
+                ? (file.readsByOne ?? 0) + 1 : -Infinity;
+            file.reader = by;
             if (count === 0)
             {
                 return -1;
@@ -380,7 +393,8 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         },
         /**
          * The open's next reads are the guest's, from its file pointer on, where a window has it;
-         * where none has, its seeks alone.
+         * where none has, its seeks alone, unless threads share it (`READS_BY_ONE`).
+         *
          * @param {number} handle @param {File} file
          */
         give(handle, file){
@@ -392,6 +406,10 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             }
             if (row.length === 0 || position < row.base || position > row.base + row.length)
             {
+                if ((file.readsByOne ?? 0) < READS_BY_ONE)
+                {
+                    return;
+                }
                 row.length = 0;
                 row.base = position;
                 lookAt(row, file.node);

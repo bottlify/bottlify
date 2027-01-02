@@ -5,85 +5,136 @@
 
 use super::owned::take_held;
 use super::posts::{
-    shared, COUNT, EVENTS, EVENT_TAG, FIRST_SPAN, FROM, HANDLED, HANDLES, LOCKED_BY, PLACES, SEMAPHORES,
+    self,
+    shared, COUNT, EVENTS, EVENT_TAG, FIRST_SPAN, FROM, HANDLED, HANDLES, LOCKED_BY, MUTEX_TAG, PLACES,
+    SEMAPHORES,
     SEMAPHORE_TAG, TABLES,
 };
 use super::waits::{
     join, leave, ready_at, ALL, ASLEEP, ENDED, HANDED, LINK, LINKS, LINKS_INSIDE, OBJECT, PLACED, RUNG,
-    SLEEPS, TAKEN, WOKEN,
+    SLEEPS, STATE, TAKEN, WOKEN,
 };
 use super::{get, lock, set, unlink};
 use core::sync::atomic::Ordering::SeqCst;
 
-/// The object's place and its kind's row and word, by its handle: nothing where it has no word, or
-/// nobody waited for it yet and it has no place.
-unsafe fn named(tables: u32, handle: u32) -> Option<(u32, u32, u32)> {
+/// Why a wait is the process's to answer, for a report: its thread is not to sleep here, or was
+/// ended; it asks and does not wait; it is for a mutex, for something without
+/// a word, for what nobody waited for yet, for more than there is room for or one of them twice;
+/// what it waits for is there; what is posted changes it. `posts.js` has them by these numbers.
+pub const NOT_HERE: u32 = 1;
+pub const NO_TIME: u32 = 2;
+pub const A_MUTEX: u32 = 3;
+pub const NO_WORD: u32 = 4;
+pub const NO_PLACE: u32 = 5;
+pub const TOO_MANY: u32 = 6;
+pub const THERE: u32 = 7;
+pub const POSTED: u32 = 8;
+
+/// The object's place and its kind's row and word, by its handle, or why there is none.
+unsafe fn named(tables: u32, handle: u32) -> Result<(u32, u32, u32), u32> {
     if handle & 3 != 0 || handle / 4 >= get(tables + HANDLED) {
-        return None;
+        return Err(NO_WORD);
     }
     let said = get(get(tables + HANDLES) + handle / 4);
     let index = (said & !3).wrapping_sub(get(tables + FIRST_SPAN + FROM)) / 4;
     let row = match said & 3 {
         EVENT_TAG => EVENTS,
         SEMAPHORE_TAG => SEMAPHORES,
-        _ => return None,
+        MUTEX_TAG => return Err(A_MUTEX),
+        _ => return Err(NO_WORD),
     };
     if index >= get(tables + FIRST_SPAN + COUNT) {
-        return None;
+        return Err(NO_WORD);
     }
     let object = get(get(tables + FIRST_SPAN + PLACES) + index);
     if object == 0 {
-        return None;
+        return Err(NO_PLACE);
     }
-    Some((object, get(tables + row), index))
+    Ok((object, get(tables + row), index))
 }
 
 /// Its thread, by its row `sleeper`, into the queues of the `count` objects whose handles lie at
-/// `handles`, for one of them or for `all`, and it is to sleep till `sleep_ends`. Not where the
-/// process is to answer: there is something to take, or one of them is none of these.
-pub unsafe fn falls(tables: u32, sleeper: u32, handles: u32, count: u32, all: bool) -> bool {
-    if count == 0 || count > LINKS_INSIDE {
-        return false;
+/// `handles`, for one of them or for `all`, or for none but its time: 0, and it is to sleep till
+/// `sleep_ends`. Else why the process is to answer.
+pub unsafe fn falls(
+    ring: u32,
+    tables: u32,
+    sleeper: u32,
+    handles: u32,
+    count: u32,
+    all: bool,
+) -> u32 {
+    if count > LINKS_INSIDE {
+        return TOO_MANY;
     }
     let woken = get(tables + LOCKED_BY);
     lock::take(woken);
-    let sleeps = get(sleeper + SLEEPS) != ENDED
-        && are_named(tables, sleeper, handles, count, all)
-        && {
-            set(sleeper + ALL, all as u32);
-            ready_at(sleeper, count) == count
-        }
-        && {
-            // Their words the host's from here on, so that whoever sets one comes to the queue.
-            for index in 0..count {
-                if let Some((_, row, at)) = named(tables, get(handles + index)) {
-                    take_held(row, at);
-                }
-            }
-            ready_at(sleeper, count) == count
-        };
-    if sleeps {
+    let why = may_fall(ring, tables, sleeper, handles, count, all);
+    if why == 0 {
         join(sleeper, count, all as u32);
         set(sleeper + SLEEPS, ASLEEP);
     }
     lock::give(woken);
-    sleeps
+    why
 }
 
-/// The place of each in the row's links. One named twice is no set to wait for all of: what
-/// Windows answers is the process's to say.
-unsafe fn are_named(tables: u32, sleeper: u32, handles: u32, count: u32, all: bool) -> bool {
+unsafe fn may_fall(
+    ring: u32,
+    tables: u32,
+    sleeper: u32,
+    handles: u32,
+    count: u32,
+    all: bool,
+) -> u32 {
+    if get(sleeper + SLEEPS) == ENDED {
+        return NOT_HERE;
+    }
+    // Of none there is none to be had.
+    if count == 0 {
+        return 0;
+    }
+    let why = names(tables, sleeper, handles, count, all);
+    if why != 0 {
+        return why;
+    }
+    // Done with this thread in the queue already, a change of what it waits for that was made
+    // before would be given to it, or to another, as it would not have been.
+    for index in 0..count {
+        let at = get(get(get(sleeper + LINKS) + index * LINK + OBJECT) + STATE);
+        if posts::changes(ring, tables, at) {
+            return POSTED;
+        }
+    }
+    set(sleeper + ALL, all as u32);
+    if ready_at(sleeper, count) != count {
+        return THERE;
+    }
+    // Their words the host's from here on, so that whoever sets one comes to the queue.
+    for index in 0..count {
+        if let Ok((_, row, at)) = named(tables, get(handles + index)) {
+            take_held(row, at);
+        }
+    }
+    if ready_at(sleeper, count) != count { THERE } else { 0 }
+}
+
+/// The place of each into the row's links: 0, or why not. One named twice is no set to wait for all
+/// of: what Windows answers is the process's to say.
+unsafe fn names(tables: u32, sleeper: u32, handles: u32, count: u32, all: bool) -> u32 {
     let links = get(sleeper + LINKS);
     for index in 0..count {
-        let Some((object, _, _)) = named(tables, get(handles + index)) else { return false };
+        let object = match named(tables, get(handles + index)) {
+            Ok((object, _, _)) => object,
+            Err(why) => return why,
+        };
         for before in 0..index {
             if all && get(links + before * LINK + OBJECT) == object {
-                return false;
+                return TOO_MANY;
             }
         }
         set(links + index * LINK + OBJECT, object);
     }
-    true
+    0
 }
 
 /// Whether nobody has handed it anything yet.

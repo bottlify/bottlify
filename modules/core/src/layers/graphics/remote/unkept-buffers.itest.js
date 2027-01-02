@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScratches } from '../../cache/scratch.js';
-import { testCache } from '../../cache/testing.fixture.js';
+import { devicesRun, testCache } from '../../cache/testing.fixture.js';
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP, D3D10_SDK_VERSION, D3D10_USAGE, S_OK,
 } from '../d3d10/constants.js';
@@ -25,6 +25,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';
+import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 /** @typedef {{ resource: any, usage: number, blind: boolean, into: boolean, bind: number,
  *     bytes: Uint8Array, id: number }} One */
@@ -46,7 +47,7 @@ async function run(seed, recorded, eleven, bits){
     /** @param {typeof rooms} from */
     const holding = from=>({ holds: (/** @type {string} */ name, /** @type {number} */ length,
         /** @type {boolean | undefined} */ whole)=>from.hold(name, length, whole) });
-    const drawing = { ...holding(rooms),
+    const drawing = { ...holding(rooms), ...drawnInJavaScript,
         backend: createBackend({ scratches: name=>shadows.scratch(name), device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
@@ -54,7 +55,7 @@ async function run(seed, recorded, eleven, bits){
             said.push(`${api}: ${detail}`) };
     const root = recorded
         ? recordedDirect3D10(createDirect3D10, { ...holding(own), guest: guest.storage,
-            holdPages: guest.shared.holdPages },
+            run: devicesRun, holdPages: guest.shared.holdPages },
         playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
             borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
         guest.shared))
