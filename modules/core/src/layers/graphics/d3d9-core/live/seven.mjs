@@ -70,10 +70,7 @@ function surfaces(on, device, initial, depthOf, draw, probe, memory){
     const color = ++next;
     const z = zAddress ? ++next : 0;
     probe.setDefaultSurfaces(color, z);
-    if (on.legacy)
-    {
-        probe.legacyNormals();
-    }
+    on.legacy && probe.legacyNormals();
     colors.set(address, color);
     if (z)
     {

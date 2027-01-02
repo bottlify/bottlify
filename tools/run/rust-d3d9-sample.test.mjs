@@ -30,7 +30,7 @@ function compiler(){
         const code =
             new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
         const first = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 9)[8];
-        return { size, code, kind: first >>> 8 };
+        return { size, code, kind: first >>> 8 & 255 };
     };
 }
 

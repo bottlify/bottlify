@@ -613,8 +613,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         if (!info)
         {
             const reads = [...ps.reads, ...vs.reads.map((/** @type {any} */ read)=>read + 16)];
-            info = { reads, fixed: ps.fixed, asBound: ps.asBound, base: ps.base,
-                start: ps.reads.length,
+            info = { reads, fixed: ps.fixed, base: ps.base, start: ps.reads.length,
                 explicit: ps.explicit | (vs.explicit << 16), salt: ps.salt,
                 signature: ps.signature + '/vs/' + vs.signature };
             pairsHere.set(ps, info);
@@ -622,17 +621,14 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         return info;
     }
     /**
-     * Programmable samplers read a 2D texture or volume as bound even when
-     * the shader declares the other dimension, and one of version 1, which declares
-     * none, a cube too. Cubes of the others and depth keep their
-     * dedicated layouts and the ordinary mismatch fallback.
+     * Whether a read takes the texture bound: one of its own kind, or of those the core names
+     * for it beside (`read_as`), which depth, with its own layouts, is not.
      *
-     * @param {any} bound @param {number} kind @param {boolean} programmable
-     * @param {boolean} [asBound]  the program's reads name no kind
+     * @param {any} bound @param {number} read  the slot, the kind, and the kinds taken as bits
      */
-    function accepts(bound, kind, programmable, asBound){
-        return bound.kind === kind || (programmable && !bound.depthOnly && (asBound
-            || (kind === 2 && bound.kind === 4) || (kind === 4 && bound.kind === 2)));
+    function accepts(bound, read){
+        return bound.kind === (read >> 8 & 255)
+            || (!bound.depthOnly && (read >>> 16 + bound.kind & 1) !== 0);
     }
     /**
      * @param {any} ps @param {any} state @param {number} at @param {any} vsLayout
@@ -680,8 +676,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                     // A missing or wrong-dimensional texture sampled the blank.
                     // Recheck the live handle as its old id can now refer to a
                     // matching texture. Blank views never carry depth state.
-                    if (id && accepts(get(id), t.kind, !ps.fixed || i >= start,
-                        ps.asBound && i < start))
+                    if (id && accepts(get(id), reads[i]))
                     {
                         break;
                     }
@@ -721,15 +716,11 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             const slot = reads[i] & 255;
             const id = state[at + 5 + slot];
-            const kind = reads[i] >> 8;
+            const kind = reads[i] >> 8 & 255;
             const bound = id ? get(id) : null;
-            const t = bound
-                && accepts(bound, kind, !ps.fixed || i >= start, ps.asBound && i < start)
-                ? bound : unbound(kind);
-            if (bound && t !== bound)
-            {
-                options.unlikeTexture?.(slot, bound.kind, kind);
-            }
+            const t = bound && accepts(bound, reads[i]) ? bound : unbound(kind);
+            bound && t !== bound && options.unlikeTexture?.(`a ${dimensions[bound.kind]} texture at`
+                + ` stage ${slot} is read as black: the shader declares ${dimensions[kind]}`);
             if (t.kind !== kind)
             {
                 crossed |= 1 << i;

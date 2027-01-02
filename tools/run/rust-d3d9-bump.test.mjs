@@ -86,7 +86,7 @@ for (const layout of ['FVF', 'declaration'])
 function readBy(t, words, n, made){
     /** @type {string[]} */
     const codes = [];
-    /** @type {any[][]} */
+    /** @type {string[]} */
     const said = [];
     const { gpuDevice, services } = setup();
     const p = createProbeSync({ ...gpuDevice, createSampler: services.createSampler,
@@ -94,12 +94,12 @@ function readBy(t, words, n, made){
         createShaderModule(descriptor){
             codes.push(descriptor.code);
             return gpuDevice.createShaderModule(descriptor);
-        } }, wasm, 16, 16, { unlikeTexture: (/** @type {any[]} */ ...args)=>said.push(args) });
+        } }, wasm, 16, 16, { unlikeTexture: (/** @type {string} */ why)=>said.push(why) });
     t.after(()=>p.destroy());
     made(p);
     p.createPixelShader(31, Uint32Array.from(words));
     // Stages 1 to 3 have four coordinates: a row of the matrix, and the eye in w.
-    const vertex = ([x, y] = [0, 0])=>[x, y, 0].map(value).concat(0xffffffff,
+    const vertex = (/** @type {number[]} */ [x, y])=>[x, y, 0].map(value).concat(0xffffffff,
         [0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1].map(value));
     const data = Uint32Array.from([record('SetRenderState', 137, 0), record('BeginScene'),
         record('SetFVF', 0xa80442), record('SetTexture', n, 22), record('SetPixelShader', 31),
@@ -141,5 +141,6 @@ test('a cube bound where a shader declares a flat texture reads black, and it is
         0x200001f, 0x80000000, 0xb0030000, 0x3000042, 0x800f0000, 0xb0e40000, 0xa0e40800,
         0x2000001, 0x800f0800, 0x80e40000, 0xffff], 0, cube);
     assert.match(code, /var tex0:texture_2d<f32>/);
-    assert.deepEqual(said, [[0, 3, 2]]);
+    assert.deepEqual(said,
+        ['a cube texture at stage 0 is read as black: the shader declares 2d']);
 });
