@@ -5651,7 +5651,7 @@ export function createRenderer(services){
             : tessellated ? tessellated.topology : TOPOLOGY[pipeline.topology];
         if (!topology)
         {
-            diverge(`primitive topology ${pipeline.topology} cannot be drawn`);
+            lose(`primitive topology ${pipeline.topology} cannot be drawn`);
             return;
         }
         const indexFormat = INDEX_FORMAT[pipeline.indexFormat] ?? null;

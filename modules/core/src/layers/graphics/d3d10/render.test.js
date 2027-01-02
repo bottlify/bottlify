@@ -2123,7 +2123,7 @@ test('a buffer view in a format with no decoding reads zeros and says so', async
     /** @type {{ view?: any }} */
     const view = {};
     assert.equal(device.CreateShaderResourceView(data.resource, {
-        Format: DXGI_FORMAT.R11G11B10_FLOAT, ViewDimension: 1, ElementOffset: 0, ElementWidth: 4,
+        Format: DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, ViewDimension: 1, ElementOffset: 0, ElementWidth: 4,
     }, view), S_OK);
     /** @type {{ shader?: any }} */
     const ps = {};

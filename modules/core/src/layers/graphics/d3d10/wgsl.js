@@ -387,6 +387,13 @@ function bufferElement(){
             + `${normalized('f32(w.x >> 30u)', 2)})`)],
         [[F.R10G10B10A2_UINT], `(${REG}(w.x) >> ${REG}(0u, 10u, 20u, 30u))`
             + ` & ${REG}(0x3ffu, 0x3ffu, 0x3ffu, 3u)`],
+        // The small floats have a half's exponent: a half of as many bits moved up.
+        [[F.R11G11B10_FLOAT], floats('vec4<f32>(unpack2x16float(((w.x & 0x7ffu) << 4u)'
+            + ' | ((w.x & 0x3ff800u) << 9u)), unpack2x16float((w.x >> 22u) << 5u).x, 1.0)')],
+        [[F.R9G9B9E5_SHAREDEXP], floats('vec4<f32>(vec3<f32>((w.xxx >> vec3<u32>(0u, 9u, 18u))'
+            + ' & vec3<u32>(0x1ffu)) * bitcast<f32>(((w.x >> 27u) + 103u) << 23u), 1.0)')],
+        [[F.A8_UNORM], floats(`vec4<f32>(0.0, 0.0, 0.0, ${channels(byte, 8, 1, false)})`)],
+        [[F.B8G8R8X8_UNORM], floats(`vec4<f32>(${channels('w.x', 8, 3, false)}.zyx, 1.0)`)],
     ];
     return {
         formats: new Set(cases.flatMap(([formats])=>formats)),

@@ -57,7 +57,7 @@ import { d3dFormatOf } from './sharing.js';
 import { isSixteenBit } from './blocks.js';
 import { createFactory } from './dxgi.js';
 import {
-    INDEX_FORMAT, MIPS_GENERATED, MULTISAMPLE_COUNT, PULLED_VERTEX_FORMAT, VERTEX_FORMAT,
+    INDEX_FORMAT, MULTISAMPLE_COUNT, PULLED_VERTEX_FORMAT, VERTEX_FORMAT,
     gpuRenderable, multisampleQualityLevels as webgpuMultisampleQualityLevels, textureStorage,
 } from './gpuformats.js';
 import { createDrawStatistics, createQueryObject } from './queries.js';
@@ -106,6 +106,10 @@ const sameExtent = (one, other)=>{
 
 /** What `subresourceExtent` answers in. */
 const EXTENT = { width: 0, height: 1, depth: 1 };
+
+/** No buffer's elements are of these: an sRGB format and the extended range are a texture's. */
+const UNREAD_IN_BUFFERS = new Set([DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, DXGI_FORMAT.B8G8R8A8_UNORM_SRGB,
+    DXGI_FORMAT.B8G8R8X8_UNORM_SRGB, DXGI_FORMAT.R10G10B10_XR_BIAS_A2_UNORM]);
 
 /** D3D10_FORMAT_SUPPORT bits, the ones this device can claim. */
 const FORMAT_SUPPORT = Object.freeze({
@@ -2064,7 +2068,7 @@ function createDevice(options = {}){
             const depth = info.kind === FORMAT_KIND.DEPTH;
             // A buffer holds elements a view can name: no blocks, and no depth.
             let support = FORMAT_SUPPORT.CPU_LOCKABLE
-                | (block || depth ? 0 : FORMAT_SUPPORT.BUFFER);
+                | (block || depth || UNREAD_IN_BUFFERS.has(format) ? 0 : FORMAT_SUPPORT.BUFFER);
             if (VERTEX_FORMAT[format] || PULLED_VERTEX_FORMAT[format])
             {
                 support |= FORMAT_SUPPORT.IA_VERTEX_BUFFER;
@@ -2116,7 +2120,8 @@ function createDevice(options = {}){
                     support |= FORMAT_SUPPORT.RENDER_TARGET
                         | (blended ? FORMAT_SUPPORT.BLENDABLE : 0);
                 }
-                if (MIPS_GENERATED.test(kept.format) && !kept.conversion)
+                // Of whole numbers there is no mean.
+                if ((support & FORMAT_SUPPORT.RENDER_TARGET) !== 0 && !/int$/.test(kept.format))
                 {
                     support |= FORMAT_SUPPORT.MIP_AUTOGEN;
                 }

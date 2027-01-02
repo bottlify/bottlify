@@ -315,6 +315,8 @@ test('a viewport of Direct3D 11 is of floats, its corner past the edge a whole p
     assert.deepEqual([viewport, scissor], [[-2, 0.25, 4.5, 6, 0, 1], [0, 0, 3, 7]]);
 });
 
+/** R32G8X24's and R24G8's: the typeless, and the views of the depth and of the stencil. */
+const DEPTHS = new Set([19, 21, 22, 44, 46, 47]);
 test('every format is kept in what the JavaScript keeps it in, or is refused by name', ()=>{
     const ALL = ['texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1'];
     const numbers = [...new Set(Object.values(DXGI_FORMAT))].filter(one=>one > 0 && one < 100);
@@ -330,7 +332,10 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
             {
                 const kept = textureStorage(format, bind, { compressed: has(ALL[0]),
                     depth32Stencil: has(ALL[1]), formatsTier1: has(ALL[2]),
-                    sixteenBitStandIn: has(FILTERS) });
+                    sixteenBitStandIn: has(FILTERS) })
+                    // A depth's family is kept as one, where the JavaScript had nothing for it.
+                    ?? (DEPTHS.has(format) && { viewFormats: [], format: format > 22 || !has(ALL[1])
+                        ? 'depth24plus-stencil8' : 'depth32float-stencil8' });
                 const make = ()=>side.drawing.make(OBJECT.TEXTURE, 1, 3, 4, 4, 1, 1, 1, format, 1,
                     bind);
                 if (!kept)
