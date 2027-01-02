@@ -90,6 +90,10 @@ function fakeHost(size = 0x1000, pointerSize = /** @type {4 | 8} */ (4)){
         currentThread(){
             return this.self;
         },
+        /** @param {any} thread @param {number} relative */
+        setThreadPriority(thread, relative){
+            thread.priority = relative;
+        },
     };
 }
 

@@ -184,8 +184,6 @@ struct Info {
     // Inputs or outputs of model 3 are named by an index that is known as the shader runs.
     indexed_in: bool,
     indexed_out: bool,
-    // Coordinates divided by their third or fourth, of ps_1_4.
-    divided: bool,
     // The subroutines: a label's number, and where its first instruction is.
     labels: [(usize, usize); 64],
     labelled: usize,
@@ -234,7 +232,6 @@ impl Info {
             shared: 0,
             indexed_in: false,
             indexed_out: false,
-            divided: false,
             labels: [(0, 0); 64],
             labelled: 0,
             texcoords: 0,
@@ -507,8 +504,7 @@ impl Info {
             match (s.register >> 8) & 15 {
                 0 | 1 | 11 | 12 => {}
                 2..=8 if p && self.version.major == 1 => {}
-                9 | 10 if p && self.version.major == 1 && self.version.minor == 4
-                    && matches!(opcode, 64 | 66) => self.divided = true,
+                9 | 10 if self.version.major == 1 && matches!(opcode, 64 | 66) => {}
                 _ => return Err(Error::Operand),
             }
             if relative(s) {
@@ -658,6 +654,22 @@ fn by(text: &mut Text, s: Operand) -> Result {
     Ok(())
 }
 fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
+    // _dz and _dw of ps_1_4's texld and texcrd: x and y over the swizzled z or w, 1.0 over none.
+    // The components left are undefined there.
+    if let over @ (9 | 10) = (s.register >> 8) & 15 {
+        let whole = Operand { register: s.register & !0xf00, ..s };
+        let over = if over == 9 { ".z" } else { ".w" };
+        for (before, after) in [
+            ("vec4f(select(", ".xy/"),
+            ("", over),
+            (",vec2f(1.0),", over),
+        ] {
+            text.write_str(before)?;
+            source(text, info, whole, plus)?;
+            text.write_str(after)?;
+        }
+        return Ok(text.write_str("==0.0),0.0,1.0)")?);
+    }
     let n = index(s) + plus;
     // Wrap the entire swizzled read, including any PS 1.x constant clamp.
     let (prefix, suffix) = match (s.register >> 8) & 15 {
@@ -670,8 +682,6 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
         6 => ("(vec4f(1.0)-", ")"),
         7 => ("(", "*2.0)"),
         8 => ("(", "*(-2.0))"),
-        9 => ("byThird(", ")"),
-        10 => ("byFourth(", ")"),
         11 => ("abs(", ")"),
         12 => ("(-abs(", "))"),
         _ => return Err(Error::Operand),
@@ -847,10 +857,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             "@group({group}) @binding({}) var samp{n}:sampler;",
             binding + 1
         )?;
-    }
-    if info.divided {
-        t.write_str("fn byThird(v:vec4f)->vec4f{return select(v/v.z,vec4f(0.0),v.z==0.0);}\n")?;
-        t.write_str("fn byFourth(v:vec4f)->vec4f{return select(v/v.w,vec4f(0.0),v.w==0.0);}\n")?;
     }
     if info.beyond {
         // Zero past what the program ever wrote, and wherever the hardware processes vertices:
