@@ -153,6 +153,8 @@ pub const SHADER: &str = concat!(
 const WORDS: usize = 512 * 1024;
 const MAX_INPUT: usize = WORDS / 2;
 const MAX_OPS: usize = 4096;
+/// Records of an input that name an object and a value more: no list of such fills.
+const MAX_NAMING: usize = MAX_INPUT / 4;
 /// A program's passes over one scene take turns between a few states.
 const KEPT_BLOCKS: usize = 8;
 const INVALID: i32 = -1;
@@ -850,12 +852,10 @@ impl Batch<'_> {
     }
 
     fn physical(&self, owner: usize) -> Checked<usize> {
-        for &(id, slot) in self.renames[..self.renamed].iter().rev() {
-            if id == owner {
-                return Ok(slot);
-            }
+        match self.buffers.moved(owner) {
+            Some(slot) => Ok(slot),
+            None => self.buffers.storage(owner, 0.),
         }
-        self.buffers.storage(owner, 0.)
     }
     fn reserve(&mut self, count: usize, align: usize) -> Checked<usize> {
         let start = (self.cursor + align - 1) & !(align - 1);
@@ -2274,6 +2274,7 @@ impl Batch<'_> {
                 self.buffers.bound(target)?;
                 *self.renames.get_mut(self.renamed).ok_or(FULL)? = (owner, target);
                 self.renamed += 1;
+                self.buffers.moving(owner, target);
             }
             (SETRENDERSTATE, [rs, v]) => {
                 if VALID_RS.get(*rs as usize) != Some(&true) {
@@ -2569,7 +2570,7 @@ pub extern "C" fn reset(width: u32, height: u32) -> i32 {
     }
     0
 }
-static mut RENAMES: [(usize, usize); MAX_OPS] = [(0, 0); MAX_OPS];
+static mut RENAMES: [(usize, usize); MAX_NAMING] = [(0, 0); MAX_NAMING];
 const MAX_IDS: usize = 65536;
 static mut IDS: [u32; MAX_IDS] = [0; MAX_IDS];
 #[no_mangle]
@@ -2674,6 +2675,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         captured: false,
         undrawn: 0,
     };
+    batch.buffers.begin_run();
     let parsed = batch.parse(words, external, api);
     if batch.captured {
         batch.buffers.settle_blocks(parsed.is_ok() && (!batch.split || emitting));
