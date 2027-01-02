@@ -121,7 +121,7 @@ const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
 const ROUTE: usize = LEAVES + 4; // the last of its four words is `assembly::WRONG_AT`
 const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
 const _: () = assert!(WORDS * 4 == 1041 * 1024 + 240); // as bridge.mjs places it
-const _: () = assert!(HIGH_MATRICES + 512 < assembly::FOG_INPUT);
+const _: () = assert!(HIGH_MATRICES + 512 < assembly::WORDS_END);
 fn unit_at(unit: usize) -> usize {
     if unit < 8 { UNITS + unit * 32 } else { HIGH_UNITS + (unit - 8) * 32 }
 }
@@ -175,6 +175,7 @@ mod generation;
 mod environment;
 mod named;
 mod paged;
+mod pipelines;
 mod assembly;
 mod assembly_text;
 mod glsl;
@@ -701,7 +702,7 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
     if glsl::running(s) {
         end = glsl::choice_key(s, end);
     }
-    find_pipeline(s,end)
+    pipelines::find(s,end)
 }
 
 // The linked layout records only samplers the shader actually reads.
@@ -725,27 +726,7 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
 const LOST: u32 = 1;
 
 fn lost(s: &State, pipe: usize) -> bool {
-    s[PIPELINES + pipe*256 + 255] == LOST
-}
-
-unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
-    let h = hash(&s[KEY..end]);
-    for step in 0..512 {
-        let id = (h + step) & 511;
-        let base = PIPELINES + id*256;
-        if s[base] == 0 {
-            s[base] = (end-KEY) as u32;
-            s.copy_within(KEY..end,base+1);
-            s[base+255] = emit(13, s.as_ptr(), 0, id as u32);
-            if s[base+255] == 0 { return None; }
-            return Some(id);
-        }
-        if s[base] as usize == end-KEY && s[base+1..base+1+end-KEY] == s[KEY..end]
-            && same_channels(s, s[base+255] as *const u32) {
-            return Some(id);
-        }
-    }
-    None
+    unsafe { pipelines::slots(s, pipe) as u32 == LOST }
 }
 
 /// The image a slot's draw reads, none of an incomplete texture. One with its levels apart is put
@@ -992,6 +973,7 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
 
 unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, source: u32) -> Option<()> {
     if !framebuffer::ready(s) || !framebuffer::has(s,7) {return Some(());}
+    pipelines::make_room(s);
     if framebuffer::takes_whole(s) && !glsl::gives_colours(s) {
         raster::report(s, 1 << 18, 0x1005, 0);
         return Some(());
@@ -1169,7 +1151,7 @@ unsafe fn uniform_room(s: &mut State, bytes: u32) -> (u32, u32) {
 }
 
 unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
-    let slots = s[PIPELINES+pipe*256+255] as *const u32;
+    let slots = pipelines::slots(s,pipe);
     let vectors = *slots.add(shader::COUNT_AT);
     if vectors == 0 || vectors > shader::VECTORS as u32 { return None; }
     // A program of GLSL has its own before them.
@@ -1324,13 +1306,13 @@ mod lists {
     use super::*;
     use listed::Instances;
 
-    pub const BASE: usize = assembly::FOG_INPUT - 10;
+    pub const BASE: usize = assembly::WORDS_END - 10;
     pub const INDEX: usize = BASE + 1;
     pub const MODE: usize = BASE + 2;
     const DEPTH: usize = BASE + 3;
     pub(super) const TABLE: usize = BASE + 4;
     const PENDING: usize = TABLE + 3;
-    const _: () = assert!(PENDING + 3 <= assembly::FOG_INPUT);
+    const _: () = assert!(PENDING + 3 <= assembly::WORDS_END);
     pub const LIMIT: u32 = 64;
 
     // A group owns the directory and its published command packets. The

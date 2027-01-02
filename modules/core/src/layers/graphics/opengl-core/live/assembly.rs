@@ -11,13 +11,17 @@ use super::*;
 use alloc::string::String;
 use assembly_text::{From, To};
 
-const CAPACITY: usize = 512;
 const BOUND_PROGRAM: usize = 5836; // two slot numbers, zero and one are defaults
 const LOW: usize = 5838;
 const SERIAL_NO: usize = 5839;
 pub(super) const SOURCES: usize = 5840; // of each bound program, its text and length
-const LENGTH: usize = ENV + 96 * 4;
-const VERSION: usize = ENV + 1024 + 96 * 4;
+// Where the programs are once the state's words for them are too few, how many places there are,
+// and how many are taken; then the serial of every text given (`serial_of`).
+const TABLE: usize = ENV + 96 * 4;
+const PLACES: usize = TABLE + 1;
+const TAKEN: usize = TABLE + 2;
+const TEXTS: usize = TABLE + 3;
+const INLINE: usize = (RECT - LOCAL) / 8;
 const RESERVED: u32 = 1;
 const TOMB: u32 = 2;
 const VERTEX: u32 = 0x8620;
@@ -25,26 +29,71 @@ const FRAGMENT: u32 = 0x8804;
 const SOURCE_COUNT: usize = 5844;
 /// The byte the last text was wrong at, and 1; 0 for one that was right.
 pub(super) const WRONG_AT: usize = ROUTE + 3;
-// Record usage once on upload. Keep ordinary immediate draws at their
-// existing stride, including those with an unrelated ARB program.
-pub(super) const EXTRA: usize = SECONDARY - CAPACITY / 32;
-pub(super) const FOG_INPUT: usize = EXTRA - CAPACITY / 32;
+/// The state's spare words end here.
+pub(super) const WORDS_END: usize = SECONDARY - 32;
+// What a program uses, known once as it is given.
+const SECOND_COLOUR: u32 = 1;
+const FOG: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Program {
+    name: u32,
+    target: u32, // or that it is reserved, or was deleted
+    local: u32,
+    source: u32,
+    length: u32,
+    version: u32,
+    uses: u32,
+    spare: u32,
+}
+const _: () = assert!(core::mem::size_of::<Program>() == 32);
+
+fn places(s: &State) -> usize {
+    if s[TABLE] == 0 { INLINE } else { s[PLACES] as usize }
+}
+fn program(s: &State, index: usize) -> &Program {
+    let base = if s[TABLE] == 0 { &s[LOCAL] as *const u32 as *const Program } else { s[TABLE] as *const Program };
+    unsafe { &*base.add(index) }
+}
+fn program_mut(s: &mut State, index: usize) -> &mut Program {
+    let base = if s[TABLE] == 0 { &mut s[LOCAL] as *mut u32 as *mut Program } else { s[TABLE] as *mut Program };
+    unsafe { &mut *base.add(index) }
+}
+
+// Room for so many names more: a quarter of the places stays empty.
+unsafe fn room_for(s: &mut State, more: usize) -> bool {
+    let old = places(s);
+    if s[TAKEN] as usize + more + 2 <= old / 4 * 3 { return true; }
+    let live = (2..old).filter(|&i| !matches!(program(s, i).target, 0 | TOMB)).count();
+    let new = (2 * (live + more + 2)).next_power_of_two().max(old);
+    let at = emit(38, core::ptr::null(), (new * 32) as u32, 0);
+    if at == 0 { return false; }
+    core::ptr::write_bytes(at as *mut Program, 0, new);
+    let from = if s[TABLE] == 0 { s.as_ptr().add(LOCAL) as u32 } else { s[TABLE] } as *const Program;
+    let bound = [0, 1].map(|k| (s[BOUND_PROGRAM + k] as usize, (*from.add(s[BOUND_PROGRAM + k] as usize)).name));
+    let was = core::mem::replace(&mut s[TABLE], at);
+    s[PLACES] = new as u32;
+    s[TAKEN] = live as u32;
+    for i in 0..old {
+        let one = *from.add(i);
+        if i < 2 { *program_mut(s, i) = one; }
+        else if !matches!(one.target, 0 | TOMB) { let to = find(s, one.name).unwrap(); *program_mut(s, to) = one; }
+    }
+    for (k, (index, name)) in bound.into_iter().enumerate() {
+        if index >= 2 { s[BOUND_PROGRAM + k] = find(s, name).unwrap() as u32; }
+    }
+    if was != 0 { emit(39, core::ptr::null(), was, 0); }
+    true
+}
 
 pub fn fog_input(s: &State) -> bool {
-    let i = bound(s, 0);
-    s[FLAGS] & VERT != 0 && s[FOG_INPUT + i / 32] & (1 << (i % 32)) != 0
+    s[FLAGS] & VERT != 0 && program(s, bound(s, 0)).uses & FOG != 0
 }
 
 pub fn secondary(s: &State) -> bool {
-    for (st, flag) in [(0, VERT), (1, FRAG)] {
-        if s[FLAGS] & flag != 0 {
-            let id = bound(s, st);
-            if s[EXTRA + id / 32] & (1 << (id % 32)) != 0 {
-                return true;
-            }
-        }
-    }
-    false
+    [(0, VERT), (1, FRAG)].into_iter().any(|(st, flag)|
+        s[FLAGS] & flag != 0 && program(s, bound(s, st)).uses & SECOND_COLOUR != 0)
 }
 
 fn stage(target: u32) -> Option<usize> {
@@ -58,27 +107,24 @@ fn stage(target: u32) -> Option<usize> {
 pub fn init(s: &mut State) {
     s[LOW] = 1;
     s[BOUND_PROGRAM + 1] = 1;
-    s[LOCAL + 1] = VERTEX;
-    s[LOCAL + 5] = FRAGMENT;
+    program_mut(s, 0).target = VERTEX;
+    program_mut(s, 1).target = FRAGMENT;
 }
 
-// name, target (or reservation), local register address, source address.
-fn entry(index: usize) -> usize {
-    LOCAL + index * 4
-}
 fn find(s: &State, name: u32) -> Option<usize> {
+    let places = places(s) - 2;
     let mut free = None;
-    for step in 0..CAPACITY - 2 {
-        let i = 2 + (name as usize % (CAPACITY - 2) + step) % (CAPACITY - 2);
-        let at = entry(i);
-        match s[at + 1] {
+    for step in 0..places {
+        let i = 2 + (name as usize % places + step) % places;
+        let one = program(s, i);
+        match one.target {
             0 => return free.or(Some(i)),
             TOMB => {
                 if free.is_none() {
                     free = Some(i);
                 }
             }
-            _ if s[at] == name => return Some(i),
+            _ if one.name == name => return Some(i),
             _ => (),
         }
     }
@@ -88,7 +134,7 @@ fn named(s: &State, name: u32) -> Option<usize> {
     if name == 0 {
         return None;
     }
-    find(s, name).filter(|&i| !matches!(s[entry(i) + 1], 0 | TOMB))
+    find(s, name).filter(|&i| !matches!(program(s, i).target, 0 | TOMB))
 }
 
 #[no_mangle]
@@ -102,13 +148,8 @@ pub unsafe extern "C" fn reserve_programs(s: &mut State, count: i32, out: *mut u
         return 0;
     }
     let n = count as usize;
-    if n > CAPACITY - 2
-        || (2..CAPACITY)
-            .filter(|&i| matches!(s[entry(i) + 1], 0 | TOMB))
-            .take(n)
-            .count()
-            < n
-    {
+    // The words for them (`bridge.mjs` MOST_NAMES).
+    if n > 1 << 20 || !room_for(s, n) {
         fail(s, 0x505);
         return 0;
     }
@@ -118,8 +159,7 @@ pub unsafe extern "C" fn reserve_programs(s: &mut State, count: i32, out: *mut u
             name += 1;
         }
         let i = find(s, name).unwrap();
-        s[entry(i)] = name;
-        s[entry(i) + 1] = RESERVED;
+        take(s, i, name, RESERVED);
         s[LOW] = name + 1;
         out.add(j).write(name);
     }
@@ -131,14 +171,20 @@ pub extern "C" fn is_program(s: &mut State, name: u32) -> u32 {
         fail(s, 0x502);
         return 0;
     }
-    named(s, name).is_some_and(|i| s[entry(i) + 1] != RESERVED) as u32
+    named(s, name).is_some_and(|i| program(s, i).target != RESERVED) as u32
 }
 // WGL copies the public binding. A different namespace may have no
 // program of that name. Do not define a program just to answer the query.
 pub(super) fn copy_binding(s: &mut State, st: usize, target: u32, name: u32) {
-    let index = named(s, name).filter(|&i| s[entry(i) + 1] == target).unwrap_or(st);
+    let index = named(s, name).filter(|&i| program(s, i).target == target).unwrap_or(st);
     s[BOUND_PROGRAM + st] = index as u32;
     s[VP + st] = name;
+}
+fn take(s: &mut State, i: usize, name: u32, target: u32) {
+    s[TAKEN] += (program(s, i).target == 0) as u32;
+    let one = program_mut(s, i);
+    one.name = name;
+    one.target = target;
 }
 pub fn bind(s: &mut State, target: u32, name: u32) -> bool {
     let Some(st) = stage(target) else {
@@ -147,15 +193,15 @@ pub fn bind(s: &mut State, target: u32, name: u32) -> bool {
     let index = if name == 0 {
         st
     } else {
-        let Some(i) = find(s, name) else {
+        if named(s, name).is_none() && !unsafe { room_for(s, 1) } {
             return fail(s, 0x505);
-        };
-        let at = entry(i);
-        if matches!(s[at + 1], VERTEX | FRAGMENT) && s[at + 1] != target {
+        }
+        let i = find(s, name).unwrap();
+        let was = program(s, i).target;
+        if matches!(was, VERTEX | FRAGMENT) && was != target {
             return fail(s, 0x502);
         }
-        s[at] = name;
-        s[at + 1] = target;
+        take(s, i, name, target);
         i
     };
     s[BOUND_PROGRAM + st] = index as u32;
@@ -164,20 +210,13 @@ pub fn bind(s: &mut State, target: u32, name: u32) -> bool {
 }
 
 unsafe fn discard(s: &mut State, i: usize) {
-    let at = entry(i);
-    for slot in [at + 2, at + 3] {
-        if s[slot] != 0 {
-            emit(39, core::ptr::null(), s[slot], 0);
-            s[slot] = 0;
-            if slot == at + 3 {
-                s[SOURCE_COUNT] -= 1;
-            }
-        }
+    let one = *program(s, i);
+    for block in [one.local, one.source] {
+        if block != 0 { emit(39, core::ptr::null(), block, 0); }
     }
-    toggle(s, EXTRA + i / 32, 1 << (i % 32), false);
-    toggle(s, FOG_INPUT + i / 32, 1 << (i % 32), false);
-    s[VERSION + i] = 0;
-    s[LENGTH + i] = 0;
+    s[SOURCE_COUNT] -= (one.source != 0) as u32;
+    *program_mut(s, i) = Program { name: one.name, target: one.target, local: 0, source: 0, length: 0,
+        version: 0, uses: 0, spare: 0 };
 }
 
 #[no_mangle]
@@ -199,22 +238,26 @@ pub unsafe extern "C" fn delete_program(s: &mut State, name: u32) {
     }
     // Pending draws already own their compiled pipeline and uniform interval.
     discard(s, i);
-    s[entry(i) + 1] = TOMB;
+    program_mut(s, i).target = TOMB;
     s[LOW] = s[LOW].min(name);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn release_programs(s: &mut State) {
-    for i in 0..CAPACITY {
+    for i in 0..places(s) {
         discard(s, i);
     }
+    if s[TABLE] != 0 { emit(39, core::ptr::null(), s[TABLE], 0); }
+    s[TABLE] = 0;
+    drop(alloc::boxed::Box::from_raw(texts(s)));
+    s[TEXTS] = 0;
 }
 
 fn bound(s: &State, st: usize) -> usize {
     s[BOUND_PROGRAM + st] as usize
 }
 fn address(s: &State, st: usize) -> u32 {
-    s[entry(bound(s, st)) + 2]
+    program(s, bound(s, st)).local
 }
 
 pub unsafe fn parameter(s: &mut State, op: u32, p: &[u32]) -> bool {
@@ -239,16 +282,16 @@ pub unsafe fn parameter(s: &mut State, op: u32, p: &[u32]) -> bool {
     };
     let values = &p[offset..offset + 4];
     if local {
-        let slot = entry(bound(s, st)) + 2;
-        if s[slot] == 0 {
+        let i = bound(s, st);
+        if program(s, i).local == 0 {
             let at = emit(38, core::ptr::null(), 4096, 0);
             if at == 0 {
                 return fail(s, 0x505);
             }
             core::ptr::write_bytes(at as *mut u32, 0, 1024);
-            s[slot] = at;
+            program_mut(s, i).local = at;
         }
-        core::ptr::copy_nonoverlapping(values.as_ptr(), (s[slot] as *mut u32).add(4 * index), 4);
+        core::ptr::copy_nonoverlapping(values.as_ptr(), (program(s, i).local as *mut u32).add(4 * index), 4);
     } else {
         let at = ENV + 1024 * st + 4 * index;
         s[at..at + 4].copy_from_slice(values);
@@ -322,8 +365,8 @@ pub unsafe fn upload(s: &mut State, p: &[u32]) -> bool {
     // Its text as the program gave it: what follows a zero was no part of it.
     let read = core::str::from_utf8(text).map_err(|one| (one.valid_up_to(), String::new()))
         .and_then(|text| assembly_text::read(text, st == 0));
-    let program = match read {
-        Ok(program) => program,
+    let given = match read {
+        Ok(given) => given,
         Err((at, _)) => {
             emit(39, core::ptr::null(), source, 0);
             s[WRONG_AT] = at as u32 + 1;
@@ -332,22 +375,38 @@ pub unsafe fn upload(s: &mut State, p: &[u32]) -> bool {
     };
     s[WRONG_AT] = 0;
     let i = bound(s, st);
-    let slot = entry(i) + 3;
-    if s[slot] != 0 {
-        emit(39, core::ptr::null(), s[slot], 0);
+    let was = program(s, i).source;
+    if was != 0 {
+        emit(39, core::ptr::null(), was, 0);
     } else {
         s[SOURCE_COUNT] += 1;
     }
-    let extra = program.reads(|from| matches!(from, From::Vertex { k: 4, .. } | From::Colour { second: true }))
-        || program.writes(|to| matches!(to, To::Colour { second: true, .. }));
-    toggle(s, EXTRA + i / 32, 1 << (i % 32), extra);
-    let fog = program.reads(|from| matches!(from, From::Vertex { k: 5, .. }));
-    toggle(s, FOG_INPUT + i / 32, 1 << (i % 32), fog);
-    s[slot] = source;
-    s[LENGTH + i] = len;
-    s[SERIAL_NO] = s[SERIAL_NO].wrapping_add(1);
-    s[VERSION + i] = s[SERIAL_NO];
+    let colour = given.reads(|from| matches!(from, From::Vertex { k: 4, .. } | From::Colour { second: true }))
+        || given.writes(|to| matches!(to, To::Colour { second: true, .. }));
+    let fog = given.reads(|from| matches!(from, From::Vertex { k: 5, .. }));
+    let version = serial_of(s, text);
+    let one = program_mut(s, i);
+    (one.source, one.length, one.version) = (source, len, version);
+    one.uses = if colour { SECOND_COLOUR } else { 0 } | if fog { FOG } else { 0 };
     true
+}
+
+type Texts = alloc::collections::BTreeMap<(u64, u32), u32>;
+
+unsafe fn texts(s: &mut State) -> *mut Texts {
+    if s[TEXTS] == 0 { s[TEXTS] = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Texts::new())) as u32; }
+    s[TEXTS] as *mut Texts
+}
+
+/// What a text is known by in the keys of pipelines: the same one, given again or to another
+/// program, by the same, so that nothing is made anew for it.
+unsafe fn serial_of(s: &mut State, text: &[u8]) -> u32 {
+    let hash = text.iter().fold(0xcbf2_9ce4_8422_2325, |hash: u64, &byte|
+        (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3));
+    let next = s[SERIAL_NO].wrapping_add(1);
+    let serial = *(*texts(s)).entry((hash, text.len() as u32)).or_insert(next);
+    if serial == next { s[SERIAL_NO] = next; }
+    serial
 }
 
 // CPU clipping needs the same position transform as the vertex shader.
@@ -364,13 +423,14 @@ pub unsafe fn invariant(s: &State) -> bool {
 
 pub fn select(s: &mut State, st: usize, on: bool) -> bool {
     let i = bound(s, st);
-    let version = if on { s[VERSION + i] } else { 0 };
+    let one = *program(s, i);
+    let version = if on { one.version } else { 0 };
     if on && version == 0 && s[VP + st] != 0 {
         return false;
     }
     s[PROGRAM_V + st] = version;
-    s[SOURCES + st * 2] = s[entry(i) + 3];
-    s[SOURCES + st * 2 + 1] = if on { s[LENGTH + i] } else { 0 };
+    s[SOURCES + st * 2] = one.source;
+    s[SOURCES + st * 2 + 1] = if on { one.length } else { 0 };
     true
 }
 
@@ -388,12 +448,12 @@ pub extern "C" fn program_info(s: &mut State, target: u32, key: u32, string: boo
         fail(s, 0x500);
         return 0;
     };
-    let i = bound(s, st);
+    let one = *program(s, bound(s, st));
     let value = match key {
-        0x8627 => s[LENGTH + i],
-        0x8628 => s[entry(i) + 3],
+        0x8627 => one.length,
+        0x8628 => one.source,
         0x8876 => {
-            if s[VERSION + i] != 0 {
+            if one.version != 0 {
                 0x8875
             } else {
                 0
