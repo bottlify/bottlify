@@ -93,6 +93,47 @@ test('SHWriteDataBlockList keeps original boundaries across Writes and sends one
     assert.equal(m.freed.length, before + 1);
 });
 
+testAtWidths('a stream is sought by an offset of two stack dwords, or one slot', pointerSize=>{
+    const m = machine({}, pointerSize);
+    /** Each Seek's arguments past the stream. @type {(number | bigint)[][]} */
+    const seeks = [];
+    let position = 0;
+    const bytes = new Uint8Array(0x20000);
+    // A block no list may hold, then the end of the list.
+    new DataView(bytes.buffer).setUint32(0, 0x10004, true);
+    const stream = m.object([()=>0, ()=>0, ()=>0,
+        ([, at, size, count])=>{
+            m.memory.set(bytes.subarray(position, position + size), at);
+            m.view.setUint32(count, size, true);
+            position += size;
+            return 0;
+        },
+        ()=>0,
+        ([, ...args])=>{
+            seeks.push(args);
+            const [origin, out] = args.slice(-2);
+            const offset = Number(args[0]);
+            position = origin === 1 ? position + offset : offset;
+            if (out !== 0)
+            {
+                m.base.guest.set64(out, position);
+            }
+            return 0;
+        },
+        ...new Array(6).fill(()=>0), ()=>-1]);
+    /** @param {number} value */
+    const offset = value=>(pointerSize === 8 ? [BigInt(value)] : [value, 0]);
+
+    assert.equal(m.fns.SHReadDataBlockList.handler([stream, m.count(0)]), 0);
+    assert.deepEqual(seeks.map(args=>args.slice(0, -1)),
+        [[...offset(0), 1], [...offset(0x10004), 0]], 'the block stepped over');
+    assert.equal(position, 0x10004);
+    seeks.length = 0;
+    assert.equal(m.fns.SHIsEmptyStream.handler([stream]), 0, 'no Stat, and a dword to read');
+    assert.equal(m.fns.IStream_Reset.handler([stream]), 0);
+    assert.deepEqual(seeks, [[...offset(0), 0, 0], [...offset(0), 0, 0]]);
+});
+
 test('each numbered export has one number, and the loader is told every one', ()=>{
     const { fns } = machine();
     const numbers = new Set(SHLWAPI_NAMED_ORDINALS.map(([ordinal])=>ordinal));

@@ -21,7 +21,7 @@
  */
 
 import { dwordBytes } from './text.js';
-import { wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
 import { signed } from '../../../system/signature.js';
 
@@ -62,7 +62,8 @@ const STREAM_SEEK_CUR = 1;
  * @property {(address: number) => void} [free]
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
- * @property {(steps: Generator<{ entry: number, args: number[] }, any, number>) => any} [drive]
+ * @property {(steps: Generator<{ entry: number,
+ *     args: (number | bigint)[] }, any, number>) => any} [drive]
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process: the STATSTG it is given is wider.
  */
 
@@ -221,12 +222,21 @@ export function createDataBlockFunctions(host){
     /**
      * A method of the program's stream.
      *
-     * @param {number} stream @param {number} slot @param {...number} args
-     * @returns {Generator<{ entry: number, args: number[] }, number, number>}
+     * @param {number} stream @param {number} slot @param {...(number | bigint)} args
+     * @returns {Generator<{ entry: number, args: (number | bigint)[] }, number, number>}
      */
     function* method(stream, slot, ...args){
         return yield { entry: guest.method(stream, slot), args: [stream, ...args] };
     }
+
+    /**
+     * Its Seek, the offset a LARGE_INTEGER by value.
+     *
+     * @param {number} stream @param {number} offset @param {number} origin
+     * @param {number} position  where the new one goes, or null
+     */
+    const seek = (stream, offset, origin, position)=>method(stream, SEEK,
+        ...pointerWidth(guest.pointerSize).quadword(offset), origin, position);
 
     /**
      * Steps over scratch memory, freed when they end; without a way to call
@@ -432,11 +442,11 @@ export function createDataBlockFunctions(host){
                         }
                         if (size > MOST_BLOCK || size < HEADER)
                         {
-                            status = yield* method(stream, SEEK, 0, 0, STREAM_SEEK_CUR, position);
+                            status = yield* seek(stream, 0, STREAM_SEEK_CUR, position);
                             if (status >= 0)
                             {
                                 const next = guest.u32(position) + size - 4;
-                                yield* method(stream, SEEK, next >>> 0, 0, STREAM_SEEK_SET, 0);
+                                yield* seek(stream, next >>> 0, STREAM_SEEK_SET, 0);
                             }
                             break;
                         }
@@ -488,7 +498,7 @@ export function createDataBlockFunctions(host){
                     {
                         return 1;
                     }
-                    yield* method(stream, SEEK, 0, 0, STREAM_SEEK_SET, 0);
+                    yield* seek(stream, 0, STREAM_SEEK_SET, 0);
                     return 0;
                 });
             },
@@ -518,7 +528,7 @@ export function createDataBlockFunctions(host){
             sig: 'HRESULT IStream_Reset(IStream *pstm)',
             /** @param {number[]} args */
             handler: ([stream])=>withScratch(4, function* (){
-                return yield* method(stream, SEEK, 0, 0, STREAM_SEEK_SET, 0);
+                return yield* seek(stream, 0, STREAM_SEEK_SET, 0);
             }),
         },
 
