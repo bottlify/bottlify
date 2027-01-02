@@ -61,9 +61,9 @@ const writing = (kind, instructions)=>assemble({ kind, major: 5,
         ...instructions, storeUavTyped(u(1), lu(0, 0, 0, 0), lu(1, 1, 1, 1)), ret()] });
 
 /** A device of Direct3D 11 drawn by the core, or by the JavaScript under a census.
- * @param {any} extra @param {string[]} features */
-function deviceWith(extra, features){
-    const gpu = createFakeDevice({ features });
+ * @param {any} extra */
+function deviceWith(extra){
+    const gpu = createFakeDevice({ features: [] });
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features ??= new Set();
     const memory = new Uint8Array(1 << 20);
@@ -134,10 +134,6 @@ function computed({ device, made, texture }, Format, returned, writes){
     device.Dispatch(1, 1, 1);
 }
 
-/** What the GPU has for a program, which stops for the lack of it or only past it.
- * @type {Record<string, string[]>} */
-const GPU_HAS = { 'a volume of compressed blocks': ['texture-compression-bc'] };
-
 /** What stops the core, by its word, and a program that meets it.
  * @type {Record<string, (world: World) => void>} */
 const PROGRAMS = {
@@ -165,11 +161,15 @@ const PROGRAMS = {
         [R32_FLOAT, R32_UINT].forEach(Format=>world.made('CreateShaderResourceView', texture,
             { Format, ViewDimension: 6 }));
     },
-    'a texture of format': world=>{
-        world.texture(BC1_UNORM, SHADER_RESOURCE);
-    },
-    'a volume of compressed blocks': world=>{
-        world.texture(BC1_UNORM, SHADER_RESOURCE, { Depth: 4 });
+    'blocks this GPU keeps as texels read back': world=>world.device.CopyResource(
+        world.texture(BC1_UNORM, 0, STAGED), world.texture(BC1_UNORM, SHADER_RESOURCE)),
+    'bytes on their way back written into blocks kept as texels': world=>{
+        // A texel of eight bytes is a block's.
+        const LARGE = { Width: 32, Height: 32 };
+        const staged = world.texture(BC1_UNORM, 0, { ...STAGED, ...LARGE });
+        world.device.CopySubresourceRegion(staged, 0, 0, 0, 0, world.texture(
+            DXGI_FORMAT.R16G16B16A16_FLOAT, RENDER_TARGET), 0, null);
+        world.device.CopyResource(world.texture(BC1_UNORM, SHADER_RESOURCE, LARGE), staged);
     },
     'constants copied from what only the GPU has': world=>world.device.CopyResource(
         world.buffer(64, CONSTANT_BUFFER), world.buffer(64, VERTEX_BUFFER)),
@@ -207,6 +207,7 @@ const OF_ITS_OWN = ['more words than there was room for', 'a call before `begin`
     'a landing in no memory', 'a mistake of its own at', 'a binding of no kind it knows'];
 /** Stops the device's rules keep every program from, and by what. */
 const KEPT_FROM = {
+    'a texture of format': 'the device refuses what no GPU has anything like',
     'levels made of a texture that is no target': 'GENERATE_MIPS is refused without RENDER_TARGET',
     'a copy between texels of other sizes': 'a copy is between formats of one group',
 };
@@ -242,7 +243,7 @@ test('every word the core stops with has a program here, and every program a wor
 
 /** What the core drawing alone stops with. @param {string} word */
 const stopOf = word=>{
-    const world = deviceWith({ live: rustLive }, GPU_HAS[word] ?? []);
+    const world = deviceWith({ live: rustLive });
     try
     {
         PROGRAMS[word](world);
@@ -260,7 +261,7 @@ for (const word of Object.keys(PROGRAMS))
 {
     test(`the census tells what stops the core: ${word}`, ()=>{
         assert.equal(stopOf(word), word);
-        const world = deviceWith({ live: rustCensus }, GPU_HAS[word] ?? []);
+        const world = deviceWith({ live: rustCensus });
         try
         {
             PROGRAMS[word](world);

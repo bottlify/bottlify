@@ -90,10 +90,10 @@ or wholly the other way:
   the buffers between its passes, each said as lost; a predicate, which neither renderer asks: every
   draw runs, and that is said;
 - a texture shared between devices, a device context over one;
-- blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
-  between two textures whose texels are kept in other ways;
-- a typeless texture of many samples, or kept as wider texels, seen in a second format; a volume of
-  blocks;
+- blocks out of a texture whose GPU has none of them: it is kept as the texels they make
+  (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which
+  the JavaScript has not either; a copy between two textures whose texels are kept in other ways;
+- a typeless texture of many samples, or kept as wider texels, seen in a second format;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
   constants out of what only the GPU has;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.

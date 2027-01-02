@@ -13,6 +13,8 @@
 extern crate alloc;
 
 mod bindings;
+#[path = "../d3d10/blocks-rust/decode.rs"]
+mod decode;
 mod blits;
 mod clears;
 mod copies;

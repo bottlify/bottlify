@@ -175,7 +175,7 @@ function watched(options){
         } };
 }
 
-/** @param {{ features: string[], unclips: boolean, samples?: number,
+/** @param {{ features: string[], unclips: boolean, samples?: number, blocks?: boolean,
  *     eleven?: boolean, live?: any }} can
  *     `samples`: what the GPU answers for every draw counted */
 export function inJavaScript(can){
@@ -194,7 +194,7 @@ export function inJavaScript(can){
     const out = {};
     const options = { ...deviceRooms(), backend, guest, depthClipControl: can.unclips,
         live: can.live, gpuDevice: gpu.device,
-        compressedTextures: true,
+        compressedTextures: can.blocks !== false,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
             void said.push(detail) };
