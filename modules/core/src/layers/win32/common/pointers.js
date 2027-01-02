@@ -33,6 +33,8 @@ import { highOf } from '../../../system/layout.js';
  *     in a 64-bit one. Given as two dwords there, it moved every argument after
  *     it one slot on: an IStream::Seek took its origin for the position's out-
  *     pointer and wrote through address 2.
+ * @property {(low: number, high: number) => (number | bigint)[]} pair
+ *     Two dwords passed by value as one structure - a POINTL, a SIZE - as `quadword` passes them.
  */
 
 /** @type {Map<number, PointerWidth>} */
@@ -85,6 +87,8 @@ export function pointerWidth(size = 4){
             return size === 8 ? [whole]
                 : [Number(whole & 0xffffffffn), Number(whole >> 32n)];
         },
+        pair: (low, high)=>(size === 8
+            ? [BigInt(high >>> 0) << 32n | BigInt(low >>> 0)] : [low, high]),
     };
     widths.set(size, width);
     return width;

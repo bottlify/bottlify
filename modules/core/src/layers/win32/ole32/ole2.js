@@ -1068,14 +1068,15 @@ export function createOle2Functions(env){
             }
             return 0;
         };
-        /** @param {number} object @param {number} slot @param {number[]} args */
+        const { pair } = pointerWidth(guest.pointerSize);
+        /** @param {number} object @param {number} slot @param {(number | bigint)[]} args */
         const call = async(object, slot, args)=>
             (await env.callMethod(object, slot, args, thread)) | 0;
         /**
          * A target's call that answers an effect: it is handed the allowed
          * ones and gives back its own, which the source sees narrowed.
          *
-         * @param {number} at @param {number} slot @param {number[]} args
+         * @param {number} at @param {number} slot @param {(number | bigint)[]} args
          */
         const ask = async(at, slot, args)=>{
             guest.set32(effectAt, allowed);
@@ -1119,7 +1120,8 @@ export function createOle2Functions(env){
                     effect = DROPEFFECT_NONE;
                     if (target !== 0)
                     {
-                        const answer = await ask(target, DROPTARGET_DRAG_ENTER, [data, keys, x, y]);
+                        const answer = await ask(target, DROPTARGET_DRAG_ENTER,
+                            [data, keys, ...pair(x, y)]);
                         entered = answer.hr >= 0;
                         effect = entered ? answer.effect & allowed : DROPEFFECT_NONE;
                     }
@@ -1136,14 +1138,16 @@ export function createOle2Functions(env){
                         await call(target, DROPTARGET_DRAG_LEAVE, []);
                         return { hr: DRAGDROP_S_DROP, effect: DROPEFFECT_NONE };
                     }
-                    const dropped = await ask(target, DROPTARGET_DROP, [data, keys, x, y]);
+                    const dropped = await ask(target, DROPTARGET_DROP,
+                        [data, keys, ...pair(x, y)]);
                     return dropped.hr === S_OK
                         ? { hr: DRAGDROP_S_DROP, effect: dropped.effect }
                         : { hr: dropped.hr, effect: dropped.effect };
                 }
                 if (entered)
                 {
-                    const answer = await ask(target, DROPTARGET_DRAG_OVER, [keys, x, y]);
+                    const answer = await ask(target, DROPTARGET_DRAG_OVER,
+                        [keys, ...pair(x, y)]);
                     effect = answer.hr >= 0 ? answer.effect & allowed : DROPEFFECT_NONE;
                     await call(source, DROPSOURCE_GIVE_FEEDBACK, [effect]);
                 }
