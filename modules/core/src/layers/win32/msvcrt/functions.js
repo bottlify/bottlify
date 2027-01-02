@@ -717,6 +717,7 @@ export function createMsvcrtFunctions(host){
         ? createDescriptors({
             rows,
             files, write: host.write, errno, fmode: ()=>globals.get('fmode'),
+            ...host.divergence ? { divergence: host.divergence } : {},
             handles: host.handles,
             guest: host.guest,
             ...host.allocate && host.free ? { heap: { allocate: host.allocate, free: host.free } }

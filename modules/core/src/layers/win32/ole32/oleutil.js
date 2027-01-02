@@ -18,7 +18,7 @@
 
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { GuestStream } from '../common/guest-stream.js';
-import { wholeAddress } from '../common/pointers.js';
+import { answered, wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
 import { utf16z } from '../common/utf16.js';
 import { struct } from '../../../system/layout.js';
@@ -175,9 +175,7 @@ export function createOleUtil(env){
         {
             return null;
         }
-        // An address past 4 GiB (GlobalLock's) whole, a dword as the signed one it is.
-        const value = await answer;
-        return value >= 2 ** 32 ? value : value | 0;
+        return answered(await answer);
     };
 
     /** The formats said once to be beyond copying. @type {Set<string>} */

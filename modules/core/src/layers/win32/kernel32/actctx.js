@@ -37,7 +37,7 @@ import { x65599Step } from '../../../system/hash.js';
 import { afterWait } from '../after-wait.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
-import { struct } from '../../../system/layout.js';
+import { fieldOf, struct, write } from '../../../system/layout.js';
 import { NO_ROOM } from './vfs.js';
 import { blockLayouts } from './teb.js';
 import { resourceOfImage } from '../../loader/internal/resources.js';
@@ -142,10 +142,17 @@ const FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX = 0x1;
 const FIND_ACTCTX_SECTION_KEY_RETURN_FLAGS = 0x2;
 const FIND_ACTCTX_SECTION_KEY_RETURN_ASSEMBLY_METADATA = 0x4;
 const KEYED_DATA_FLAG_FOUND_IN_PROCESS_DEFAULT = 0x1;
-/** ACTCTX_SECTION_KEYED_DATA: what has to be there, and where its fields are. */
-const KEYED_DATA_MINIMUM = 36;
-const KEYED_DATA_FLAGS_END = 44;
-const KEYED_DATA_FULL = 64;
+/**
+ * ACTCTX_SECTION_KEYED_DATA. A caller's cbSize reaches at least to its roster index, and what
+ * lies past it is not written.
+ */
+const KEYED_DATA = struct([['cbSize', 'u32'], ['ulDataFormatVersion', 'u32'], ['lpData', 'ptr'],
+    ['ulLength', 'u32'], ['lpSectionGlobalData', 'ptr'], ['ulSectionGlobalDataLength', 'u32'],
+    ['lpSectionBase', 'ptr'], ['ulSectionTotalLength', 'u32'], ['hActCtx', 'ptr'],
+    ['ulAssemblyRosterIndex', 'u32'], ['ulFlags', 'u32'],
+    ['AssemblyMetadata', struct([['lpInformation', 'ptr'], ['lpSectionBase', 'ptr'],
+        ['ulSectionLength', 'u32'], ['lpSectionGlobalDataBase', 'ptr'],
+        ['ulSectionGlobalDataLength', 'u32']])]]);
 
 /** A string section, as Windows lays it out: 'SsHd', then an index, names and data. */
 const STRING_SECTION_MAGIC = 0x64487353;
@@ -617,6 +624,7 @@ export function createActivationContexts(host){
     const width = pointerWidth(host.pointerSize === 8 ? 8 : 4);
     const { teb: TEB } = blockLayouts(width.size);
     const SF = FRAME.at(width.size);
+    const KEYED = KEYED_DATA.at(width.size);
     const { actctx: ACTCTX, ends, basic, detailed, assembly: ASSEMBLY, file: FILE } =
         STRUCTURES[width.size];
     const FIELD_ENDS = ENDED_FLAGS.map((flag, index)=>[flag, ends[index]]);
@@ -1400,30 +1408,32 @@ export function createActivationContexts(host){
      * @param {Exclude<ReturnType<typeof find>, { status: number }>} found
      */
     const fillKeyed = (data, flags, found)=>{
-        const size = guest.u32(data);
-        const bytes = new Uint8Array(Math.min(size, KEYED_DATA_FULL) - 4);
-        const view = new DataView(bytes.buffer);
-        const put = (/** @type {number} */ offset, /** @type {number} */ value)=>{
-            if (offset + 4 <= bytes.length + 4)
+        const size = Math.min(guest.u32(data), KEYED.SIZE);
+        const returnContext = (flags & FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX) !== 0;
+        const { section, entry } = found;
+        /** @param {string} name @param {number} value */
+        const put = (name, value)=>{
+            const field = /** @type {import('../../../system/layout.js').Field} */ (
+                fieldOf(KEYED, name));
+            if (field.offset + field.size <= size)
             {
-                view.setUint32(offset - 4, value >>> 0, true);
+                write(guest, data, KEYED, name, value);
             }
         };
-        put(4, 1);
-        put(8, found.section.base + found.entry.offset);
-        put(12, found.entry.length);
-        put(16, found.section.global === 0 ? 0 : found.section.base + found.section.global);
-        put(20, found.section.globalLength);
-        put(24, found.section.base);
-        put(28, found.section.size);
-        const returnContext = (flags & FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX) !== 0;
-        put(32, returnContext ? found.context.handle : 0);
-        put(36, found.entry.roster);
-        if (size >= KEYED_DATA_FLAGS_END && (flags & FIND_ACTCTX_SECTION_KEY_RETURN_FLAGS) !== 0)
+        guest.fill(data + 4, 0, size - 4);
+        put('ulDataFormatVersion', 1);
+        put('lpData', section.base + entry.offset);
+        put('ulLength', entry.length);
+        put('lpSectionGlobalData', section.global === 0 ? 0 : section.base + section.global);
+        put('ulSectionGlobalDataLength', section.globalLength);
+        put('lpSectionBase', section.base);
+        put('ulSectionTotalLength', section.size);
+        put('hActCtx', returnContext ? found.context.handle : 0);
+        put('ulAssemblyRosterIndex', entry.roster);
+        if ((flags & FIND_ACTCTX_SECTION_KEY_RETURN_FLAGS) !== 0 && found.fallback)
         {
-            put(40, found.fallback ? KEYED_DATA_FLAG_FOUND_IN_PROCESS_DEFAULT : 0);
+            put('ulFlags', KEYED_DATA_FLAG_FOUND_IN_PROCESS_DEFAULT);
         }
-        guest.setBytes(data + 4, bytes);
         if (returnContext)
         {
             addRef(found.context);
@@ -1440,7 +1450,7 @@ export function createActivationContexts(host){
         const known = FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX | FIND_ACTCTX_SECTION_KEY_RETURN_FLAGS
             | FIND_ACTCTX_SECTION_KEY_RETURN_ASSEMBLY_METADATA;
         if ((flags & ~known) !== 0 || guid !== 0 || key === null
-            || (data !== 0 && guest.u32(data) < KEYED_DATA_MINIMUM))
+            || (data !== 0 && guest.u32(data) < KEYED.ulAssemblyRosterIndex))
         {
             return STATUS_INVALID_PARAMETER;
         }

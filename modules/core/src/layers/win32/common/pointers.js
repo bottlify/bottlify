@@ -33,6 +33,8 @@ import { highOf } from '../../../system/layout.js';
  *     in a 64-bit one. Given as two dwords there, it moved every argument after
  *     it one slot on: an IStream::Seek took its origin for the position's out-
  *     pointer and wrote through address 2.
+ * @property {(low: number, high: number) => (number | bigint)[]} pair
+ *     Two dwords passed by value as one structure - a POINTL, a SIZE - as `quadword` passes them.
  */
 
 /** @type {Map<number, PointerWidth>} */
@@ -84,6 +86,13 @@ export function pointerWidth(size = 4){
                 typeof value === 'bigint' ? value : BigInt(Math.trunc(value)));
             return size === 8 ? [whole]
                 : [Number(whole & 0xffffffffn), Number(whole >> 32n)];
+        },
+        pair: (low, high)=>{
+            if (size === 4)
+            {
+                return [low, high]; // cold: a drag's step, or a call passed on
+            }
+            return [BigInt(high >>> 0) << 32n | BigInt(low >>> 0)]; // cold: the same
         },
     };
     widths.set(size, width);
@@ -346,3 +355,11 @@ export const forwarded = (args, index, signed = false)=>{
     return (high >>> 0) === said ? (signed ? low | 0 : low)
         : BigInt(high >>> 0) << 32n | BigInt(low);
 };
+
+/**
+ * What another library's export answered its caller here: an address past 4 GiB as it is, all
+ * else the dword the bridge would widen.
+ *
+ * @param {number} answer
+ */
+export const answered = answer=>(answer >= 2 ** 32 ? answer : answer | 0);

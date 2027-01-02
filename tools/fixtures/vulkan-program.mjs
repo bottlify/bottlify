@@ -9,9 +9,12 @@
  * the last. A call that fails ends it, its exit code not 0.
  */
 
-import * as V from '../../modules/core/src/layers/graphics/vulkan/structs.js';
+import { structsAt } from '../../modules/core/src/layers/graphics/vulkan/structs.js';
 import { VkFormat, VkImageLayout } from '../../modules/core/src/layers/graphics/vulkan/constants.js';
 import { at, held, u32, widthProgram } from './width-program.mjs';
+
+/** The program is a 32-bit one. */
+const V = structsAt(4);
 
 const WS_POPUP_VISIBLE = 0x90000000;
 /** The images of the swapchain, taken in turn. */

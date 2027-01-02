@@ -101,6 +101,76 @@ export class Pipe extends OwnNode {
 }
 
 /**
+ * A pipe of kernel32's under a descriptor made of its handle: its bytes come as they are written,
+ * and a read of what is not there yet waits. What was taken of it and not read stays here.
+ */
+export class HandlePipe extends Pipe {
+    /** Whether its writers are gone, or it was refused. */
+    isOver = false;
+
+    /** @param {PipeTransfers} transfers */
+    constructor(transfers){
+        super();
+        this.transfers = transfers;
+    }
+
+    /**
+     * From `least` bytes, which it waits for, to `length`: fewer only at the end.
+     *
+     * @param {number} offset @param {number} length @param {number} [least]
+     * @returns {any}  the bytes, or a promise of them
+     */
+    read(offset, length, least = 1){
+        if (this.isOver || length === 0 || this.available(offset) >= Math.min(least, length))
+        {
+            return super.read(offset, length);
+        }
+        const answer = this.transfers.read(length);
+        return answer instanceof Promise ? this.later(answer, offset, length, least)
+            : this.came(answer, offset, length, least);
+    }
+
+    /** @param {Promise<PipeAnswer>} answer @param {number} offset @param {number} length
+     * @param {number} least */
+    later(answer, offset, length, least){
+        // cold: a wait for the writer.
+        return answer.then(one=>this.came(one, offset, length, least));
+    }
+
+    /** @param {PipeAnswer} answer @param {number} offset @param {number} length
+     * @param {number} least @returns {any} */
+    came(answer, offset, length, least){
+        const bytes = answer.bytes ?? NOTHING;
+        // An error, or a message of no bytes, which the runtime takes for the end too.
+        this.isOver = bytes.length === 0;
+        super.write(bytes);
+        return this.read(offset, length, least);
+    }
+
+    /** @param {Uint8Array} bytes */
+    write(bytes){
+        const answer = this.transfers.write(bytes);
+        // One on its way to another worker's pipe is taken.
+        return answer instanceof Promise || answer.status === 0 ? bytes.length : 0;
+    }
+}
+
+/** @typedef {Object} PipeTransfers
+ * @property {(length: number) => PipeAnswer | Promise<PipeAnswer>} read
+ * @property {(bytes: Uint8Array) => PipeAnswer | Promise<PipeAnswer>} write */
+/** @typedef {{ status: number, bytes?: Uint8Array }} PipeAnswer */
+
+/** @param {Uint8Array} taken @param {(bytes: Uint8Array, at: number) => void} put */
+const given = (taken, put)=>{
+    put(taken, 0);
+    return taken.length;
+};
+/** @param {Promise<Uint8Array>} taken @param {(bytes: Uint8Array, at: number) => void} put */
+const givenLater = (taken, put)=>
+    // cold: a wait for a pipe's writer.
+    taken.then(bytes=>given(bytes, put));
+
+/**
  * The volume with such nodes in it: one is read, written, held and closed by itself, everything
  * else is the volume's.
  *
@@ -127,8 +197,7 @@ export function withOwnNodes(files){
                 return files.readInto(node, offset, length, put);
             }
             const taken = node.read(offset, length);
-            put(taken, 0);
-            return taken.length;
+            return taken instanceof Promise ? givenLater(taken, put) : given(taken, put);
         },
 
         /** @param {any} node @param {number} offset @param {Uint8Array} bytes

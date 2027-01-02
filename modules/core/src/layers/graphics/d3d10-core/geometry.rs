@@ -14,7 +14,7 @@ use crate::dxbc::Element;
 use crate::frame::{any_usage, counts_usage, Frame, Grid};
 use crate::indirect::Unknown;
 use crate::link::Attribute;
-use crate::making::{made_layout, Divided, Drawn};
+use crate::making::{made_layout, options, varied, Divided, Drawn};
 use crate::objects::{translated, Object, Program, StreamOut, Write, SLOTS_OUT};
 use crate::shader::Options;
 use crate::stages::{self, Geometry};
@@ -540,6 +540,7 @@ impl Device {
                 now.streams.get(slot as usize).map_or(0, |one| one.stride)
             }));
         }
+        varied(&self.objects, &now.vertex, &mut key);
         if !self.passes.contains_key(&key) {
             let made = self.link_vertices(next, taken, registers);
             self.passes.insert(key.clone(), made);
@@ -552,7 +553,7 @@ impl Device {
             .ok_or_else(damaged);
         let (vertex, next) = (bytes(self.now.vertex.program)?, bytes(next)?);
         let vertex = dxbc::read(&vertex).ok_or_else(damaged)?;
-        let options = Options::default();
+        let options = options(&self.objects, &self.now.vertex);
         let vs = translated(&vertex, &options).ok_or_else(damaged)?;
         let next = inputs_of(&next, taken).ok_or_else(damaged)?;
         let attributes: Vec<Attribute> = vs.inputs.iter()
@@ -581,13 +582,14 @@ impl Device {
     /// The domain shader's, over every index the tessellator made.
     fn positions_pass(&mut self, stage: &Geometry, divided: &Divided) -> Vec<u32> {
         let (domain, geometry) = (self.now.domain.program, self.now.geometry.program);
-        let key = [POSITIONS, self.serial(domain), self.serial(divided.hull), self.serial(geometry),
-            stage.taken];
-        if !self.passes.contains_key(&key[..]) {
+        let mut key: Vec<u32> = [POSITIONS, self.serial(domain), self.serial(divided.hull),
+            self.serial(geometry), stage.taken].into();
+        varied(&self.objects, &self.now.domain, &mut key);
+        if !self.passes.contains_key(&key) {
             let made = self.link_positions(stage, divided);
-            self.passes.insert(key.into(), made);
+            self.passes.insert(key.clone(), made);
         }
-        key.into()
+        key
     }
     fn link_positions(&mut self, stage: &Geometry, divided: &Divided) -> Result<Pass, String> {
         let damaged = || String::from("a shader whose program is damaged");
@@ -597,7 +599,8 @@ impl Device {
         let (hull, next) = (bytes(divided.hull)?, bytes(self.now.geometry.program)?);
         let domain = dxbc::read(&domain).ok_or_else(damaged)?;
         let hull = dxbc::read(&hull).ok_or_else(damaged)?;
-        let shader = translated(&domain, &Options::default()).ok_or_else(damaged)?;
+        let shader = translated(&domain, &options(&self.objects, &self.now.domain))
+            .ok_or_else(damaged)?;
         let next = inputs_of(&next, stage.taken).ok_or_else(damaged)?;
         let module = stages::positions(&shader, &domain, &hull, &divided.patch, &next, stage.inputs);
         self.of_shader(module, &[Read, Read, Read, Read, Read, Told, Written, Read], Vec::new())
@@ -605,18 +608,21 @@ impl Device {
 
     /// `limited`: 1 where it stops at a count only the GPU has, 2 at one of instances too.
     fn geometry_pass(&mut self, stage: &Geometry, limited: u32) -> Vec<u32> {
-        let key = [GEOMETRY, self.serial(self.now.geometry.program), stage.taken, limited];
-        if !self.passes.contains_key(&key[..]) {
+        let mut key: Vec<u32> = [GEOMETRY, self.serial(self.now.geometry.program), stage.taken,
+            limited].into();
+        varied(&self.objects, &self.now.geometry, &mut key);
+        if !self.passes.contains_key(&key) {
             let made = self.link_geometry(stage, limited);
-            self.passes.insert(key.into(), made);
+            self.passes.insert(key.clone(), made);
         }
-        key.into()
+        key
     }
     fn link_geometry(&mut self, stage: &Geometry, limited: u32) -> Result<Pass, String> {
         let damaged = || String::from("a shader whose program is damaged");
         let bytes = self.program_of(self.now.geometry.program).ok_or_else(damaged)?.bytes.clone();
         let container = dxbc::read(&bytes).ok_or_else(damaged)?;
-        let mut shader = translated(&container, &Options::default()).ok_or_else(damaged)?;
+        let mut shader = translated(&container, &options(&self.objects, &self.now.geometry))
+            .ok_or_else(damaged)?;
         if container.stage != dxbc::Stage::Geometry {
             shader = stages::passed(shader, stage.taken).0;
         }

@@ -7,17 +7,17 @@
 /**
  * The Vulkan structures a program passes by pointer, each declared once as
  * vulkan_core.h (and vulkan_win32.h for the surface) declares it and laid
- * out by `system/layout.js`. The runtime serves 32-bit programs - its
- * commands are stdcall traps - so each export is the structure at four
- * bytes a pointer; `layoutOf(table).at(8)` is the same declaration in a
- * 64-bit process.
+ * out by `system/layout.js` at the process's width: `structsAt(width)` is
+ * every one of them as a table of offsets. The commands are stdcall traps in a
+ * 32-bit process, and the x64 convention's in a 64-bit one.
  *
  * Three rules of the header produce every offset, and every one of them is a
  * trap for a reader used to the 64-bit build:
  *
  * - **A pointer and a `size_t` are a pointer's size** (`ptr`). So in a 32-bit
  *   process `pNext` is at 4 and the first real field at 8, and a structure of
- *   pointers and counts packs with no padding at all.
+ *   pointers and counts packs with no padding at all; at 64 bits `pNext` is at 8 and
+ *   every count before a pointer has four bytes of padding after it.
  * - **A `VkDeviceSize`, a `uint64_t` and every non-dispatchable handle are
  *   eight bytes, aligned to eight, at either width.** Non-dispatchable
  *   handles are 64-bit even on a 32-bit build - the header says so, in a
@@ -25,12 +25,12 @@
  *   sits at 16, not 12, with four bytes of padding after `flags`. A
  *   structure holding one is eight-aligned, its size a multiple of eight.
  * - **A dispatchable handle is a pointer.** `VkDevice`, `VkQueue` and
- *   `VkCommandBuffer` are four bytes in a 32-bit process, so an array of
+ *   `VkCommandBuffer` are four bytes in a 32-bit process, so there an array of
  *   command buffers is an array of dwords while an array of semaphores is an
  *   array of qwords.
  */
 
-import { layoutOf, struct, union } from '../../../system/layout.js';
+import { struct, union } from '../../../system/layout.js';
 import { labelAt } from '../internal/guest-text.js';
 import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
@@ -45,19 +45,18 @@ const DEVICE_SIZE = 'u64';
 /** The two fields every extensible structure begins with. */
 const HEAD = /** @type {const} */ ([['sType', 'u32'], ['pNext', 'ptr']]);
 
-/** @param {readonly Declared[]} fields */
-const at4 = fields=>struct(fields).at(4);
 /** @param {readonly string[]} names @param {'u32' | 'i32' | 'f32'} kind @returns {Declared[]} */
+// cold: as the module loads.
 const all = (names, kind)=>names.map(name=>[name, kind]);
 
 // --- base types ------------------------------------------------------------
 
-export const VkExtent2D = at4(all(['width', 'height'], 'u32'));
-export const VkExtent3D = at4(all(['width', 'height', 'depth'], 'u32'));
-export const VkOffset2D = at4(all(['x', 'y'], 'i32'));
-export const VkRect2D = at4([['offset', layoutOf(VkOffset2D)],
-    ['extent', layoutOf(VkExtent2D)]]);
-export const VkViewport = at4(all(['x', 'y', 'width', 'height', 'minDepth', 'maxDepth'],
+const VkExtent2D = struct(all(['width', 'height'], 'u32'));
+const VkExtent3D = struct(all(['width', 'height', 'depth'], 'u32'));
+const VkOffset2D = struct(all(['x', 'y'], 'i32'));
+const VkRect2D = struct([['offset', VkOffset2D],
+    ['extent', VkExtent2D]]);
+const VkViewport = struct(all(['x', 'y', 'width', 'height', 'minDepth', 'maxDepth'],
     'f32'));
 
 // --- instance and device creation -----------------------------------------
@@ -65,27 +64,27 @@ export const VkViewport = at4(all(['x', 'y', 'width', 'height', 'minDepth', 'max
 /** VK_MAX_EXTENSION_NAME_SIZE and VK_MAX_DESCRIPTION_SIZE. */
 const MAX_NAME = 256;
 
-export const VkApplicationInfo = at4([...HEAD, ['pApplicationName', 'ptr'],
+const VkApplicationInfo = struct([...HEAD, ['pApplicationName', 'ptr'],
     ['applicationVersion', 'u32'], ['pEngineName', 'ptr'], ['engineVersion', 'u32'],
     ['apiVersion', 'u32']]);
 
-export const VkInstanceCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkInstanceCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['pApplicationInfo', 'ptr'], ['enabledLayerCount', 'u32'], ['ppEnabledLayerNames', 'ptr'],
     ['enabledExtensionCount', 'u32'], ['ppEnabledExtensionNames', 'ptr']]);
 
-export const VkDeviceQueueCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkDeviceQueueCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['queueFamilyIndex', 'u32'], ['queueCount', 'u32'], ['pQueuePriorities', 'ptr']]);
 
-export const VkDeviceCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkDeviceCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['queueCreateInfoCount', 'u32'], ['pQueueCreateInfos', 'ptr'],
     ['enabledLayerCount', 'u32'], ['ppEnabledLayerNames', 'ptr'],
     ['enabledExtensionCount', 'u32'], ['ppEnabledExtensionNames', 'ptr'],
     ['pEnabledFeatures', 'ptr']]);
 
-export const VkExtensionProperties = at4([['extensionName', 'u8', MAX_NAME],
+const VkExtensionProperties = struct([['extensionName', 'u8', MAX_NAME],
     ['specVersion', 'u32']]);
 
-export const VkLayerProperties = at4([['layerName', 'u8', MAX_NAME], ['specVersion', 'u32'],
+const VkLayerProperties = struct([['layerName', 'u8', MAX_NAME], ['specVersion', 'u32'],
     ['implementationVersion', 'u32'], ['description', 'u8', MAX_NAME]]);
 
 // --- the physical device ---------------------------------------------------
@@ -97,7 +96,7 @@ export const VkLayerProperties = at4([['layerName', 'u8', MAX_NAME], ['specVersi
  * it moves. `minMemoryMapAlignment` is the one `size_t`, which is why the
  * 32-bit structure is eight bytes shorter than the 64-bit one.
  */
-export const VkPhysicalDeviceLimits = at4([
+const VkPhysicalDeviceLimits = struct([
     ...all(['maxImageDimension1D', 'maxImageDimension2D', 'maxImageDimension3D',
         'maxImageDimensionCube', 'maxImageArrayLayers', 'maxTexelBufferElements',
         'maxUniformBufferRange', 'maxStorageBufferRange', 'maxPushConstantsSize',
@@ -152,18 +151,18 @@ export const VkPhysicalDeviceLimits = at4([
     ['optimalBufferCopyRowPitchAlignment', DEVICE_SIZE], ['nonCoherentAtomSize', DEVICE_SIZE],
 ]);
 
-export const VkPhysicalDeviceSparseProperties = at4(all(['residencyStandard2DBlockShape',
+const VkPhysicalDeviceSparseProperties = struct(all(['residencyStandard2DBlockShape',
     'residencyStandard2DMultisampleBlockShape', 'residencyStandard3DBlockShape',
     'residencyAlignedMipSize', 'residencyNonResidentStrict'], 'u32'));
 
 /** VK_UUID_SIZE. */
 const UUID_SIZE = 16;
 
-export const VkPhysicalDeviceProperties = at4([
+const VkPhysicalDeviceProperties = struct([
     ...all(['apiVersion', 'driverVersion', 'vendorID', 'deviceID', 'deviceType'], 'u32'),
     ['deviceName', 'u8', MAX_NAME], ['pipelineCacheUUID', 'u8', UUID_SIZE],
-    ['limits', layoutOf(VkPhysicalDeviceLimits)],
-    ['sparseProperties', layoutOf(VkPhysicalDeviceSparseProperties)],
+    ['limits', VkPhysicalDeviceLimits],
+    ['sparseProperties', VkPhysicalDeviceSparseProperties],
 ]);
 
 /**
@@ -191,212 +190,211 @@ export const PHYSICAL_DEVICE_FEATURES = Object.freeze([
     'inheritedQueries',
 ]);
 
-export const VkPhysicalDeviceFeatures = at4(all(PHYSICAL_DEVICE_FEATURES, 'u32'));
+const VkPhysicalDeviceFeatures = struct(all(PHYSICAL_DEVICE_FEATURES, 'u32'));
 
-export const VkFormatProperties = at4(all(['linearTilingFeatures', 'optimalTilingFeatures',
+const VkFormatProperties = struct(all(['linearTilingFeatures', 'optimalTilingFeatures',
     'bufferFeatures'], 'u32'));
 
-export const VkQueueFamilyProperties = at4([
+const VkQueueFamilyProperties = struct([
     ...all(['queueFlags', 'queueCount', 'timestampValidBits'], 'u32'),
-    ['minImageTransferGranularity', layoutOf(VkExtent3D)],
+    ['minImageTransferGranularity', VkExtent3D],
 ]);
 
-export const VkMemoryType = at4(all(['propertyFlags', 'heapIndex'], 'u32'));
+const VkMemoryType = struct(all(['propertyFlags', 'heapIndex'], 'u32'));
 /** A `VkDeviceSize` then a dword: sixteen bytes, four of them padding. */
-export const VkMemoryHeap = at4([['size', DEVICE_SIZE], ['flags', 'u32']]);
+const VkMemoryHeap = struct([['size', DEVICE_SIZE], ['flags', 'u32']]);
 
 /** VK_MAX_MEMORY_TYPES and VK_MAX_MEMORY_HEAPS. */
 const MAX_MEMORY_TYPES = 32;
 const MAX_MEMORY_HEAPS = 16;
 
-export const VkPhysicalDeviceMemoryProperties = at4([['memoryTypeCount', 'u32'],
-    ['memoryTypes', layoutOf(VkMemoryType), MAX_MEMORY_TYPES], ['memoryHeapCount', 'u32'],
-    ['memoryHeaps', layoutOf(VkMemoryHeap), MAX_MEMORY_HEAPS]]);
+const VkPhysicalDeviceMemoryProperties = struct([['memoryTypeCount', 'u32'],
+    ['memoryTypes', VkMemoryType, MAX_MEMORY_TYPES], ['memoryHeapCount', 'u32'],
+    ['memoryHeaps', VkMemoryHeap, MAX_MEMORY_HEAPS]]);
 
 // --- surface and swapchain -------------------------------------------------
 
 /** vulkan_win32.h's: the module and the window are a HINSTANCE and an HWND. */
-export const VkWin32SurfaceCreateInfoKHR = at4([...HEAD, ['flags', 'u32'],
+const VkWin32SurfaceCreateInfoKHR = struct([...HEAD, ['flags', 'u32'],
     ['hinstance', 'handle'], ['hwnd', 'handle']]);
 
-export const VkSurfaceCapabilitiesKHR = at4([['minImageCount', 'u32'],
-    ['maxImageCount', 'u32'], ['currentExtent', layoutOf(VkExtent2D)],
-    ['minImageExtent', layoutOf(VkExtent2D)], ['maxImageExtent', layoutOf(VkExtent2D)],
+const VkSurfaceCapabilitiesKHR = struct([['minImageCount', 'u32'],
+    ['maxImageCount', 'u32'], ['currentExtent', VkExtent2D],
+    ['minImageExtent', VkExtent2D], ['maxImageExtent', VkExtent2D],
     ...all(['maxImageArrayLayers', 'supportedTransforms', 'currentTransform',
         'supportedCompositeAlpha', 'supportedUsageFlags'], 'u32')]);
 
-export const VkSurfaceFormatKHR = at4(all(['format', 'colorSpace'], 'u32'));
+const VkSurfaceFormatKHR = struct(all(['format', 'colorSpace'], 'u32'));
 
-export const VkSwapchainCreateInfoKHR = at4([...HEAD, ['flags', 'u32'], ['surface', HANDLE],
+const VkSwapchainCreateInfoKHR = struct([...HEAD, ['flags', 'u32'], ['surface', HANDLE],
     ...all(['minImageCount', 'imageFormat', 'imageColorSpace'], 'u32'),
-    ['imageExtent', layoutOf(VkExtent2D)],
+    ['imageExtent', VkExtent2D],
     ...all(['imageArrayLayers', 'imageUsage', 'imageSharingMode', 'queueFamilyIndexCount'],
         'u32'),
     ['pQueueFamilyIndices', 'ptr'],
     ...all(['preTransform', 'compositeAlpha', 'presentMode', 'clipped'], 'u32'),
     ['oldSwapchain', HANDLE]]);
 
-export const VkPresentInfoKHR = at4([...HEAD, ['waitSemaphoreCount', 'u32'],
+const VkPresentInfoKHR = struct([...HEAD, ['waitSemaphoreCount', 'u32'],
     ['pWaitSemaphores', 'ptr'], ['swapchainCount', 'u32'], ['pSwapchains', 'ptr'],
     ['pImageIndices', 'ptr'], ['pResults', 'ptr']]);
 
 // --- images ----------------------------------------------------------------
 
-export const VkImageCreateInfo = at4([...HEAD,
-    ...all(['flags', 'imageType', 'format'], 'u32'), ['extent', layoutOf(VkExtent3D)],
+const VkImageCreateInfo = struct([...HEAD,
+    ...all(['flags', 'imageType', 'format'], 'u32'), ['extent', VkExtent3D],
     ...all(['mipLevels', 'arrayLayers', 'samples', 'tiling', 'usage', 'sharingMode',
         'queueFamilyIndexCount'], 'u32'),
     ['pQueueFamilyIndices', 'ptr'], ['initialLayout', 'u32']]);
 
-export const VkComponentMapping = at4(all(['r', 'g', 'b', 'a'], 'u32'));
+const VkComponentMapping = struct(all(['r', 'g', 'b', 'a'], 'u32'));
 
-export const VkImageSubresourceRange = at4(all(['aspectMask', 'baseMipLevel', 'levelCount',
+const VkImageSubresourceRange = struct(all(['aspectMask', 'baseMipLevel', 'levelCount',
     'baseArrayLayer', 'layerCount'], 'u32'));
 
-export const VkImageViewCreateInfo = at4([...HEAD, ['flags', 'u32'], ['image', HANDLE],
-    ['viewType', 'u32'], ['format', 'u32'], ['components', layoutOf(VkComponentMapping)],
-    ['subresourceRange', layoutOf(VkImageSubresourceRange)]]);
+const VkImageViewCreateInfo = struct([...HEAD, ['flags', 'u32'], ['image', HANDLE],
+    ['viewType', 'u32'], ['format', 'u32'], ['components', VkComponentMapping],
+    ['subresourceRange', VkImageSubresourceRange]]);
 
-export const VkMemoryRequirements = at4([['size', DEVICE_SIZE], ['alignment', DEVICE_SIZE],
+const VkMemoryRequirements = struct([['size', DEVICE_SIZE], ['alignment', DEVICE_SIZE],
     ['memoryTypeBits', 'u32']]);
 
-export const VkMemoryAllocateInfo = at4([...HEAD, ['allocationSize', DEVICE_SIZE],
+const VkMemoryAllocateInfo = struct([...HEAD, ['allocationSize', DEVICE_SIZE],
     ['memoryTypeIndex', 'u32']]);
 
-export const VkBufferCreateInfo = at4([...HEAD, ['flags', 'u32'], ['size', DEVICE_SIZE],
+const VkBufferCreateInfo = struct([...HEAD, ['flags', 'u32'], ['size', DEVICE_SIZE],
     ...all(['usage', 'sharingMode', 'queueFamilyIndexCount'], 'u32'),
     ['pQueueFamilyIndices', 'ptr']]);
 
 // --- render passes and framebuffers ---------------------------------------
 
-export const VkAttachmentDescription = at4(all(['flags', 'format', 'samples', 'loadOp',
+const VkAttachmentDescription = struct(all(['flags', 'format', 'samples', 'loadOp',
     'storeOp', 'stencilLoadOp', 'stencilStoreOp', 'initialLayout', 'finalLayout'], 'u32'));
 
-export const VkAttachmentReference = at4(all(['attachment', 'layout'], 'u32'));
+const VkAttachmentReference = struct(all(['attachment', 'layout'], 'u32'));
 
-export const VkSubpassDescription = at4([
+const VkSubpassDescription = struct([
     ...all(['flags', 'pipelineBindPoint', 'inputAttachmentCount'], 'u32'),
     ['pInputAttachments', 'ptr'], ['colorAttachmentCount', 'u32'], ['pColorAttachments', 'ptr'],
     ['pResolveAttachments', 'ptr'], ['pDepthStencilAttachment', 'ptr'],
     ['preserveAttachmentCount', 'u32'], ['pPreserveAttachments', 'ptr'],
 ]);
 
-export const VkSubpassDependency = at4(all(['srcSubpass', 'dstSubpass', 'srcStageMask',
+const VkSubpassDependency = struct(all(['srcSubpass', 'dstSubpass', 'srcStageMask',
     'dstStageMask', 'srcAccessMask', 'dstAccessMask', 'dependencyFlags'], 'u32'));
 
-export const VkRenderPassCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkRenderPassCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['attachmentCount', 'u32'], ['pAttachments', 'ptr'], ['subpassCount', 'u32'],
     ['pSubpasses', 'ptr'], ['dependencyCount', 'u32'], ['pDependencies', 'ptr']]);
 
-export const VkFramebufferCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkFramebufferCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['renderPass', HANDLE], ['attachmentCount', 'u32'], ['pAttachments', 'ptr'],
     ...all(['width', 'height', 'layers'], 'u32')]);
 
 // --- command buffers -------------------------------------------------------
 
-export const VkCommandPoolCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkCommandPoolCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['queueFamilyIndex', 'u32']]);
 
-export const VkCommandBufferAllocateInfo = at4([...HEAD, ['commandPool', HANDLE],
+const VkCommandBufferAllocateInfo = struct([...HEAD, ['commandPool', HANDLE],
     ['level', 'u32'], ['commandBufferCount', 'u32']]);
 
-export const VkCommandBufferInheritanceInfo = at4([...HEAD, ['renderPass', HANDLE],
+const VkCommandBufferInheritanceInfo = struct([...HEAD, ['renderPass', HANDLE],
     ['subpass', 'u32'], ['framebuffer', HANDLE],
     ...all(['occlusionQueryEnable', 'queryFlags', 'pipelineStatistics'], 'u32')]);
 
-export const VkCommandBufferBeginInfo = at4([...HEAD, ['flags', 'u32'],
+const VkCommandBufferBeginInfo = struct([...HEAD, ['flags', 'u32'],
     ['pInheritanceInfo', 'ptr']]);
 
 /** A union of four floats, four ints or four uints: sixteen bytes either way. */
-const CLEAR_COLOR = union([['float32', 'f32', 4], ['int32', 'i32', 4], ['uint32', 'u32', 4]]);
-export const VkClearColorValue = CLEAR_COLOR.at(4);
-export const VkClearDepthStencilValue = at4([['depth', 'f32'], ['stencil', 'u32']]);
+const VkClearColorValue = union([['float32', 'f32', 4], ['int32', 'i32', 4], ['uint32', 'u32', 4]]);
+const VkClearDepthStencilValue = struct([['depth', 'f32'], ['stencil', 'u32']]);
 /** The larger of the two members, which is the colour. */
-export const VkClearValue = union([['color', CLEAR_COLOR],
-    ['depthStencil', layoutOf(VkClearDepthStencilValue)]]).at(4);
+const VkClearValue = union([['color', VkClearColorValue],
+    ['depthStencil', VkClearDepthStencilValue]]);
 
-export const VkRenderPassBeginInfo = at4([...HEAD, ['renderPass', HANDLE],
-    ['framebuffer', HANDLE], ['renderArea', layoutOf(VkRect2D)], ['clearValueCount', 'u32'],
+const VkRenderPassBeginInfo = struct([...HEAD, ['renderPass', HANDLE],
+    ['framebuffer', HANDLE], ['renderArea', VkRect2D], ['clearValueCount', 'u32'],
     ['pClearValues', 'ptr']]);
 
-export const VkSubmitInfo = at4([...HEAD, ['waitSemaphoreCount', 'u32'],
+const VkSubmitInfo = struct([...HEAD, ['waitSemaphoreCount', 'u32'],
     ['pWaitSemaphores', 'ptr'], ['pWaitDstStageMask', 'ptr'], ['commandBufferCount', 'u32'],
     ['pCommandBuffers', 'ptr'], ['signalSemaphoreCount', 'u32'], ['pSignalSemaphores', 'ptr']]);
 
-export const VkFenceCreateInfo = at4([...HEAD, ['flags', 'u32']]);
-export const VkSemaphoreCreateInfo = at4([...HEAD, ['flags', 'u32']]);
+const VkFenceCreateInfo = struct([...HEAD, ['flags', 'u32']]);
+const VkSemaphoreCreateInfo = struct([...HEAD, ['flags', 'u32']]);
 
 // --- pipelines ---------------------------------------------------------------
 
-export const VkShaderModuleCreateInfo = at4([...HEAD, ['flags', 'u32'], ['codeSize', 'ptr'],
+const VkShaderModuleCreateInfo = struct([...HEAD, ['flags', 'u32'], ['codeSize', 'ptr'],
     ['pCode', 'ptr']]);
 
-export const VkPipelineShaderStageCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkPipelineShaderStageCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['stage', 'u32'], ['module', HANDLE], ['pName', 'ptr'], ['pSpecializationInfo', 'ptr']]);
 
-export const VkVertexInputBindingDescription = at4(all(['binding', 'stride', 'inputRate'],
+const VkVertexInputBindingDescription = struct(all(['binding', 'stride', 'inputRate'],
     'u32'));
 
-export const VkVertexInputAttributeDescription = at4(all(['location', 'binding', 'format',
+const VkVertexInputAttributeDescription = struct(all(['location', 'binding', 'format',
     'offset'], 'u32'));
 
-export const VkPipelineVertexInputStateCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkPipelineVertexInputStateCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['vertexBindingDescriptionCount', 'u32'], ['pVertexBindingDescriptions', 'ptr'],
     ['vertexAttributeDescriptionCount', 'u32'], ['pVertexAttributeDescriptions', 'ptr']]);
 
-export const VkPipelineInputAssemblyStateCreateInfo = at4([...HEAD,
+const VkPipelineInputAssemblyStateCreateInfo = struct([...HEAD,
     ...all(['flags', 'topology', 'primitiveRestartEnable'], 'u32')]);
 
-export const VkPipelineTessellationStateCreateInfo = at4([...HEAD,
+const VkPipelineTessellationStateCreateInfo = struct([...HEAD,
     ...all(['flags', 'patchControlPoints'], 'u32')]);
 
-export const VkPipelineViewportStateCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkPipelineViewportStateCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['viewportCount', 'u32'], ['pViewports', 'ptr'], ['scissorCount', 'u32'],
     ['pScissors', 'ptr']]);
 
-export const VkPipelineRasterizationStateCreateInfo = at4([...HEAD,
+const VkPipelineRasterizationStateCreateInfo = struct([...HEAD,
     ...all(['flags', 'depthClampEnable', 'rasterizerDiscardEnable', 'polygonMode', 'cullMode',
         'frontFace', 'depthBiasEnable'], 'u32'),
     ...all(['depthBiasConstantFactor', 'depthBiasClamp', 'depthBiasSlopeFactor', 'lineWidth'],
         'f32')]);
 
-export const VkPipelineMultisampleStateCreateInfo = at4([...HEAD,
+const VkPipelineMultisampleStateCreateInfo = struct([...HEAD,
     ...all(['flags', 'rasterizationSamples', 'sampleShadingEnable'], 'u32'),
     ['minSampleShading', 'f32'], ['pSampleMask', 'ptr'],
     ...all(['alphaToCoverageEnable', 'alphaToOneEnable'], 'u32')]);
 
-export const VkStencilOpState = at4(all(['failOp', 'passOp', 'depthFailOp', 'compareOp',
+const VkStencilOpState = struct(all(['failOp', 'passOp', 'depthFailOp', 'compareOp',
     'compareMask', 'writeMask', 'reference'], 'u32'));
 
-export const VkPipelineDepthStencilStateCreateInfo = at4([...HEAD,
+const VkPipelineDepthStencilStateCreateInfo = struct([...HEAD,
     ...all(['flags', 'depthTestEnable', 'depthWriteEnable', 'depthCompareOp',
         'depthBoundsTestEnable', 'stencilTestEnable'], 'u32'),
-    ['front', layoutOf(VkStencilOpState)], ['back', layoutOf(VkStencilOpState)],
+    ['front', VkStencilOpState], ['back', VkStencilOpState],
     ...all(['minDepthBounds', 'maxDepthBounds'], 'f32')]);
 
-export const VkPipelineColorBlendAttachmentState = at4(all(['blendEnable',
+const VkPipelineColorBlendAttachmentState = struct(all(['blendEnable',
     'srcColorBlendFactor', 'dstColorBlendFactor', 'colorBlendOp', 'srcAlphaBlendFactor',
     'dstAlphaBlendFactor', 'alphaBlendOp', 'colorWriteMask'], 'u32'));
 
-export const VkPipelineColorBlendStateCreateInfo = at4([...HEAD,
+const VkPipelineColorBlendStateCreateInfo = struct([...HEAD,
     ...all(['flags', 'logicOpEnable', 'logicOp', 'attachmentCount'], 'u32'),
     ['pAttachments', 'ptr'], ['blendConstants', 'f32', 4]]);
 
-export const VkPipelineDynamicStateCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkPipelineDynamicStateCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['dynamicStateCount', 'u32'], ['pDynamicStates', 'ptr']]);
 
-export const VkPushConstantRange = at4(all(['stageFlags', 'offset', 'size'], 'u32'));
+const VkPushConstantRange = struct(all(['stageFlags', 'offset', 'size'], 'u32'));
 
-export const VkPipelineLayoutCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkPipelineLayoutCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['setLayoutCount', 'u32'], ['pSetLayouts', 'ptr'], ['pushConstantRangeCount', 'u32'],
     ['pPushConstantRanges', 'ptr']]);
 
-export const VkDescriptorSetLayoutBinding = at4([
+const VkDescriptorSetLayoutBinding = struct([
     ...all(['binding', 'descriptorType', 'descriptorCount', 'stageFlags'], 'u32'),
     ['pImmutableSamplers', 'ptr'],
 ]);
 
-export const VkDescriptorSetLayoutCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkDescriptorSetLayoutCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['bindingCount', 'u32'], ['pBindings', 'ptr']]);
 
 /**
@@ -404,13 +402,62 @@ export const VkDescriptorSetLayoutCreateInfo = at4([...HEAD, ['flags', 'u32'],
  * `layout` is the first eight-byte field and sits at 56 after the pointers
  * pack with no gap.
  */
-export const VkGraphicsPipelineCreateInfo = at4([...HEAD, ['flags', 'u32'],
+const VkGraphicsPipelineCreateInfo = struct([...HEAD, ['flags', 'u32'],
     ['stageCount', 'u32'], ['pStages', 'ptr'], ['pVertexInputState', 'ptr'],
     ['pInputAssemblyState', 'ptr'], ['pTessellationState', 'ptr'], ['pViewportState', 'ptr'],
     ['pRasterizationState', 'ptr'], ['pMultisampleState', 'ptr'],
     ['pDepthStencilState', 'ptr'], ['pColorBlendState', 'ptr'], ['pDynamicState', 'ptr'],
     ['layout', HANDLE], ['renderPass', HANDLE], ['subpass', 'u32'],
     ['basePipelineHandle', HANDLE], ['basePipelineIndex', 'i32']]);
+
+const LAYOUTS = Object.freeze({
+    VkExtent2D, VkExtent3D, VkOffset2D, VkRect2D, VkViewport, VkApplicationInfo,
+    VkInstanceCreateInfo, VkDeviceQueueCreateInfo, VkDeviceCreateInfo, VkExtensionProperties,
+    VkLayerProperties, VkPhysicalDeviceLimits, VkPhysicalDeviceSparseProperties,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceFeatures, VkFormatProperties,
+    VkQueueFamilyProperties, VkMemoryType, VkMemoryHeap, VkPhysicalDeviceMemoryProperties,
+    VkWin32SurfaceCreateInfoKHR, VkSurfaceCapabilitiesKHR, VkSurfaceFormatKHR,
+    VkSwapchainCreateInfoKHR, VkPresentInfoKHR, VkImageCreateInfo, VkComponentMapping,
+    VkImageSubresourceRange, VkImageViewCreateInfo, VkMemoryRequirements, VkMemoryAllocateInfo,
+    VkBufferCreateInfo, VkAttachmentDescription, VkAttachmentReference, VkSubpassDescription,
+    VkSubpassDependency, VkRenderPassCreateInfo, VkFramebufferCreateInfo, VkCommandPoolCreateInfo,
+    VkCommandBufferAllocateInfo, VkCommandBufferInheritanceInfo, VkCommandBufferBeginInfo,
+    VkClearColorValue, VkClearDepthStencilValue, VkClearValue, VkRenderPassBeginInfo,
+    VkSubmitInfo, VkFenceCreateInfo, VkSemaphoreCreateInfo, VkShaderModuleCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkVertexInputBindingDescription,
+    VkVertexInputAttributeDescription, VkPipelineVertexInputStateCreateInfo,
+    VkPipelineInputAssemblyStateCreateInfo, VkPipelineTessellationStateCreateInfo,
+    VkPipelineViewportStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
+    VkPipelineMultisampleStateCreateInfo, VkStencilOpState, VkPipelineDepthStencilStateCreateInfo,
+    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
+    VkPipelineDynamicStateCreateInfo, VkPushConstantRange, VkPipelineLayoutCreateInfo,
+    VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkGraphicsPipelineCreateInfo,
+});
+
+/** @typedef {{ readonly [name in keyof typeof LAYOUTS]:
+ *     import('../../../system/layout.js').Table }} Structs */
+
+/** @type {Map<number, Structs>} */
+const laid = new Map();
+
+/** @param {number} width @returns {Structs} */
+function layAt(width){
+    /** @type {Record<string, import('../../../system/layout.js').Table>} */
+    const tables = {};
+    for (const name of /** @type {(keyof typeof LAYOUTS)[]} */ (Object.keys(LAYOUTS)))
+    {
+        tables[name] = LAYOUTS[name].at(width);
+    }
+    laid.set(width, /** @type {Structs} */ (Object.freeze(tables)));
+    return /** @type {Structs} */ (tables);
+}
+
+/**
+ * Every structure's offsets in a process of `width`-byte pointers, made once a width.
+ *
+ * @param {number} width @returns {Structs}
+ */
+export const structsAt = width=>laid.get(width) ?? layAt(width);
 
 // --- reading and writing ----------------------------------------------------
 
@@ -471,6 +518,17 @@ export function readU32Array(guest, address, count){
     return Array.from({ length: count }, (unused, index)=>guest.u32(address + index * 4));
 }
 
+/** An array of dispatchable handles. @param {Port} guest @param {number} address
+ * @param {number} count */
+export function dispatchablesAt(guest, address, count){
+    const found = [];
+    for (let index = 0; index < count; index++)
+    {
+        found.push(guest.ptr(address + index * guest.pointerSize));
+    }
+    return found;
+}
+
 /** @param {Port} guest @param {number} address @param {number} count */
 export function readU64Array(guest, address, count){
     return Array.from({ length: count }, (unused, index)=>Number(guest.u64(address + index * 8)));
@@ -486,11 +544,12 @@ export function readF32Array(guest, address, count){
  * @returns {{ x: number, y: number, width: number, height: number }}
  */
 export function readRect2D(guest, address){
+    const { VkRect2D: rect, VkOffset2D: offset, VkExtent2D: extent } = structsAt(guest.pointerSize);
     return {
-        x: guest.i32(address + VkRect2D.offset + VkOffset2D.x),
-        y: guest.i32(address + VkRect2D.offset + VkOffset2D.y),
-        width: guest.u32(address + VkRect2D.extent + VkExtent2D.width),
-        height: guest.u32(address + VkRect2D.extent + VkExtent2D.height),
+        x: guest.i32(address + rect.offset + offset.x),
+        y: guest.i32(address + rect.offset + offset.y),
+        width: guest.u32(address + rect.extent + extent.width),
+        height: guest.u32(address + rect.extent + extent.height),
     };
 }
 
@@ -499,6 +558,7 @@ export function readRect2D(guest, address){
  * @param {{ width: number, height: number }} extent
  */
 export function writeExtent2D(guest, address, extent){
-    guest.set32(address + VkExtent2D.width, extent.width);
-    guest.set32(address + VkExtent2D.height, extent.height);
+    const at = structsAt(guest.pointerSize).VkExtent2D;
+    guest.set32(address + at.width, extent.width);
+    guest.set32(address + at.height, extent.height);
 }

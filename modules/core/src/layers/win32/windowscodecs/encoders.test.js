@@ -1,0 +1,294 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { formatOf, rowBytes } from './formats.js';
+import { WINCODEC } from './frames.js';
+import { GUID, INTERFACES } from './layout.js';
+import { setupCodecs } from './codecs.fixture.js';
+
+const S_OK = 0;
+const E_INVALIDARG = 0x80070057 | 0;
+const E_FAIL = 0x80004005 | 0;
+const GENERIC_WRITE = 0x40000000;
+const FILE = 'C:\\shot.bin';
+/** @param {string} name */
+const pixelFormat = name=>/** @type {Record<string, string>} */ (GUID)[`PixelFormat${name}`];
+
+/** @param {number} seed */
+const random = seed=>()=>{
+    seed = Math.imul(seed, 1103515245) + 12345 | 0;
+    return seed >>> 16 & 0xff;
+};
+
+/** @typedef {ReturnType<typeof setupCodecs>} Codecs */
+
+/** A palette of an indexed picture's colours.
+ * @param {Codecs} t @param {number} f @param {number} bpp */
+const paletteOf = async(t, f, bpp)=>{
+    const colours = Array.from({ length: 1 << bpp }, (_, i)=>(0xff000000 | i * 0x10203) >>> 0);
+    const at = t.block(4 * colours.length);
+    t.guest.set32s(at, colours);
+    const palette = await t.made(f, 'CreatePalette');
+    assert.equal(await t.call(palette, 'InitializeCustom', [at, colours.length]), S_OK);
+    return { palette, colours };
+};
+
+/**
+ * A file stream of the factory's, an encoder of a container over it and a frame of that.
+ *
+ * @param {Codecs} t @param {number} f @param {string} container
+ */
+const started = async(t, f, container)=>{
+    const stream = await t.made(f, 'CreateStream');
+    const name = t.block(64);
+    t.guest.writeWide(name, FILE);
+    assert.equal(await t.call(stream, 'InitializeFromFilename', [name, GENERIC_WRITE]), S_OK);
+    const encoder = await t.made(f, 'CreateEncoder',
+        [t.guidAt(/** @type {any} */ (GUID)[`ContainerFormat${container}`]), 0]);
+    assert.equal(await t.call(encoder, 'Initialize', [stream, 2]), S_OK);
+    const [frameOut, optionsOut] = [t.block(8), t.block(8)];
+    assert.equal(await t.call(encoder, 'CreateNewFrame', [frameOut, optionsOut]), S_OK);
+    return { stream, name, encoder, frame: t.ptr(frameOut), options: t.ptr(optionsOut) };
+};
+
+/** What the file decodes to. @param {Codecs} t @param {number} f @param {number} name */
+const decoded = async(t, f, name)=>{
+    const decoder = await t.made(f, 'CreateDecoderFromFilename', [name, 0, 0x80000000, 0]);
+    const frame = await t.made(decoder, 'GetFrame', [0]);
+    const at = t.block(32);
+    assert.equal(await t.call(frame, 'GetSize', [at, at + 4]), S_OK);
+    assert.equal(await t.call(frame, 'GetPixelFormat', [at + 8]), S_OK);
+    const [width, height, guid] = [t.u32(at), t.u32(at + 4), t.guest.guid(at + 8)];
+    const format = /** @type {import('./formats.js').PixelFormat} */ (formatOf(guid));
+    const row = rowBytes(format, width);
+    const pixels = t.block(row * height);
+    assert.equal(await t.call(frame, 'CopyPixels', [0, row, row * height, pixels]), S_OK);
+    const dpi = t.block(16);
+    assert.equal(await t.call(frame, 'GetResolution', [dpi, dpi + 8]), S_OK);
+    return { width, height, format: format.name, bytes: [...t.guest.snapshot(pixels, row * height)],
+        dpi: [t.guest.f64(dpi), t.guest.f64(dpi + 8)].map(Math.round), frame };
+};
+
+/** What is asked of an encoder, what it says it will write, and what its file is read as. */
+const KEPT = /** @type {[container: string, asked: string, kept: string, read?: string][]} */ ([
+    ['Png', 'BlackWhite', 'BlackWhite'], ['Png', '1bppIndexed', '1bppIndexed'],
+    ['Png', '2bppIndexed', '2bppIndexed'], ['Png', '4bppIndexed', '4bppIndexed'],
+    ['Png', '8bppIndexed', '8bppIndexed'], ['Png', '8bppGray', '8bppGray'],
+    ['Png', '16bppGray', '16bppGray'], ['Png', '24bppBGR', '24bppBGR'],
+    ['Png', '32bppBGR', '24bppBGR'], ['Png', '32bppBGRA', '32bppBGRA'],
+    ['Png', '48bppRGB', '48bppRGB'], ['Png', '64bppRGBA', '64bppRGBA'],
+    ['Png', '32bppPBGRA', '32bppBGRA'],
+    ['Bmp', 'BlackWhite', '1bppIndexed'], ['Bmp', '1bppIndexed', '1bppIndexed'],
+    ['Bmp', '2bppIndexed', '4bppIndexed'], ['Bmp', '4bppIndexed', '4bppIndexed'],
+    ['Bmp', '8bppIndexed', '8bppIndexed'], ['Bmp', '16bppBGR555', '16bppBGR555'],
+    ['Bmp', '16bppBGR565', '16bppBGR565'], ['Bmp', '24bppBGR', '24bppBGR'],
+    ['Bmp', '32bppBGR', '32bppBGR'], ['Bmp', '32bppBGRA', '32bppBGR'],
+]);
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`a picture an encoder wrote is the one its decoder reads (${pointerSize * 8}-bit)`,
+        async()=>{
+            const next = random(7);
+            for (const [container, asked, kept] of KEPT)
+            {
+                const label = `${container} ${asked}`;
+                const t = setupCodecs(pointerSize);
+                const f = await t.factory();
+                const { name, encoder, frame } = await started(t, f, container);
+                const format = /** @type {import('./formats.js').PixelFormat} */ (
+                    formatOf(pixelFormat(asked)));
+                const [width, height] = [5 + next() % 9, 1 + next() % 6];
+                const row = rowBytes(format, width);
+                const pixels = t.block(row * height);
+                for (let y = 0; y < height; y++)
+                {
+                    for (let i = 0; i < row; i++)
+                    {
+                        const spare = i === row - 1 ? row * 8 - width * format.bpp : 0;
+                        t.guest.set8(pixels + y * row + i, next() & 0xff << spare & 0xff);
+                    }
+                }
+                const bitmap = await t.made(f, 'CreateBitmapFromMemory', [width, height,
+                    t.guidAt(pixelFormat(asked)), row, row * height, pixels]);
+                assert.equal(await t.call(frame, 'Initialize', [0]), S_OK, label);
+                assert.equal(await t.call(frame, 'SetSize', [width, height]), S_OK);
+                t.guest.setF64(t.block(8), 0);
+                const guid = t.guidAt(pixelFormat(asked));
+                assert.equal(await t.call(frame, 'SetPixelFormat', [guid]), S_OK);
+                assert.equal(t.guest.guid(guid), pixelFormat(kept), `${label}: what it writes`);
+                if (format.indexed)
+                {
+                    const { palette } = await paletteOf(t, f, format.bpp);
+                    assert.equal(await t.call(bitmap, 'SetPalette', [palette]), S_OK);
+                }
+                assert.equal(await t.call(frame, 'WriteSource', [bitmap, 0]), S_OK, label);
+                assert.equal(await t.call(frame, 'Commit', []), S_OK, label);
+                assert.equal(await t.call(encoder, 'Commit', []), S_OK, label);
+
+                const read = await decoded(t, f, name);
+                assert.deepEqual([read.width, read.height, read.format], [width, height, kept],
+                    label);
+                // Against the same source converted to what was kept.
+                const same = await t.made(f, 'CreateFormatConverter');
+                const { palette } = await paletteOf(t, f, format.bpp <= 8 ? format.bpp : 1);
+                const wide = read.format !== asked && format.bpp < 8;
+                if (wide)
+                {
+                    continue;
+                }
+                assert.equal(await t.call(same, 'Initialize', [bitmap,
+                    t.guidAt(pixelFormat(kept)), 0, palette, 0, 0, 0]), S_OK, label);
+                const out = t.block(read.bytes.length);
+                assert.equal(await t.call(same, 'CopyPixels',
+                    [0, read.bytes.length / height, read.bytes.length, out]), S_OK);
+                const wanted = [...t.guest.snapshot(out, read.bytes.length)];
+                // The fourth byte of a pixel with no alpha is nobody's.
+                const shown = (/** @type {number[]} */ bytes)=>(kept === '32bppBGR'
+                    ? bytes.filter((_, i)=>i % 4 !== 3) : bytes);
+                assert.deepEqual(shown(read.bytes), shown(wanted), label);
+            }
+        });
+}
+
+test('a frame written a few lines at a time, with its resolution and palette, is whole', async()=>{
+    for (const container of ['Png', 'Bmp'])
+    {
+        const t = setupCodecs();
+        const f = await t.factory();
+        const { name, encoder, frame } = await started(t, f, container);
+        const { palette, colours } = await paletteOf(t, f, 8);
+        assert.equal(await t.call(frame, 'SetPalette', [palette]), WINCODEC.NOTINITIALIZED);
+        assert.equal(await t.call(frame, 'Initialize', [0]), S_OK);
+        assert.equal(await t.call(frame, 'SetSize', [3, 4]), S_OK);
+        assert.equal(await t.call(frame, 'SetPalette', [0]), E_INVALIDARG);
+        assert.equal(await t.call(frame, 'SetPalette', [palette]), S_OK);
+        assert.equal(await t.call(frame, 'SetPixelFormat',
+            [t.guidAt(pixelFormat('8bppIndexed'))]), S_OK);
+        assert.equal(await t.call(frame, 'SetResolution', t.doubles(96, 144)), S_OK);
+        const pixels = t.block(32);
+        t.guest.setBytes(pixels, Uint8Array.from({ length: 32 }, (_, i)=>i * 7));
+        assert.equal(await t.call(frame, 'WritePixels', [1, 2, 3, pixels]), E_INVALIDARG,
+            'a pitch short of a row');
+        assert.equal(await t.call(frame, 'WritePixels', [1, 8, 8, pixels]), S_OK);
+        assert.equal(await t.call(frame, 'Commit', []), WINCODEC.UNEXPECTEDSIZE, 'lines missing');
+        assert.equal(await t.call(frame, 'WritePixels', [3, 8, 24, pixels + 8]), S_OK);
+        assert.equal(await t.call(frame, 'WritePixels', [1, 8, 8, pixels]),
+            WINCODEC.CODECTOOMANYSCANLINES);
+        assert.equal(await t.call(frame, 'Commit', []), S_OK);
+        assert.equal(await t.call(encoder, 'Commit', []), S_OK);
+        const read = await decoded(t, f, name);
+        assert.deepEqual(read.bytes, [0, 1, 2, 8, 9, 10, 16, 17, 18, 24, 25, 26].map(i=>i * 7));
+        assert.deepEqual(read.dpi, [96, 144]);
+        const seen = await t.made(f, 'CreatePalette');
+        assert.equal(await t.call(read.frame, 'CopyPalette', [seen]), S_OK);
+        assert.deepEqual(t.records.get(seen).object.state.colours, colours);
+        await t.call(frame, 'Release', []).catch(()=>0);
+    }
+});
+
+test('a part of a source is written, and a part that is not the frame is refused', async()=>{
+    const t = setupCodecs();
+    const f = await t.factory();
+    const { name, encoder, frame } = await started(t, f, 'Png');
+    const pixels = t.block(12);
+    t.guest.setBytes(pixels, Uint8Array.from({ length: 12 }, (_, i)=>i));
+    const bitmap = await t.made(f, 'CreateBitmapFromMemory',
+        [4, 3, t.guidAt(pixelFormat('8bppGray')), 4, 12, pixels]);
+    assert.equal(await t.call(frame, 'Initialize', [0]), S_OK);
+    const area = t.block(16);
+    const asked = (/** @type {number[]} */ words)=>{
+        t.guest.set32s(area, words);
+        return t.call(frame, 'WriteSource', [bitmap, area]);
+    };
+    assert.equal(await asked([0, 0, 0, 2]), E_INVALIDARG);
+    assert.equal(await asked([1, 1, 2, 2]), S_OK, 'no size set: the part\'s own');
+    assert.equal(await asked([0, 0, 3, 1]), WINCODEC.SOURCERECTDOESNOTMATCHDIMENSIONS);
+    assert.equal(await t.call(frame, 'Commit', []), S_OK);
+    assert.equal(await t.call(encoder, 'Commit', []), S_OK);
+    const read = await decoded(t, f, name);
+    assert.deepEqual([read.width, read.height, read.format, ...read.bytes],
+        [2, 2, '8bppGray', 5, 6, 9, 10]);
+});
+
+test('an encoder is called in its order', async()=>{
+    const t = setupCodecs();
+    const f = await t.factory();
+    const fresh = await t.made(f, 'CreateEncoder', [t.guidAt(GUID.ContainerFormatPng), 0]);
+    const out = t.block(8);
+    assert.equal(await t.call(fresh, 'GetContainerFormat', [0]), E_INVALIDARG);
+    const guid = t.block(16);
+    assert.equal(await t.call(fresh, 'GetContainerFormat', [guid]), S_OK);
+    assert.equal(t.guest.guid(guid), GUID.ContainerFormatPng);
+    assert.equal(await t.call(fresh, 'CreateNewFrame', [out, 0]), WINCODEC.NOTINITIALIZED);
+    const { palette } = await paletteOf(t, f, 1);
+    assert.equal(await t.call(fresh, 'SetPalette', [palette]), WINCODEC.NOTINITIALIZED);
+    assert.equal(await t.call(fresh, 'Initialize', [0, 2]), E_INVALIDARG);
+
+    const { stream, encoder, frame } = await started(t, f, 'Png');
+    assert.equal(await t.call(encoder, 'Initialize', [stream, 2]), WINCODEC.WRONGSTATE);
+    assert.equal(await t.call(encoder, 'SetPalette', [palette]), WINCODEC.UNSUPPORTEDOPERATION);
+    assert.equal(await t.call(encoder, 'Commit', []), WINCODEC.WRONGSTATE, 'no frame in it');
+    assert.equal(await t.call(frame, 'SetSize', [1, 1]), WINCODEC.WRONGSTATE, 'not initialized');
+    assert.equal(await t.call(frame, 'Initialize', [0]), S_OK);
+    assert.equal(await t.call(frame, 'Initialize', [0]), WINCODEC.WRONGSTATE);
+    assert.equal(await t.call(frame, 'Commit', []), WINCODEC.WRONGSTATE, 'nothing written');
+    const info = await t.made(encoder, 'GetEncoderInfo');
+    assert.equal(await t.call(info, 'GetCLSID', [guid]), S_OK);
+    assert.equal(t.guest.guid(guid), GUID.CLSID_PngEncoder);
+});
+
+test('an encoder\'s options are named, typed and read back', async()=>{
+    const t = setupCodecs();
+    const f = await t.factory();
+    const { options } = await started(t, f, 'Png');
+    const count = t.block(4);
+    assert.equal(await t.call(options, 'CountProperties', [0]), E_INVALIDARG);
+    assert.equal(await t.call(options, 'CountProperties', [count]), S_OK);
+    assert.equal(t.u32(count), 2);
+    const infos = t.block(64);
+    assert.equal(await t.call(options, 'GetPropertyInfo', [2, 1, infos, count]),
+        WINCODEC.VALUEOUTOFRANGE);
+    assert.equal(await t.call(options, 'GetPropertyInfo', [0, 2, infos, count]), S_OK);
+    assert.deepEqual([0, 32].map(at=>[t.u32(infos + at), t.guest.u16(infos + at + 4),
+        t.guest.wstr(t.ptr(infos + at + 12))]), [[1, 11, 'InterlaceOption'],
+        [1, 17, 'FilterOption']]);
+    const [bag, value, errors, name] = [t.block(32), t.block(16), t.block(4), t.block(64)];
+    t.guest.writeWide(name, 'FilterOption');
+    t.guest.setPtr(bag + 12, name);
+    assert.equal(await t.call(options, 'Read', [1, bag, 0, value, errors]), S_OK);
+    assert.deepEqual([t.guest.u16(value), t.guest.u8(value + 8), t.u32(errors)], [17, 0, 0]);
+    t.guest.set8(value + 8, 3);
+    assert.equal(await t.call(options, 'Write', [1, bag, value]), S_OK);
+    t.guest.set32(value + 8, 0);
+    assert.equal(await t.call(options, 'Read', [1, bag, 0, value, errors]), S_OK);
+    assert.equal(t.guest.u8(value + 8), 3);
+    t.guest.set16(value, 3);
+    assert.equal(await t.call(options, 'Write', [1, bag, value]), WINCODEC.PROPERTYUNEXPECTEDTYPE);
+    t.guest.writeWide(name, 'NoSuch');
+    assert.equal(await t.call(options, 'Write', [1, bag, value]), E_FAIL);
+    assert.equal(await t.call(options, 'Read', [1, bag, 0, value, errors]), E_FAIL);
+});
+
+test('a program makes a bag of its own options, each empty until it is set', async()=>{
+    const t = setupCodecs(8);
+    const f = t.vtables.publish(t.records.get(await t.factory()).object,
+        INTERFACES.IWICComponentFactory.iid);
+    const [bags, name, count, value] = [t.block(80), t.block(64), t.block(4), t.block(24)];
+    t.guest.writeWide(name, 'Mine');
+    t.guest.set16(bags + 4, 11);
+    t.guest.setPtr(bags + 16, name);
+    const bag = await t.made(f, 'CreateEncoderPropertyBag', [bags, 1]);
+    assert.equal(await t.call(bag, 'CountProperties', [count]), S_OK);
+    assert.equal(t.u32(count), 1);
+    assert.equal(await t.call(bag, 'Read', [1, bags, 0, value, count]), S_OK);
+    assert.equal(t.guest.u16(value), 0, 'VT_EMPTY');
+    const none = await t.made(f, 'CreateEncoderPropertyBag', [0, 0]);
+    assert.equal(await t.call(none, 'CountProperties', [count]), S_OK);
+    assert.equal(t.u32(count), 0);
+});

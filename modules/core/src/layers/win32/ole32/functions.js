@@ -34,6 +34,7 @@ import { HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ } from '../advapi3
 import { createStorageFunctions } from './storage.js';
 import { createUserMarshalFunctions } from './usrmarshal.js';
 import { createPropVariantFunctions } from './propvariant.js';
+import { MSG_LAYOUT } from '../user32/structs.js';
 import { createPropertySetFunctions } from './propset.js';
 import { registerComponentCategories } from './comcat.js';
 import { createDataCaches } from './datacache.js';
@@ -199,7 +200,6 @@ const WAIT_TIMEOUT = 0x102;
 const WAIT_FAILED = 0xffffffff;
 const INFINITE = 0xffffffff;
 const WM_QUIT = 0x12;
-const MSG_SIZE = 28;
 
 /** @param {number} code */
 const hresultFromWin32 = code=>((code >>> 0) === 0 ? 0
@@ -258,6 +258,9 @@ const APTTYPEQUALIFIER_IMPLICIT_MTA = 1;
  */
 const OLETLS = struct([['pvThreadBase', 'ptr'], ['pSmAllocator', 'ptr'], ['dwApartmentID', 'u32'],
     ['dwFlags', 'u32'], [null, 'ptr', 12]]);
+/** COSERVERINFO, whose name alone is looked at. */
+const COSERVERINFO = struct([['dwReserved1', 'u32'], ['pwszName', 'ptr'], ['pAuthInfo', 'ptr'],
+    ['dwReserved2', 'u32']]);
 const OLETLS_DISABLE_OLE1DDE = 0x40;
 const OLETLS_APARTMENTTHREADED = 0x80;
 const OLETLS_MULTITHREADED = 0x100;
@@ -412,6 +415,8 @@ export function createOleFunctions(host){
     const { guest } = host;
     const { teb: TEB } = blockLayouts(guest.pointerSize);
     const OT = OLETLS.at(guest.pointerSize);
+    const MSG = MSG_LAYOUT.at(guest.pointerSize);
+    const SERVER = COSERVERINFO.at(guest.pointerSize);
 
     const width = pointerWidth(guest.pointerSize);
     /** An IStream::Seek's offset of zero, as the process's width passes it. */
@@ -3418,7 +3423,8 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(server) !== 0 && guest.u32(server + 4) !== 0)
+                if (wholeAddress(server) !== 0
+                    && guest.ptr(server + SERVER.pwszName) !== 0)
                 {
                     host.divergence?.('CoCreateInstanceEx',
                         'the server a program names is made on this machine');
@@ -3427,12 +3433,12 @@ export function createOleFunctions(host){
                 const entry = index=>wholeAddress(results) + index * multi.size;
                 for (let index = 0; index < (count >>> 0); index++)
                 {
-                    guest.set32(entry(index) + multi.itf, 0);
+                    guest.setPtr(entry(index) + multi.itf, 0);
                     guest.set32(entry(index) + multi.hr, E_NOINTERFACE);
                 }
                 const thread = host.callerThread?.();
                 const first = entry(0);
-                return andThen(coCreateInstance([classId, outer, context, guest.u32(first),
+                return andThen(coCreateInstance([classId, outer, context, guest.ptr(first),
                     first + multi.itf]), (/** @type {number} */ made)=>{
                     if ((made | 0) < 0)
                     {
@@ -3443,7 +3449,7 @@ export function createOleFunctions(host){
                         return made;
                     }
                     guest.set32(first + multi.hr, S_OK);
-                    const object = guest.u32(first + multi.itf);
+                    const object = guest.ptr(first + multi.itf);
                     /** @param {number} index @returns {number | Promise<number>} */
                     const ask = index=>{
                         if (index >= (count >>> 0))
@@ -3457,7 +3463,7 @@ export function createOleFunctions(host){
                                 : found === 0 ? E_NOINTERFACE : CO_S_NOTALLINTERFACES;
                         }
                         return callMethod(object, SLOT_QUERY_INTERFACE,
-                            [guest.u32(entry(index)), entry(index) + multi.itf], thread)
+                            [guest.ptr(entry(index)), entry(index) + multi.itf], thread)
                             .then(hr=>{
                                 guest.set32(entry(index) + multi.hr, hr);
                                 return ask(index + 1);
@@ -3996,7 +4002,7 @@ export function createOleFunctions(host){
                 }
                 return (async()=>{
                     const started = waits.tickCount() >>> 0;
-                    const message = host.heap.allocate(MSG_SIZE);
+                    const message = host.heap.allocate(MSG.SIZE);
                     if (message === 0)
                     {
                         return E_OUTOFMEMORY;
@@ -4027,9 +4033,9 @@ export function createOleFunctions(host){
                             for (let taken = 0; taken < 100
                                 && await waits.peek(caller, message); taken++)
                             {
-                                if (guest.u32(message + 4) === WM_QUIT)
+                                if (guest.u32(message + MSG.message) === WM_QUIT)
                                 {
-                                    quit = guest.u32(message + 8);
+                                    quit = guest.u32(message + MSG.wParam);
                                     continue;
                                 }
                                 await waits.translate(caller, message);
@@ -4734,7 +4740,8 @@ export function createOleFunctions(host){
                     {
                         return context.hr;
                     }
-                    const work = host.heap.allocate(8);
+                    // What of the name was read, then the moniker, each on a quadword of its own.
+                    const work = host.heap.allocate(16);
                     try
                     {
                         if (work === 0)
@@ -4750,10 +4757,10 @@ export function createOleFunctions(host){
                                 return set;
                             }
                         }
-                        guest.set32(work + 4, 0);
+                        guest.setPtr(work + 8, 0);
                         const parsed = (await asCallOf(thread, ()=>functions.MkParseDisplayName
-                            .handler([context.value, name, work, work + 4]))) | 0;
-                        const moniker = guest.u32(work + 4);
+                            .handler([context.value, name, work, work + 8]))) | 0;
+                        const moniker = guest.ptr(work + 8);
                         if (parsed < 0 || moniker === 0)
                         {
                             if (wholeAddress(name) !== 0)

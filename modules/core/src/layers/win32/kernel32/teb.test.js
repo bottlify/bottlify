@@ -662,6 +662,25 @@ test('a 64-bit module list links quadword pointers, walkable from the head', ()=
             path: 'C:\\App\\app.exe' },
     ];
     const blocks = build(memory, { pointerSize: 8, modules });
+    // winternl.h's entry on x64: LoadCount and TlsIndex after Flags, then to LoadTime at 0xd8;
+    // a later Windows' DdagNode is at 0x98, null here, and the names start past them all.
+    assert.deepEqual([LDR_ENTRY64.LOAD_COUNT, LDR_ENTRY64.TLS_INDEX, LDR_ENTRY64.SIZE],
+        [0x6c, 0x6e, 0xe0]);
+    for (const { base } of modules)
+    {
+        const entry = blocks.entryOf(base);
+        assert.ok(memory.bytes.subarray(entry + LDR_ENTRY64.LOAD_COUNT, entry + LDR_ENTRY64.SIZE)
+            .every(byte=>byte === 0), 'nothing of a name inside the entry');
+    }
+    // Past 4 GiB a module is known by its whole base, not by the dword another has too.
+    const far = blocks.addModule({ name: 'far.dll', base: 0x1_0040_0000, size: 0x1000 });
+    assert.notEqual(blocks.entryOf(0x0040_0000), far);
+    assert.equal(blocks.entryOf(0x1_0040_0000), far);
+    blocks.removeModule(0x1_0040_0000);
+    assert.notEqual(blocks.entryOf(0x0040_0000), 0);
+    blocks.hasThreadLocals(modules[1].base);
+    assert.equal(memory.view.getInt16(blocks.entryOf(modules[1].base) + 0x6e, true), -1,
+        'TlsIndex: TLS the loader set up');
     const ldr = quad(memory, blocks.peb + PEB64.LDR);
     assert.equal(memory.view.getUint32(ldr + LDR_DATA64.LENGTH, true), LDR_DATA64.SIZE);
 

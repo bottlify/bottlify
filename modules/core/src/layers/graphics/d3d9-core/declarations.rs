@@ -127,6 +127,7 @@ pub fn texcoord_width(kind: u32) -> u32 {
 fn fixed_fvf(words: &[u32]) -> u32 {
     let mut fvf = 0;
     let mut coords = 0;
+    let mut blended = false;
     for pair in words.chunks_exact(2) {
         if fixed_ignores(pair[1]) {
             continue;
@@ -141,6 +142,11 @@ fn fixed_fvf(words: &[u32]) -> u32 {
             0x10a0000..=0x10a0004 | 0x10a0008..=0x10a000c | 0x10a000f | 0x10a0010 => 128,
             0x30002 | 0x30003 | 0x30008 | 0x3000a | 0x3000c | 0x30010 => 16,
             0x40000 => 32,
+            // What only a blended vertex has: weights, indices, a second position and normal.
+            kind if matches!(kind >> 16, 1 | 2 | 0x100 | 0x103) => {
+                blended = true;
+                0
+            }
             kind if (kind >> 16) & 255 == 5 && kind >> 24 < 8
                 && texcoord_width(kind & 65535) != 0 => {
                     coords = coords.max((kind >> 24) + 1);
@@ -149,7 +155,8 @@ fn fixed_fvf(words: &[u32]) -> u32 {
             _ => return u32::MAX,
         };
     }
-    if fvf & 14 == 2 || fvf & 30 == 4 {
+    // A vertex in the window already is not blended: its shader has all of it as it is.
+    if fvf & 14 == 2 || fvf & 30 == 4 && !blended {
         fvf | (coords << 8)
     } else {
         u32::MAX
@@ -157,11 +164,12 @@ fn fixed_fvf(words: &[u32]) -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fixed_attributes(id: u32) -> *const u32 {
-    static mut ATTRS: [[u32; 2]; 13] = [[0, 255]; 13];
+pub unsafe extern "C" fn fixed_attributes(id: u32, blended: u32) -> *const u32 {
+    static mut ATTRS: [[u32; 2]; 15] = [[0, 255]; 15];
     let Ok(d) = declaration(id) else {
         return core::ptr::null();
     };
+    let [second, third] = d.blended(blended);
     ATTRS = [
         d.attribute(if d.fvf & 4 != 0 { 9 } else { 0 }),
         d.attribute(10),
@@ -176,6 +184,8 @@ pub unsafe extern "C" fn fixed_attributes(id: u32) -> *const u32 {
         d.attribute(0x505),
         d.attribute(0x605),
         d.attribute(0x705),
+        second,
+        third,
     ];
     // Fixed-function POSITION reads xyz and supplies 1 for w. Preserve the
     // original four-float declaration for stride checks and vertex shaders.
@@ -187,11 +197,12 @@ pub unsafe extern "C" fn fixed_attributes(id: u32) -> *const u32 {
 /// Where a vertex of an FVF has each location, as `fixed_attributes` says it of a declaration. The
 /// draw's key tells what it carries; `sets`: whether its texture coordinates are read.
 #[no_mangle]
-pub unsafe extern "C" fn fvf_attributes(key: u32, fvf: u32, shaded: u32, sets: u32) -> *const u32 {
-    static mut ATTRS: [[u32; 2]; 13] = [[0, 255]; 13];
+pub unsafe extern "C" fn fvf_attributes(key: u32, fvf: u32, shaded: u32, sets: u32,
+    blended: u32) -> *const u32 {
+    static mut ATTRS: [[u32; 2]; 15] = [[0, 255]; 15];
     let screen = key & 16 != 0;
     let fvf_read = if shaded != 0 { 0 } else { fvf };
-    let mut attrs = [[0, 255]; 13];
+    let mut attrs = [[0, 255]; 15];
     attrs[0][1] = if screen { 3 } else { 2 };
     // XYZW occupies four floats. XYZB1..5 put one to five DWORDs before NORMAL and the colors,
     // even with packed indices.
@@ -203,6 +214,9 @@ pub unsafe extern "C" fn fvf_attributes(key: u32, fvf: u32, shaded: u32, sets: u
     } else {
         12
     };
+    if let (true, Ok((d, _))) = (blended != 0, from_fvf(fvf)) {
+        [attrs[13], attrs[14]] = d.blended(blended);
+    }
     let mut put = |location: u32, kind: u32, bytes: u32| {
         attrs[location as usize] = [offset << 16, kind];
         offset += bytes;
@@ -248,6 +262,51 @@ pub unsafe extern "C" fn release_declaration(id: u32) -> i32 {
     };
     d.id = 0;
     0
+}
+
+// A second position, and with 3 a second normal, which a vertex is tweened to.
+const SECOND: u32 = 0x100;
+/// What the fixed stages make a vertex of besides its own position and normal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Blend {
+    None,
+    // Between two positions and normals, by D3DRS_TWEENFACTOR.
+    Tween,
+    // Of `count` world matrices by weights, by `indexed` those the vertex names. `swapped`: the
+    // weights are a colour's, red the first.
+    Worlds { count: u32, indexed: bool, swapped: bool },
+}
+impl Blend {
+    pub const INDEXED: u32 = 2;
+    pub const TWEEN: u32 = 4;
+    // What a pipeline is made by. Above it: the matrices its shader has room for.
+    pub fn key(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Tween => Self::TWEEN,
+            Self::Worlds { indexed, .. } => 1 | if indexed { Self::INDEXED } else { 0 },
+        }
+    }
+    // By D3DRS_VERTEXBLEND and D3DRS_INDEXEDVERTEXBLENDENABLE, no more weights than the vertex has.
+    pub fn of(id: u32, fvf: u32, asked: u32, by_index: bool) -> Checked<Self> {
+        let made;
+        let d = if id != 0 { declaration(id)? } else { made = from_fvf(fvf)?.0; &made };
+        if asked == 255 {
+            return Ok(if d.attribute(SECOND)[1] == 255 { Self::None } else { Self::Tween });
+        }
+        let indexed = by_index && matches!(d.attribute(2)[1], 4 | 5);
+        let kind = d.attribute(1)[1];
+        let has = match kind {
+            255 => 0,
+            4 => 4,
+            _ if texcoord_width(kind) != 0 => texcoord_width(kind),
+            _ => return Err(super::UNSUPPORTED),
+        };
+        let weights = match asked { 1..=3 => asked.min(has), 256 => 0, _ => return Ok(Self::None) };
+        Ok(if weights == 0 && !indexed { Self::None } else {
+            Self::Worlds { count: weights + 1, indexed, swapped: kind == 4 }
+        })
+    }
 }
 
 pub fn declaration(id: u32) -> Checked<&'static Declaration> {
@@ -312,6 +371,20 @@ impl Declaration {
             .map(|p| p[1] >> 16)
     }
 
+    // The two locations a blended vertex has more. What its shader has no use for is read of the
+    // position, and a normal with no second one is its own.
+    fn blended(&self, key: u32) -> [[u32; 2]; 2] {
+        let or = |semantics: &[u32]| semantics.iter().map(|&s| self.attribute(s))
+            .find(|place| place[1] != 255).unwrap_or([0, 255]);
+        if key & Blend::TWEEN != 0 {
+            [or(&[SECOND]), or(&[SECOND | 3, 3, 0])]
+        } else if key & Blend::INDEXED != 0 {
+            // A colour's four bytes name matrices in their order in memory.
+            [or(&[1, 0]), [self.attribute(2)[0], 5]]
+        } else {
+            [if key != 0 { or(&[1]) } else { [0, 255] }, [0, 255]]
+        }
+    }
     pub fn attribute(&self, semantic: u32) -> [u32; 2] {
         for pair in self.words[..2 * self.len].chunks_exact(2) {
             if pair[1] >> 16 == semantic {

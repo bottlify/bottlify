@@ -4880,11 +4880,11 @@ unsafe fn caps(head: u32, row: u32, ty: u32, at: u64, ready: u32, eight: bool) -
     output(at, 36, OP_CAPS);
     output(at, 37, 8);
     output(at, 38, 8);
-    output(at, 39, 0x3b);
+    output(at, 39, 0x7b);
     output(at, 40, 8);
     output(at, 41, planes);
-    output(at, 42, 0);
-    output(at, 43, 0);
+    output(at, 42, 4);
+    output(at, 43, 255);
     output(at, 44, point);
     output(at, 45, 0xffff);
     output(at, 46, if eight { 0xffff } else { 0xff_ffff });
@@ -8046,6 +8046,8 @@ unsafe fn caps7(at: u64, ty: u32) {
     output(at, 46, 0x80008);
     output(at, 47, 8);
     output(at, 48, 1e10f32.to_bits());
+    // No clip planes of a program's, and four world matrices to blend.
+    output(at, 53, 4 << 16);
     if ty == 1 {
         output(at, 49, 0xa4665c60);
         output(at, 50, 0x11cf2673);

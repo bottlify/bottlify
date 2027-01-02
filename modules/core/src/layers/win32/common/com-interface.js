@@ -64,13 +64,11 @@ export const accepting = (id, signatures)=>({ id, methods: signatures.map(sig=>
  * @param {4 | 8} pointerSize
  */
 export function passedOn(sig, args, pointerSize){
-    const { quadword } = pointerWidth(pointerSize);
+    const { pair } = pointerWidth(pointerSize);
     let at = 0;
     return parametersOf(partsOf(sig).params).flatMap(({ words })=>{
         const from = at;
         at += words;
-        return words === 2
-            ? quadword(BigInt(args[from + 1] >>> 0) << 32n | BigInt(args[from] >>> 0))
-            : args.slice(from, at);
+        return words === 2 ? pair(args[from], args[from + 1]) : args.slice(from, at);
     });
 }

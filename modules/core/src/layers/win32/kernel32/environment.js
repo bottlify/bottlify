@@ -43,6 +43,11 @@ const ERROR_INVALID_PARAMETER = 87;
 export const ENVIRONMENT_NOW = Symbol('environmentNow');
 /** The key what sets one of them is carried under, for the C runtime's `_putenv`. */
 export const SET_ENVIRONMENT = Symbol('setEnvironment');
+/**
+ * The key for the block a program reads with no call, `ProcessParameters->Environment`: given
+ * where its address is to be written, it is written now and at each change, as Windows has it.
+ */
+export const TELL_ENVIRONMENT = Symbol('tellEnvironment');
 
 /**
  * The key under which the table expands `%NAME%` in a string as
@@ -59,6 +64,7 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  * @typedef {Object} EnvironmentHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate   Guest bytes that stay put.
+ * @property {(address: number) => unknown} [free]  Lets go of one of them.
  * @property {(code: number) => void} setLastError
  * @property {() => string} commandLine
  * @property {() => Record<string, string>} environment
@@ -323,6 +329,26 @@ export function createEnvironmentFunctions(host){
         return address;
     };
 
+    /** The block the process's parameters name, and who writes its address there. */
+    const told = { at: 0, tell: /** @type {((address: number) => void) | null} */ (null) };
+    /** The process's parameters given the variables as they are now, the block before let go. */
+    const tellBlock = ()=>{
+        if (told.tell === null)
+        {
+            return;
+        }
+        // cold: as the process begins and as it changes a variable
+        const text = variables.entries().map(([name, value])=>`${name}=${value}\0`).join('');
+        const before = told.at;
+        told.at = host.allocate((text.length + 1) * 2);
+        guest.writeWide(told.at, text);
+        told.tell(told.at);
+        if (before !== 0)
+        {
+            host.free?.(before);
+        }
+    };
+
     /**
      * Sets a variable, null taking it off. The cached blocks describe an
      * environment that no longer exists: the next reader builds a fresh one,
@@ -341,6 +367,7 @@ export function createEnvironmentFunctions(host){
             variables.set(name, value);
         }
         blocks.clear();
+        tellBlock();
     };
 
     /**
@@ -514,6 +541,11 @@ export function createEnvironmentFunctions(host){
         /** @returns {Record<string, string>} */
         [ENVIRONMENT_NOW]: ()=>Object.fromEntries(variables.entries()),
         [SET_ENVIRONMENT]: setVariable,
+        /** @param {(address: number) => void} tell */
+        [TELL_ENVIRONMENT]: tell=>{
+            told.tell = tell;
+            tellBlock();
+        },
         /** @param {string} text */
         [EXPAND_ENVIRONMENT]: text=>expand(text),
 

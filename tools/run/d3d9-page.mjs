@@ -19,6 +19,7 @@ import { flatScenes } from './d3d9-flat-scenes.mjs';
 import { textureScenes } from './d3d9-texture-scenes.mjs';
 import { samplerScenes } from './d3d9-sampler-scenes.mjs';
 import { resourceScenes } from './d3d9-resource-scenes.mjs';
+import { blendScenes, oldLightScene } from './d3d9-xyzb-scenes.mjs';
 import { bufferScenes } from './d3d9-buffer-scenes.mjs';
 
 /** @param {any} gpu @param {any} rust */
@@ -50,18 +51,20 @@ function reference(gpu, rust){
     {
         throw new Error('JS CreateDevice failed, HRESULT ' + hr);
     }
-    const scenes = [...inlineScenes, ...bufferScenes(out.device, ram, 0x40000000, rust),
+    const scenes = [...blendScenes(rust), ...inlineScenes,
+        ...bufferScenes(out.device, ram, 0x40000000, rust),
         ...stageScenes(out.device, rust), ...flatScenes(out.device, rust),
         ...resourceScenes(out.device, ram, 0x40000000, rust),
         ...samplerScenes(out.device, ram, 0x40000000, rust),
-        ...textureScenes(out.device, ram, 0x40000000, rust)];
+        ...textureScenes(out.device, ram, 0x40000000, rust), oldLightScene(rust)];
     /** @param {any} scene */
     const js = async scene=>{
         texture = null;
-        const calls = runCommands(out.device, scene.bytes, scene.objects ?? [], (name, status)=>{
+        const { bytes, calls: wanted } = scene.reference ?? scene;
+        const calls = runCommands(out.device, bytes, scene.objects ?? [], (name, status)=>{
             throw new Error(name + ' refused, HRESULT ' + status);
         });
-        if (calls !== scene.calls || out.device.Present() !== 0)
+        if (calls !== wanted || out.device.Present() !== 0)
         {
             throw new Error('JS replay or Present failed for ' + scene.name);
         }

@@ -158,47 +158,6 @@ impl State<'_> {
         }
     }
 
-    /// Each way a stage's shader is made otherwise for what is bound to it.
-    fn vary(&self, bound: &Bound, mut each: impl FnMut(Varies, u32, u32)) {
-        let Some(program) = self.program(bound.program) else { return };
-        for one in &program.textures {
-            let number = bound.views.get(one.slot as usize).copied().unwrap_or(0);
-            let Object::View(view) = self.object(number) else { continue };
-            let whole = matches!(one.returned, returned::SINT | returned::UINT);
-            let layered = matches!(one.dimension, dimension::TEXTURE2D | dimension::TEXTURE2DARRAY
-                | dimension::TEXTURECUBE | dimension::TEXTURECUBEARRAY);
-            if one.dimension == dimension::TEXTURE2DMS && view.multisampled {
-                each(Varies::Multisampled, one.slot, 0);
-            } else if view.sampled == Sampled::Depth && !view.multisampled && !whole && layered {
-                each(Varies::Depth, one.slot, 0);
-            } else if view.stencil {
-                each(Varies::Stencil, one.slot, 0);
-            }
-        }
-        writes::formats(program, bound, self.objects, |slot, format| {
-            each(Varies::Stored, slot, format as u32);
-        });
-        for one in &program.samplers {
-            let number = bound.samplers.get(one.slot as usize).copied().unwrap_or(0);
-            if let Object::Sampler(state) = self.object(number) {
-                // Zero of either sign adds nothing.
-                if state.bias() << 1 != 0 {
-                    each(Varies::Bias, one.slot, state.bias());
-                }
-            }
-        }
-        // One read at a register the shader computes reaches as far as the buffer bound.
-        for one in program.buffers.iter().filter(|one| one.indexed) {
-            let number = bound.constants.get(one.slot as usize).copied().unwrap_or(0);
-            if let Object::Buffer(buffer) = self.object(number) {
-                let registers = buffer.size.div_ceil(16).min(4096);
-                if registers > one.size {
-                    each(Varies::Reach, one.slot, registers);
-                }
-            }
-        }
-    }
-
     fn key(&self, key: &mut Vec<u32>) {
         key.clear();
         // One drawn through a geometry shader is the same whatever made its vertices.
@@ -226,26 +185,72 @@ impl State<'_> {
             key.extend(layout.slots.iter().map(|&slot| self.stride(slot)));
         }
         for bound in [self.vertex, self.pixel].into_iter().skip(self.drawn.is_some() as usize) {
-            self.vary(bound, |what, slot, value| key.extend([(what as u32) << 16 | slot, value]));
+            varied(self.objects, bound, key);
             key.push(u32::MAX);
         }
     }
     fn stride(&self, slot: u32) -> u32 {
         self.streams.get(slot as usize).map_or(0, |one| one.stride)
     }
+}
 
-    fn options(&self, bound: &Bound) -> Options<'static> {
-        let mut options = Options::default();
-        self.vary(bound, |what, slot, value| match what {
-            Varies::Multisampled => options.multisampled.push(slot),
-            Varies::Depth => options.depth.push(slot),
-            Varies::Stencil => options.stencil.push(slot),
-            Varies::Bias => options.biases.push((slot, value)),
-            Varies::Reach => options.sizes.push((slot, value)),
-            Varies::Stored => options.formats.push((slot, Format::NAMES[value as usize])),
-        });
-        options
+/// Each way a stage's shader is made otherwise for what is bound to it.
+fn vary(objects: &[Held], bound: &Bound, mut each: impl FnMut(Varies, u32, u32)) {
+    let object = |number: u32| &objects[number as usize].object;
+    let Object::Program(program) = object(bound.program) else { return };
+    for one in &program.textures {
+        let number = bound.views.get(one.slot as usize).copied().unwrap_or(0);
+        let Object::View(view) = object(number) else { continue };
+        let whole = matches!(one.returned, returned::SINT | returned::UINT);
+        let layered = matches!(one.dimension, dimension::TEXTURE2D | dimension::TEXTURE2DARRAY
+            | dimension::TEXTURECUBE | dimension::TEXTURECUBEARRAY);
+        if one.dimension == dimension::TEXTURE2DMS && view.multisampled {
+            each(Varies::Multisampled, one.slot, 0);
+        } else if view.sampled == Sampled::Depth && !view.multisampled && !whole && layered {
+            each(Varies::Depth, one.slot, 0);
+        } else if view.stencil {
+            each(Varies::Stencil, one.slot, 0);
+        }
     }
+    writes::formats(program, bound, objects, |slot, format| {
+        each(Varies::Stored, slot, format as u32);
+    });
+    for one in &program.samplers {
+        let number = bound.samplers.get(one.slot as usize).copied().unwrap_or(0);
+        if let Object::Sampler(state) = object(number) {
+            // Zero of either sign adds nothing.
+            if state.bias() << 1 != 0 {
+                each(Varies::Bias, one.slot, state.bias());
+            }
+        }
+    }
+    // One read at a register the shader computes reaches as far as the buffer bound.
+    for one in program.buffers.iter().filter(|one| one.indexed) {
+        let number = bound.constants.get(one.slot as usize).copied().unwrap_or(0);
+        if let Object::Buffer(buffer) = object(number) {
+            let registers = buffer.size.div_ceil(16).min(4096);
+            if registers > one.size {
+                each(Varies::Reach, one.slot, registers);
+            }
+        }
+    }
+}
+/// What a shader made is found by beside its program: a pipeline's, or a pass's.
+pub fn varied(objects: &[Held], bound: &Bound, key: &mut Vec<u32>) {
+    vary(objects, bound, |what, slot, value| key.extend([(what as u32) << 16 | slot, value]));
+}
+/// What a stage's shader is translated with, for what is bound to it.
+pub fn options(objects: &[Held], bound: &Bound) -> Options<'static> {
+    let mut options = Options::default();
+    vary(objects, bound, |what, slot, value| match what {
+        Varies::Multisampled => options.multisampled.push(slot),
+        Varies::Depth => options.depth.push(slot),
+        Varies::Stencil => options.stencil.push(slot),
+        Varies::Bias => options.biases.push((slot, value)),
+        Varies::Reach => options.sizes.push((slot, value)),
+        Varies::Stored => options.formats.push((slot, Format::NAMES[value as usize])),
+    });
+    options
 }
 
 fn leave(stands: &mut BTreeMap<Number, Stand>, kind: Kind, number: Number, frame: &mut Frame) {
@@ -353,10 +358,11 @@ impl Pipelines {
         let damaged = || String::from("a shader whose program is damaged");
         let read = |bytes| dxbc::read(bytes).ok_or_else(damaged);
         let vertex = read(vertex)?;
-        let options = if state.drawn.is_some() { Options::default() } else {
-            state.options(state.vertex)
+        // What a geometry shader made is drawn by none of its own code.
+        let with = if state.drawn.is_some() { Options::default() } else {
+            options(state.objects, state.vertex)
         };
-        let vs = translated(&vertex, &options).ok_or_else(damaged)?;
+        let vs = translated(&vertex, &with).ok_or_else(damaged)?;
         let hull = state.divided.map(|one| bytes_of(state, one.hull)).transpose()?;
         let (vs, load) = match state.drawn {
             _ if hull.is_some() => {
@@ -372,7 +378,8 @@ impl Pipelines {
         };
         let pixel = pixel.map(read).transpose()?;
         let ps = match &pixel {
-            Some(pixel) => translated(pixel, &state.options(state.pixel)).ok_or_else(damaged)?,
+            Some(pixel) => translated(pixel, &options(state.objects, state.pixel))
+                .ok_or_else(damaged)?,
             // A draw with none writes its depth all the same.
             None => {
                 let shader = Shader::empty();

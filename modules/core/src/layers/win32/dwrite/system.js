@@ -20,12 +20,14 @@
  * Arial's and Courier New's proportions, as gdi32's bookkeeping estimates.
  */
 
-import { FACES, FIXED_PITCH, FF_ROMAN } from '../gdi32/faces.js';
+import {
+    DESIGN, FACES, FIXED_PITCH, FF_ROMAN, designedFace, panoseOf,
+} from '../gdi32/faces.js';
 import { nameTable, pack, writeGuestSfnt } from './sfnt.js';
 import { isInvisible } from './text.js';
 
 /** Design units to the em, as Windows' TrueType faces have them. */
-export const UNITS_PER_EM = 2048;
+export const UNITS_PER_EM = DESIGN.UNITS_PER_EM;
 /** The em, in pixels, a face is measured at; a pixel is SCALE design units. */
 const PROBE_EM = 128;
 const SCALE = UNITS_PER_EM / PROBE_EM;
@@ -226,46 +228,47 @@ export function createSystemFace(font, measure){
             return held;
         }
         const em = UNITS_PER_EM;
-        const capHeight = Math.round(em * 0.716);
-        const xHeight = Math.round(em * 0.519);
+        /** A share of the em in design units. @param {number} share */
+        const units = share=>Math.round(em * share);
+        const capHeight = units(DESIGN.CAP_HEIGHT);
+        const xHeight = units(DESIGN.X_HEIGHT);
         const widest = Math.max(...Array.from({ length: 0x5f }, (_, i)=>advance(0x20 + i)));
         const average = Math.round([...'abcdefghijklmnopqrstuvwxyz']
             .reduce((sum, c)=>sum + advance(c.charCodeAt(0)), 0) / 26);
         const bold = font.weight >= 700;
         const macStyle = (bold ? 1 : 0) | (font.italic ? 2 : 0);
-        const fullName = font.faceName === 'Regular' ? font.family
-            : `${font.family} ${font.faceName}`;
+        const { full, unique, selection } = designedFace(font.family, bold, font.italic);
         const postscript = `${font.family.replace(/ /g, '')}${font.faceName === 'Regular' ? ''
             : `-${font.faceName.replace(/ /g, '')}`}`;
         const head = pack([['u32', 0x00010000], ['u32', 0x00010000], ['u32', 0],
             ['u32', 0x5f0f3cf5], ['u16', 0x000b], ['u16', em], ['u32', 0], ['u32', 0],
-            ['u32', 0], ['u32', 0], ['i16', -Math.round(em * 0.33)], ['i16', -descent],
-            ['i16', Math.max(widest, em)], ['i16', ascent], ['u16', macStyle], ['u16', 9],
+            ['u32', 0], ['u32', 0], ['i16', -units(DESIGN.OVERHANG)], ['i16', -descent],
+            ['i16', Math.max(widest, em)], ['i16', ascent], ['u16', macStyle],
+            ['u16', DESIGN.LEAST_PIXELS],
             ['i16', 2], ['i16', 0], ['i16', 0]]);
         const hhea = pack([['u32', 0x00010000], ['i16', ascent], ['i16', -descent],
             ['i16', lineGap], ['u16', widest], ['i16', 0], ['i16', 0], ['i16', widest],
-            ['i16', font.italic ? 2048 : 1], ['i16', font.italic ? 431 : 0], ['i16', 0],
+            ['i16', font.italic ? DESIGN.SLOPE_RISE : 1],
+            ['i16', font.italic ? DESIGN.SLOPE_RUN : 0], ['i16', 0],
             ['i16', 0], ['i16', 0], ['i16', 0], ['i16', 0], ['i16', 0],
             ['u16', LONG_METRICS]]);
         const maxp = pack([['u32', 0x00010000], ['u16', GLYPH_COUNT], ...Array.from({ length: 13 },
             ()=>/** @type {[string, number]} */ (['u16', 0]))]);
-        const selection = (font.italic ? 1 : 0) | (bold ? 0x20 : 0)
-            | (!bold && !font.italic ? 0x40 : 0);
         const os2 = pack([['u16', 4], ['i16', average], ['u16', font.weight], ['u16', 5],
-            ['u16', 0], ['i16', Math.round(em * 0.65)], ['i16', Math.round(em * 0.6)],
-            ['i16', 0], ['i16', Math.round(em * 0.075)], ['i16', Math.round(em * 0.65)],
-            ['i16', Math.round(em * 0.6)], ['i16', 0], ['i16', Math.round(em * 0.35)],
-            ['i16', Math.round(em / 14)], ['i16', Math.round(xHeight / 2)], ['i16', 0],
-            // PANOSE: a text face, serif or sans, its weight, monospaced or not.
-            ['bytes', [2, font.roman ? 2 : 11, bold ? 8 : 6, font.fixed ? 9 : 4, 2, 2, 2, 2, 2,
-                4]],
+            ['u16', 0], ['i16', units(DESIGN.SCRIPT_WIDTH)], ['i16', units(DESIGN.SCRIPT_HEIGHT)],
+            ['i16', 0], ['i16', units(DESIGN.SUBSCRIPT_DOWN)],
+            ['i16', units(DESIGN.SCRIPT_WIDTH)], ['i16', units(DESIGN.SCRIPT_HEIGHT)],
+            ['i16', 0], ['i16', units(DESIGN.SUPERSCRIPT_UP)],
+            ['i16', units(DESIGN.STROKE)], ['i16', Math.round(xHeight / 2)], ['i16', 0],
+            ['bytes', panoseOf(font.roman, bold, font.fixed)],
             ['u32', 0xe0002eff], ['u32', 0xc000785b], ['u32', 0x00000009], ['u32', 0],
             ['bytes', [...'BTFY'].map(c=>c.charCodeAt(0))], ['u16', selection], ['u16', 0x20],
             ['u16', 0xfffd], ['i16', ascent], ['i16', -descent], ['i16', lineGap],
             ['u16', ascent], ['u16', descent], ['u32', 0x000001ff], ['u32', 0],
             ['i16', xHeight], ['i16', capHeight], ['u16', 0], ['u16', 0x20], ['u16', 0]]);
-        const post = pack([['u32', 0x00030000], ['i32', font.italic ? -12 * 65536 : 0],
-            ['i16', -Math.round(em * 0.1)], ['i16', Math.round(em / 14)],
+        const post = pack([['u32', 0x00030000],
+            ['i32', font.italic ? DESIGN.ITALIC_DEGREES * 65536 : 0],
+            ['i16', -units(DESIGN.UNDERLINE_DOWN)], ['i16', units(DESIGN.STROKE)],
             ['u32', font.fixed ? 1 : 0], ['u32', 0], ['u32', 0], ['u32', 0], ['u32', 0]]);
         const hmtx = new Uint8Array(LONG_METRICS * 4);
         const view = new DataView(hmtx.buffer);
@@ -274,7 +277,7 @@ export function createSystemFace(font, measure){
             view.setUint16(glyph * 4, advance(glyph));
         }
         const name = nameTable([[1, font.family], [2, font.faceName],
-            [3, `Bottlify: ${fullName}`], [4, fullName], [5, 'Version 1.00'], [6, postscript]]);
+            [3, unique], [4, full], [5, 'Version 1.00'], [6, postscript]]);
         held = new Map([['cmap', CHARACTER_MAP], ['head', head],
             ['hhea', hhea], ['hmtx', hmtx], ['maxp', maxp], ['name', name], ['OS/2', os2],
             ['post', post]]);

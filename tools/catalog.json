@@ -2847,13 +2847,14 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "no structure's offsets, a pointer's field above all, are written down by hand past the baseline",
+   "question": "no structure's offsets, a pointer's field above all, are written down by hand past the baseline, or at a handler's read of it",
    "command": "node tools/checks/check-struct-tables.mjs [--write] [--list]",
    "tests": [
     "tools/checks/check-struct-tables.test.js"
    ],
    "parts": [
-    "tools/checks/struct-tables-baseline.json"
+    "tools/checks/struct-tables-baseline.json",
+    "tools/checks/struct-fields.mjs"
    ]
   },
   {
