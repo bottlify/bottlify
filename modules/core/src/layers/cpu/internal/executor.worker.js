@@ -21,10 +21,9 @@
 import '../../../system/last-words.js';
 import { watchSleeps } from '../../../system/sleeps.js';
 import { joinedSpace } from '../../cache/module.js';
-import { readWaited } from '../../../system/waited.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
-import { sentIfRoom } from './store-writes.js';
+import { readPieces, sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
@@ -58,8 +57,8 @@ import { tellOpen } from '../../../system/link-tell.js';
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {boolean} [paged]  the process has a page file, which its frames go out to as well
- * @property {{ space: string, key: string } | null} [known]  the body of the run's cache that
- *     says what it translated in the program's last run
+ * @property {{ space: string, name: string } | null} [known]  the pieces in the run's cache that
+ *     say what it translated in the program's last run
  * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
@@ -283,7 +282,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             across('departs', [detail]);
         },
         // cold: once an executor
-        keepKnown: sentIfRoom(body=>void across('known', [body]),
+        keepKnown: sentIfRoom((body, n)=>void across('known', [body, n]),
             // cold: once an executor
             detail=>void across('departs', [detail])),
         tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
@@ -305,8 +304,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     }
     running = host;
     // cold: once an executor
-    known && cache && readWaited(joinedSpace(cache, known.space).space, known.key, body=>
-        host.knownCode(body));
+    known && cache && readPieces(joinedSpace(cache, known.space).space, known.name, host.knownCode);
     /** @type {Map<number, ReturnType<typeof portTranslator>>} */
     const lent = new Map();
     loans.start({

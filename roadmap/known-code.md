@@ -19,7 +19,8 @@ code costs a look and changes nothing.
 
 - **Before it**: two runs of a program had 89.6 % of their regions alike in Doom 3 and 79.4 % in Call of Duty 4, and a
   list read 500 ahead covered 92 % and 83 to 96 % of what they interpreted while loading (`recipe.mjs`).
-- **Limits**: 1 MB of list, this run's first; a region two runs in a row did not come to goes. Where an engine has a bound
+- **Limits**: 1 MB of list, this run's first, in pieces of 64 KB, each a list of its own: where a full bottle has no room
+  for one, the others are kept; a region two runs in a row did not come to goes. Where an engine has a bound
   on machine code, only while half of it is free.
 - **Kept**: 2.5 s after the last region came, ten after the first at most.
 
