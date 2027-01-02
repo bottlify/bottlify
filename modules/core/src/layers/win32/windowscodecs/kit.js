@@ -214,16 +214,19 @@ export function createKit(host){
     };
 
     /**
-     * A guest object's method by its vtable slot, its HRESULT.
+     * A guest object's method by its vtable slot, its HRESULT. Into the guest only once the handler
+     * it answers has returned: the bridge has no frame for a call before that.
      *
      * @param {unknown} thread @param {number} pointer @param {number} slot
      * @param {(number | bigint)[]} args  a quadword by value as the width passes it
      */
-    const method = (thread, pointer, slot, args)=>host.callGuest({
-        entry: guest.method(pointer, slot),
-        args: /** @type {number[]} */ ([wholeAddress(pointer),
-            ...args.map(arg=>(typeof arg === 'bigint' ? arg : wholeAddress(arg)))]),
-        ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
+    const method = async(thread, pointer, slot, args)=>{
+        await null;
+        return await host.callGuest({ entry: guest.method(pointer, slot),
+            args: /** @type {number[]} */ ([wholeAddress(pointer),
+                ...args.map(arg=>(typeof arg === 'bigint' ? arg : wholeAddress(arg)))]),
+            ...(thread === undefined ? {} : { thread }) }) | 0;
+    };
     const { quadword } = pointerWidth(guest.pointerSize);
     /**
      * IStream::Seek of a program's stream from its start, its HRESULT.

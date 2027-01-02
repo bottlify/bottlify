@@ -362,5 +362,5 @@ test('the i386 of the effect\'s methods is what every 32-bit program has run', (
         return hash.digest('hex').slice(0, 16);
     };
     assert.equal(digest(SETTERS), '4815568f82e7054d');
-    assert.equal(digest(COMMIT), '9ea09f81a424976b');
+    assert.equal(digest(COMMIT), 'e62461d001408c7d');
 });

@@ -26,7 +26,7 @@ export function createImages(run){
             layout[name] = /** @type {() => number} */ (value)();
         }
     }
-    if (!layout.VERSION || !layout.SLOT_WORDS || !layout.SURFACE_WORDS
+    if (!layout.VERSION || !layout.SLOT_WORDS
         || !layout.WIC_CONVERT_SOURCE || !kernel.execute || !kernel.room_bytes)
     {
         throw new Error('Images bytes need regeneration');

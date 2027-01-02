@@ -4015,3 +4015,9 @@ its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what
 as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back
 there is the nearest half's, not the program's own code. Where 32-bit floats are filtered, as on a
 desktop, each code is whole. *2027-01-02.*
+
+**A395. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
+D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already
+written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
+of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
+turns its light in place gets the light turned. *2027-01-02.*

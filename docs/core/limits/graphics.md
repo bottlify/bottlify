@@ -210,9 +210,21 @@
   blends them (`float32-filterable` and `float32-blendable`), and are half floats elsewhere; A16B16G16R16,
   G16R16 and L16 are half floats of their value everywhere, and A2R10G10B10 keeps eight bits of a
   channel's ten. Each is said once a format, whichever renderer draws.
-- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
+- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images and writes DDS, BMP and TGA:
+  another file, a BMP or TGA of a format of more than eight bits a channel or signed, and a
+  palette's format with no palette are refused. A DDS of a side past 2^31 is refused too, where
+  Windows counts its size in 32 bits and may take it. `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.
+- `D3DXLoadSurfaceFrom*`, `D3DXLoadVolumeFrom*` and the texture loaders convert between every
+  Direct3D 9 colour format, with D3DX's filters, ordered dither and colour key. Texels are not
+  written as palette indices or as pairs (`UYVY`, `YUY2`, `R8G8_B8G8`, `G8R8_G8B8`), blocks are not
+  dithered, and `D3DX_FILTER_DITHER_DIFFUSION` dithers nothing. `D3DXFilterTexture` leaves a texture
+  that does not lock as it is, and says so.
+- `ID3DXFragmentLinker` is made and holds no fragments: `AddFragments` and the `Link` methods answer
+  `E_NOTIMPL`. `ID3DXTextureShader` runs a compiled `tx_1_0` function; HLSL is not compiled to one.
+- `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and
+  `BeginParabolic` answer `E_NOTIMPL`. A glyph index of `ID3DXFont` is the character's code.
 - No DirectX redistributables ship with the engine: a program brings `d3dx9_*`, XAudio2 and the
   rest itself (through its installer's DirectX setup, or as DLLs beside its exe); without them the
   engine's own `d3dx9` table answers.

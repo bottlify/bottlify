@@ -2050,6 +2050,16 @@
    ]
   },
   {
+   "path": "tools/gates/d3dx-sprite-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do ID3DXSprite and ID3DXFont draw, pixel for pixel, what they drew in another checkout of this tree, and leave the device's state as they found it?",
+   "command": "node tools/gates/d3dx-sprite-gate.mjs --against DIR [--only NAME] [--out DIR]",
+   "tests": [],
+   "parts": []
+  },
+  {
    "path": "tools/gates/d3dx-copy-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -4387,6 +4397,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3dx-sprite-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that draw an interface with ID3DXSprite and ID3DXFont, by every flag and transform, and tell by a bar whether the device's state came back, for the sprite gate",
    "command": "",
    "tests": []
   },

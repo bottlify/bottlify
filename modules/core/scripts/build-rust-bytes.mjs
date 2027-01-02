@@ -77,6 +77,10 @@ export const PARTS = Object.freeze({
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     effect9: { source: 'layers/win32/d3dx9/effect-rust/lib.rs',
         target: 'layers/win32/d3dx9/effect-rust/effect.bytes.js', name: 'EFFECT9' },
+    // Keep the channels' kinds and the dither's rows in code.
+    levels: { source: 'layers/win32/d3dx9/levels-rust/lib.rs',
+        target: 'layers/win32/d3dx9/levels-rust/levels.bytes.js', name: 'LEVELS',
+        own: ['-Cjump-tables=no'] },
     messages: { source: 'layers/win32/user32/queue-rust/lib.rs',
         target: 'layers/win32/user32/queue-rust/messages.bytes.js', name: 'MESSAGES' },
     // Keep compiler selectors in code and identical field offsets distinct.

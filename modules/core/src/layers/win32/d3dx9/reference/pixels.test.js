@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FMT, layoutOf } from '../formats.js';
-import { decodeTexels, encodeTexels, halve, resample } from './pixels.js';
+import { decodeTexels, encodeTexels, halve } from './pixels.js';
 
 /** Four texels, b g r a each, that every format can hold exactly at its depth. */
 const SAMPLE = Uint8Array.from([0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 255, 0, 255]);
@@ -116,8 +116,6 @@ test('a level halves by averaging two by two, an odd edge repeated', ()=>{
     const half = halve(bgra, 3, 2);
     assert.deepEqual([half.width, half.height], [1, 1]);
     assert.deepEqual([...half.bgra], [8, 8, 8, 8]);
-    assert.deepEqual([...resample(Uint8Array.from([1, 2, 3, 4]), 1, 1, 2, 1)],
-        [1, 2, 3, 4, 1, 2, 3, 4]);
 });
 
 test('pixel conversions respect nonzero target offsets and reduce a level in place', ()=>{
@@ -135,12 +133,9 @@ test('pixel conversions respect nonzero target offsets and reduce a level in pla
         assert.ok(memory.subarray(56).every(byte=>byte === 0xdd));
     }
     const original = Uint8Array.from({ length: 5 * 7 * 4 }, (_, i)=>i);
-    for (const pick of [false, true])
-    {
-        const level = original.slice();
-        const into = level.subarray(0, 2 * 3 * 4);
-        const made = pick ? resample(level, 5, 7, 2, 3, into) : halve(level, 5, 7, into).bgra;
-        assert.equal(made, into);
-        assert.deepEqual(made, pick ? resample(original, 5, 7, 2, 3) : halve(original, 5, 7).bgra);
-    }
+    const level = original.slice();
+    const into = level.subarray(0, 2 * 3 * 4);
+    const made = halve(level, 5, 7, into).bgra;
+    assert.equal(made, into);
+    assert.deepEqual(made, halve(original, 5, 7).bgra);
 });

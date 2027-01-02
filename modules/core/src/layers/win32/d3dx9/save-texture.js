@@ -4,29 +4,25 @@
  * See LICENSE for details
  */
 
-import { LOCKED_RECT_BYTES, SURFACE, TEXTURE, createDeviceCalls } from './device.js';
-import { IFF } from './images.js';
+import { LOCKED_RECT_BYTES, RTYPE, SURFACE, SURFACE_DESC_BYTES, TEXTURE, UNKNOWN_RELEASE, VOLUME,
+    createDeviceCalls } from './device.js';
+import { DDS_HEADER_BYTES, DDS_PALETTE_BYTES, ddsHeader } from './dds.js';
+import { createSurfaceAccess } from './surface-access.js';
 import { readRows, textureWork } from './texture-work.js';
-import { FMT, isCompressed, isSupported, layoutOf } from './formats.js';
+import { FMT, IFF, isCompressed, isCopyable, isIndexed, isSupported, layoutOf } from './formats.js';
 import { texelsOf } from '../images-rust/texels.js';
-import { wholeAddress } from '../common/pointers.js';
 import { guestFields, writeRange } from '../../../system/port.js';
 import { partsOf } from '../../../system/signature.js';
 
 /**
- * D3DXSaveTextureToFile, D3DXSaveSurfaceToFile and their InMemory forms: a
- * texture of the program's read through its levels' locks, or a rectangle of
- * a surface through the surface's, and written as an image file.
+ * D3DXSaveTextureToFile, D3DXSaveSurfaceToFile, D3DXSaveVolumeToFile and their InMemory
+ * forms: the program's object read through its own locks and written as an image file.
  *
- * DDS keeps every level as the texture holds it, in its own format: the
- * formats with a documented mask layout described by their masks, the
- * block-compressed ones and every other by their D3DFORMAT as the four-
- * character code, as Direct3D 9's DDS files carry formats that have no masks.
- * BMP and DIB keep the first level, as 24-bit colour, or 32-bit with the
- * alpha beside it for a format that has alpha, in the formats the loaders
- * decode (`images-rust/texels.js`). The other image formats, a cube or volume texture, and
- * a BMP of a format that does not decode are told as divergences and answer
- * E_NOTIMPL.
+ * DDS keeps every level, face and slice in the object's own format (`dds.js`). BMP, which DIB
+ * is the same file as, and TGA keep the first level of the first face or slice, as 24-bit
+ * colour, or 32-bit with the alpha beside it for a format that has one. The other image
+ * formats, and a BMP or TGA of a format that does not decode, are told as divergences and
+ * answer E_NOTIMPL.
  */
 
 const D3D_OK = 0;
@@ -35,159 +31,119 @@ const E_NOTIMPL = 0x80004001;
 const E_OUTOFMEMORY = 0x8007000e;
 const E_FAIL = 0x80004005;
 const D3DLOCK_READONLY = 0x10;
-const D3DRTYPE_TEXTURE = 3;
-const SURFACE_DESC_BYTES = 32;
-const IFF_DIB = 6;
+const MAX_PATH = 260;
 
-/** DDS_HEADER's flags and caps, and DDS_PIXELFORMAT's. */
-const DDSD = { CAPS: 0x1, HEIGHT: 0x2, WIDTH: 0x4, PITCH: 0x8, PIXELFORMAT: 0x1000,
-    MIPMAPCOUNT: 0x20000, LINEARSIZE: 0x80000 };
-const DDSCAPS = { COMPLEX: 0x8, TEXTURE: 0x1000, MIPMAP: 0x400000 };
-const DDPF = { ALPHAPIXELS: 0x1, ALPHA: 0x2, FOURCC: 0x4, RGB: 0x40, LUMINANCE: 0x20000 };
+const BMP_HEADER_BYTES = 54;
+const TGA_HEADER_BYTES = 18;
 
-/**
- * The formats a DDS file describes by masks: flags, bits a texel, then the
- * red, green, blue and alpha masks.
- *
- * @type {Map<number, number[]>}
- */
-const MASKS = new Map([
-    [FMT.A8R8G8B8, [DDPF.RGB | DDPF.ALPHAPIXELS, 32, 0xff0000, 0xff00, 0xff, 0xff000000]],
-    [FMT.X8R8G8B8, [DDPF.RGB, 32, 0xff0000, 0xff00, 0xff, 0]],
-    [FMT.R8G8B8, [DDPF.RGB, 24, 0xff0000, 0xff00, 0xff, 0]],
-    [FMT.R5G6B5, [DDPF.RGB, 16, 0xf800, 0x7e0, 0x1f, 0]],
-    [FMT.X1R5G5B5, [DDPF.RGB, 16, 0x7c00, 0x3e0, 0x1f, 0]],
-    [FMT.A1R5G5B5, [DDPF.RGB | DDPF.ALPHAPIXELS, 16, 0x7c00, 0x3e0, 0x1f, 0x8000]],
-    [FMT.A4R4G4B4, [DDPF.RGB | DDPF.ALPHAPIXELS, 16, 0xf00, 0xf0, 0xf, 0xf000]],
-    [FMT.X4R4G4B4, [DDPF.RGB, 16, 0xf00, 0xf0, 0xf, 0]],
-    [FMT.A8B8G8R8, [DDPF.RGB | DDPF.ALPHAPIXELS, 32, 0xff, 0xff00, 0xff0000, 0xff000000]],
-    [FMT.X8B8G8R8, [DDPF.RGB, 32, 0xff, 0xff00, 0xff0000, 0]],
-    [FMT.A8, [DDPF.ALPHA, 8, 0, 0, 0, 0xff]],
-    [FMT.L8, [DDPF.LUMINANCE, 8, 0xff, 0, 0, 0]],
-    [FMT.A8L8, [DDPF.LUMINANCE | DDPF.ALPHAPIXELS, 16, 0xff, 0, 0, 0xff00]],
-]);
-
-/** Bytes a texel of the formats without texels here that a DDS file may carry. */
-const OTHER_BYTES = new Map([[34, 4], [36, 8], [111, 2], [112, 4], [113, 8], [114, 4],
-    [115, 8], [116, 16]]);
-
-/** The formats whose BMP keeps their alpha. */
-/** @type {Set<number>} */
+/** The formats whose BMP and TGA keep their alpha. @type {Set<number>} */
 const HAS_ALPHA = new Set([FMT.A8R8G8B8, FMT.A1R5G5B5, FMT.A4R4G4B4, FMT.A8, FMT.A8L8,
-    FMT.A8B8G8R8, FMT.DXT2, FMT.DXT3, FMT.DXT4, FMT.DXT5]);
-
-/**
- * A level's rows, packed: its row bytes and row count.
- *
- * @param {number} format @param {number} width @param {number} height
- * @returns {{ rowBytes: number, rows: number } | null}  Null for a format of unknown size.
- */
-function rowsOf(format, width, height){
-    if (isSupported(format))
-    {
-        return layoutOf(format, width, height);
-    }
-    const bytes = OTHER_BYTES.get(format);
-    return bytes === undefined ? null : { rowBytes: width * bytes, rows: height };
-}
-
-/**
- * @param {Uint8Array} out @param {number} format
- * @param {{ width: number, height: number, length: number }} top @param {number} count
- */
-export function ddsHeader(out, format, top, count){
-    out.fill(0, 0, 128);
-    const view = new DataView(out.buffer, out.byteOffset, 128);
-    const compressed = isCompressed(format);
-    const many = count > 1;
-    view.setUint32(0, 0x20534444, true);
-    view.setUint32(4, 124, true);
-    view.setUint32(8, DDSD.CAPS | DDSD.HEIGHT | DDSD.WIDTH | DDSD.PIXELFORMAT
-        | (compressed ? DDSD.LINEARSIZE : DDSD.PITCH) | (many ? DDSD.MIPMAPCOUNT : 0), true);
-    view.setUint32(12, top.height, true);
-    view.setUint32(16, top.width, true);
-    const layout = /** @type {{ rowBytes: number, rows: number }} */ (rowsOf(format, top.width,
-        top.height));
-    view.setUint32(20, compressed ? top.length : layout.rowBytes, true);
-    view.setUint32(28, count, true);
-    // DDS_PIXELFORMAT, at 76.
-    view.setUint32(76, 32, true);
-    const masks = MASKS.get(format);
-    if (masks)
-    {
-        const [flags, bits, ...rgba] = masks;
-        view.setUint32(80, flags, true);
-        view.setUint32(88, bits, true);
-        rgba.forEach((mask, i)=>view.setUint32(92 + i * 4, mask >>> 0, true));
-    }
-    else
-    {
-        view.setUint32(80, DDPF.FOURCC, true);
-        view.setUint32(84, format >>> 0, true);
-    }
-    view.setUint32(108, DDSCAPS.TEXTURE | (many ? DDSCAPS.COMPLEX | DDSCAPS.MIPMAP : 0), true);
-}
+    FMT.A8B8G8R8, FMT.DXT1, FMT.DXT2, FMT.DXT3, FMT.DXT4, FMT.DXT5]);
 
 /**
  * @param {Uint8Array} out @param {number} width @param {number} height
- * @param {boolean} alpha @param {number} header @param {number} stride
+ * @param {boolean} alpha @param {number} stride
  */
-export function bmpHeader(out, width, height, alpha, header, stride){
-    const bytes = alpha ? 4 : 3;
-    out.fill(0, 0, header + 40);
-    const view = new DataView(out.buffer, out.byteOffset, header + 40);
-    if (header)
-    {
-        out.set([0x42, 0x4d]);
-        view.setUint32(2, header + 40 + stride * height, true);
-        view.setUint32(10, header + 40, true);
-    }
-    view.setUint32(header, 40, true);
-    view.setInt32(header + 4, width, true);
-    view.setInt32(header + 8, height, true);
-    view.setUint16(header + 12, 1, true);
-    view.setUint16(header + 14, bytes * 8, true);
-    view.setUint32(header + 20, stride * height, true);
+function bmpHeader(out, width, height, alpha, stride){
+    out.fill(0, 0, BMP_HEADER_BYTES);
+    const view = new DataView(out.buffer, out.byteOffset, BMP_HEADER_BYTES);
+    out.set([0x42, 0x4d]);
+    view.setUint32(2, BMP_HEADER_BYTES + stride * height, true);
+    view.setUint32(10, BMP_HEADER_BYTES, true);
+    view.setUint32(14, 40, true);
+    view.setInt32(18, width, true);
+    view.setInt32(22, height, true);
+    view.setUint16(26, 1, true);
+    view.setUint16(28, alpha ? 32 : 24, true);
+    view.setUint32(34, stride * height, true);
     // 72 dots an inch.
-    view.setUint32(header + 24, 2835, true);
-    view.setUint32(header + 28, 2835, true);
+    view.setUint32(38, 2835, true);
+    view.setUint32(42, 2835, true);
 }
 
 /**
- * @param {Uint8Array} out @param {number} row @param {Uint8Array} bgra
- * @param {number} first @param {number} width @param {boolean} alpha
+ * True colour, the first row on top, the alpha's bits counted whether there are any or not.
+ *
+ * @param {Uint8Array} out @param {number} width @param {number} height
+ * @param {boolean} alpha
+ */
+function tgaHeader(out, width, height, alpha){
+    out.fill(0, 0, TGA_HEADER_BYTES);
+    const view = new DataView(out.buffer, out.byteOffset, TGA_HEADER_BYTES);
+    out[2] = 2;
+    view.setUint16(12, width, true);
+    view.setUint16(14, height, true);
+    out[16] = alpha ? 32 : 24;
+    out[17] = alpha ? 0x28 : 0x20;
+}
+
+/**
+ * The files of one picture: where the pixels begin, a row's bytes, and its order.
+ *
+ * @type {Map<number, { start: number, stride: (bytes: number) => number, bottomUp: boolean,
+ *     header: (out: Uint8Array, width: number, height: number, alpha: boolean,
+ *     stride: number) => void }>}
+ */
+const PICTURES = new Map([
+    [IFF.BMP, { start: BMP_HEADER_BYTES, stride: bytes=>(bytes + 3) & ~3, bottomUp: true,
+        header: bmpHeader }],
+    [IFF.TGA, { start: TGA_HEADER_BYTES, stride: bytes=>bytes, bottomUp: false,
+        header: tgaHeader }],
+]);
+
+/**
+ * A row of a picture: blue, green, red and, for an alpha, that, from BGRA or indices of a palette.
+ *
+ * @param {Uint8Array} out @param {number} row @param {number} stride
+ * @param {Uint8Array} texels @param {number} first @param {number} width @param {boolean} alpha
  * @param {import('../../../system/port.js').GuestFields} [colours]
  */
-export function bmpRow(out, row, bgra, first, width, alpha, colours){
-    if (alpha)
+function pictureRow(out, row, stride, texels, first, width, alpha, colours){
+    if (alpha && !colours)
     {
-        const start = first * 4;
-        writeRange(out, row, bgra.subarray(start, start + width * 4));
+        writeRange(out, row, texels.subarray(first * 4, (first + width) * 4));
         return;
     }
+    const bytes = alpha ? 4 : 3;
     for (let x = 0; x < width; x++)
     {
         const i = first + x;
-        const at = row + x * 3;
+        const at = row + x * bytes;
         if (colours)
         {
-            const entry = colours.getUint32(bgra[i] * 4, true);
+            const entry = colours.getUint32(texels[i] * 4, true);
             out[at] = entry >>> 16;
             out[at + 1] = entry >>> 8;
             out[at + 2] = entry;
+            if (alpha)
+            {
+                out[at + 3] = entry >>> 24;
+            }
         }
         else
         {
-            out[at] = bgra[i * 4];
-            out[at + 1] = bgra[i * 4 + 1];
-            out[at + 2] = bgra[i * 4 + 2];
+            out[at] = texels[i * 4];
+            out[at + 1] = texels[i * 4 + 1];
+            out[at + 2] = texels[i * 4 + 2];
         }
     }
-    out.fill(0, row + width * 3, row + ((width * 3 + 3) & ~3));
+    out.fill(0, row + width * bytes, row + stride);
 }
 
-/** @typedef {{ format: number, width: number, height: number,
- *     length: number, rowBytes: number, rows: number }} Level */
+/**
+ * What is saved.
+ *
+ * @typedef {'texture' | 'surface' | 'volume'} Kind
+ */
+/**
+ * @typedef {Object} Plane  A level of a face, its slices one after another in the file.
+ * @property {number | null} face  Null for what has no faces.
+ * @property {number} level
+ * @property {number} format @property {number} width @property {number} height
+ * @property {number} depth
+ * @property {number} rowBytes @property {number} rows
+ * @property {number} slice  A slice's bytes.
+ */
 /** @typedef {import('./texture-work.js').Work} Work */
 
 /**
@@ -208,102 +164,166 @@ export function bmpRow(out, row, bgra, first, width, alpha, colours){
  *     publishBuffer?: (out: number, address: number, size: number) => number }} buffers
  */
 export function createTextureSaver(host, buffers){
-    const { lockedRect, method } = createDeviceCalls(host);
+    const { lockedBox, lockedRect, method } = createDeviceCalls(host);
     const { guest } = host;
+    const { readThroughCopy } = createSurfaceAccess(host);
 
     /**
-     * A level's or a surface's area as an image file can keep it: its rows'
-     * layout, or the HRESULT that says why not.
+     * A plane cut to the rectangle or the box asked for, or null for one that is not within it.
+     * One with nothing in it is.
      *
-     * @param {string} api @param {number} fileFormat @param {number} format
-     * @param {number} width @param {number} height
-     * @returns {{ rowBytes: number, rows: number } | number}
+     * @param {{ width: number, height: number, depth: number }} whole @param {number} area
+     * @param {boolean} box
      */
-    const layoutFor = (api, fileFormat, format, width, height)=>{
-        if (format === FMT.P8 && fileFormat !== IFF.DDS)
+    const cut = (whole, area, box)=>{
+        if (area === 0)
         {
-            return { rowBytes: width, rows: height };
+            return whole;
         }
-        const layout = rowsOf(format, width, height);
-        if (!layout || (fileFormat !== IFF.DDS && !isSupported(format)))
-        {
-            host.divergence?.(api, `a texture of format ${format} is not written as `
-                + `image file format ${fileFormat}: answered E_NOTIMPL`);
-            return E_NOTIMPL;
-        }
-        return layout;
+        const [left, top, right, bottom, front, back] = Array.from({ length: box ? 6 : 4 },
+            (_, i)=>guest.i32(area + i * 4));
+        const size = { width: right - left, height: bottom - top, depth: box ? back - front : 1 };
+        return left < 0 || top < 0 || right > whole.width || bottom > whole.height
+            || size.width < 0 || size.height < 0
+            || box && (front < 0 || back > whole.depth || size.depth < 0) ? null : size;
     };
 
     /**
-     * Describe every level first so DDS has one final destination before the
-     * first lock. A surface has one level at the requested rectangle.
+     * Every plane the file keeps, described before the first lock so that it has one final
+     * destination; or the HRESULT that says why there is no file.
+     *
      * @param {string} api @param {number} fileFormat @param {any} thread
-     * @param {number} source @param {boolean} surface @param {number} rect
-     * @param {number} scratch @returns {Promise<Level[] | number>}
+     * @param {number} source @param {Kind} kind @param {number} area
+     * @param {number} scratch
+     * @returns {Promise<{ planes: Plane[], cube: boolean, volume: boolean } | number>}
      */
-    const describe = async(api, fileFormat, thread, source, surface, rect, scratch)=>{
-        if (!surface && await method(thread, source, TEXTURE.GetType, []) !== D3DRTYPE_TEXTURE)
-        {
-            host.divergence?.(api, 'a cube or volume texture is not written: answered E_NOTIMPL');
-            return E_NOTIMPL;
-        }
-        const count = !surface && fileFormat === IFF.DDS
+    const describe = async(api, fileFormat, thread, source, kind, area, scratch)=>{
+        const dds = fileFormat === IFF.DDS;
+        const type = kind === 'texture' ? await method(thread, source, TEXTURE.GetType, []) : 0;
+        const cube = type === RTYPE.CUBETEXTURE;
+        const volume = kind === 'volume' || type === RTYPE.VOLUMETEXTURE;
+        const levels = kind === 'texture' && dds
             ? await method(thread, source, TEXTURE.GetLevelCount, []) : 1;
-        /** @type {Level[]} */
-        const levels = [];
-        for (let level = 0; level < count; level++)
+        /** @type {Plane[]} */
+        const planes = [];
+        for (let level = 0; level < levels; level++)
         {
-            const answer = surface ? await method(thread, source, SURFACE.GetDesc, [scratch])
-                : await method(thread, source, TEXTURE.GetLevelDesc, [level, scratch]);
+            const answer = await (kind === 'texture'
+                ? method(thread, source, TEXTURE.GetLevelDesc, [level, scratch])
+                : method(thread, source, (kind === 'volume' ? VOLUME : SURFACE).GetDesc,
+                    [scratch]));
             if (answer !== D3D_OK)
             {
                 return answer;
             }
             const format = guest.u32(scratch);
-            let width = guest.u32(scratch + 24);
-            let height = guest.u32(scratch + 28);
-            if (surface && rect)
-            {
-                const [left, top, right, bottom] = [0, 4, 8, 12].map(at=>guest.u32(rect + at) | 0);
-                if (left < 0 || top < 0 || right > width || bottom > height
-                    || right <= left || bottom <= top)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                width = right - left;
-                height = bottom - top;
-            }
-            const layout = layoutFor(api, fileFormat, format, width, height);
-            if (typeof layout === 'number')
-            {
-                return layout;
-            }
-            const length = layout.rowBytes * layout.rows;
-            if (!width || !height || !Number.isSafeInteger(length)
-                || (level && levels[0].format !== format))
+            const [width, height, depth] = (volume ? [16, 20, 24] : [24, 28]).map(at=>
+                guest.u32(scratch + at));
+            const size = cut({ width, height, depth: depth ?? 1 }, area, volume);
+            if (!size)
             {
                 return D3DERR_INVALIDCALL;
             }
-            levels.push({ width, height, format, length, ...layout });
+            if (!isCopyable(format) || !dds && !isSupported(format) && format !== FMT.P8)
+            {
+                host.divergence?.(api, `a texture of format ${format} is not written as `
+                    + `image file format ${fileFormat}: answered E_NOTIMPL`);
+                return E_NOTIMPL;
+            }
+            const layout = size.width && size.height ? layoutOf(format, size.width, size.height)
+                : { rowBytes: 0, rows: 0 };
+            planes.push({ face: cube ? 0 : null, level, format, ...size, ...layout,
+                depth: dds ? size.depth : Math.min(size.depth, 1),
+                slice: layout.rowBytes * layout.rows });
         }
-        return count ? levels : D3DERR_INVALIDCALL;
+        return !levels ? D3DERR_INVALIDCALL : { cube, volume, planes: cube && dds
+            ? [0, 1, 2, 3, 4, 5].flatMap(face=>planes.map(plane=>({ ...plane, face }))) : planes };
+    };
+
+    /**
+     * The same of a surface that will not lock, one on the device: a copy of it is read.
+     *
+     * @param {any} thread @param {number} source @param {Kind} kind
+     * @param {number[]} which  The face and the level of a texture's surface.
+     * @param {number} area @param {number} locked @param {number} refused  The lock's answer.
+     * @param {(at: { bits: number, pitch: number, slicePitch: number }) => void} use
+     */
+    const throughDevice = async(thread, source, kind, which, area, locked, refused, use)=>{
+        let surface = source;
+        if (kind === 'texture')
+        {
+            guest.setPtr(locked, 0);
+            const got = await method(thread, source, TEXTURE.GetSurfaceLevel, [...which, locked]);
+            surface = got === D3D_OK ? guest.ptr(locked) : 0;
+        }
+        if (surface === 0)
+        {
+            return refused;
+        }
+        try
+        {
+            const read = await readThroughCopy((object, slot, rest)=>method(thread, object, slot,
+                rest), surface, area, locked - SURFACE_DESC_BYTES, ()=>
+                use({ ...lockedRect(locked), slicePitch: 0 }));
+            return read === D3D_OK ? D3D_OK : refused;
+        }
+        finally
+        {
+            if (kind === 'texture')
+            {
+                await method(thread, surface, UNKNOWN_RELEASE, []);
+            }
+        }
+    };
+
+    /**
+     * A plane's bytes while the program's object is locked, or the HRESULT of a lock refused.
+     *
+     * @param {any} thread @param {number} source @param {Kind} kind @param {boolean} volume
+     * @param {Plane} plane @param {number} area
+     * @param {number} locked  Room for what the lock gives, after one for a D3DSURFACE_DESC.
+     * @param {(at: { bits: number, pitch: number, slicePitch: number }) => void} use
+     */
+    const withPlane = async(thread, source, kind, volume, plane, area, locked, use)=>{
+        const slots = kind === 'surface' ? SURFACE : kind === 'volume' ? VOLUME : TEXTURE;
+        const lock = 'LockRect' in slots ? slots.LockRect : slots.LockBox;
+        const unlock = 'UnlockRect' in slots ? slots.UnlockRect : slots.UnlockBox;
+        const which = kind !== 'texture' ? [] : plane.face === null ? [plane.level]
+            : [plane.face, plane.level];
+        const answer = await method(thread, source, lock, [...which, locked, area,
+            D3DLOCK_READONLY]);
+        if (answer !== D3D_OK)
+        {
+            return volume ? answer
+                : throughDevice(thread, source, kind, which, area, locked, answer, use);
+        }
+        try
+        {
+            use(volume ? lockedBox(locked) : { ...lockedRect(locked), slicePitch: 0 });
+        }
+        finally
+        {
+            await method(thread, source, unlock, which);
+        }
+        return D3D_OK;
     };
 
     /**
      * A guest target takes a copy directly from the lock. A filesystem write
      * consumes its one contiguous file before the operation releases it.
      * @param {number | Uint8Array} target @param {number} offset
-     * @param {number} bits @param {number} pitch @param {Level} layout
+     * @param {number} bits @param {number} pitch
+     * @param {{ rowBytes: number, rows: number, slice: number }} plane
      */
-    const copyRows = (target, offset, bits, pitch, layout)=>{
-        const { rowBytes, rows, length } = layout;
+    const copyRows = (target, offset, bits, pitch, plane)=>{
+        const { rowBytes, rows, slice } = plane;
         if (typeof target !== 'number')
         {
-            readRows(guest, bits, pitch, layout, target.subarray(offset, offset + length));
+            readRows(guest, bits, pitch, plane, target.subarray(offset, offset + slice));
         }
         else if (pitch === rowBytes)
         {
-            guest.copy(target + offset, bits, length);
+            guest.copy(target + offset, bits, slice);
         }
         else
         {
@@ -315,23 +335,27 @@ export function createTextureSaver(host, buffers){
     };
 
     /**
-     * The BMP rows in file order. Conversion only needs one pixel or block row.
-     * @param {Work} work @param {number | Uint8Array} target @param {number} start
-     * @param {number} bits @param {number} pitch @param {Level} level
-     * @param {boolean} alpha @param {number} stride @param {number} palette
+     * A picture's rows in the file's order. Conversion only needs one pixel or block row.
+     *
+     * @param {Work} work @param {number | Uint8Array} target
+     * @param {number} bits @param {number} pitch @param {Plane} plane
+     * @param {{ start: number, stride: number, bottomUp: boolean, alpha: boolean }} into
+     * @param {number} palette
      */
-    const bitmap = (work, target, start, bits, pitch, level, alpha, stride, palette)=>{
-        const { format, width, height } = level;
+    const picture = (work, target, bits, pitch, plane, into, palette)=>{
+        const { format, width, height } = plane;
+        const { start, stride, bottomUp, alpha } = into;
         if (format === FMT.A8R8G8B8)
         {
-            copyRows(target, start, bits + pitch * (height - 1), -pitch, level);
+            copyRows(target, start, bottomUp ? bits + pitch * (height - 1) : bits,
+                bottomUp ? -pitch : pitch, plane);
             return;
         }
         const indexed = format === FMT.P8;
         const step = isCompressed(format) ? 4 : 1;
         const size = width * (indexed ? 1 : 4);
         const block = work.allocate(size * Math.min(height, step));
-        const spare = indexed ? null : work.allocate(level.rowBytes);
+        const spare = indexed ? null : work.allocate(plane.rowBytes);
         const row = typeof target === 'number' ? work.allocate(stride) : target;
         for (let y = 0; y < height; y += step)
         {
@@ -339,8 +363,8 @@ export function createTextureSaver(host, buffers){
             const at = bits + y / step * pitch;
             if (spare)
             {
-                const packed = guest.contiguous(at, level.rowBytes)
-                    ?? guest.snapshot(at, level.rowBytes, spare);
+                const packed = guest.contiguous(at, plane.rowBytes)
+                    ?? guest.snapshot(at, plane.rowBytes, spare);
                 texelsOf(guest.run).decode(format, packed, width, lines,
                     block.subarray(0, width * lines * 4));
             }
@@ -348,12 +372,12 @@ export function createTextureSaver(host, buffers){
             {
                 guest.snapshot(at, size, block);
             }
-            const colours = indexed ? guestFields(guest, palette, 1024) : undefined;
+            const colours = indexed ? guestFields(guest, palette, DDS_PALETTE_BYTES) : undefined;
             for (let line = 0; line < lines; line++)
             {
-                const offset = start + (height - 1 - y - line) * stride;
-                bmpRow(row, typeof target === 'number' ? 0 : offset, block, line * width,
-                    width, alpha, colours);
+                const offset = start + (bottomUp ? height - 1 - y - line : y + line) * stride;
+                pictureRow(row, typeof target === 'number' ? 0 : offset, stride, block,
+                    line * width, width, alpha, colours);
                 if (typeof target === 'number')
                 {
                     guest.setBytes(target + offset, row);
@@ -363,16 +387,18 @@ export function createTextureSaver(host, buffers){
     };
 
     /**
-     * @param {Work} work @param {string} api @param {number} fileFormat
-     * @param {number} palette @param {number} source @param {boolean} surface
-     * @param {number} rect @param {number} out
+     * @param {Work} work @param {string} api @param {number} asked  D3DXIMAGE_FILEFORMAT.
+     * @param {number} palette @param {number} source @param {Kind} kind
+     * @param {number} area @param {number} out
      * @param {(bytes: Uint8Array) => Promise<number>} [send]
      */
-    const encode = async(work, api, fileFormat, palette, source, surface, rect, out, send)=>{
+    const encode = async(work, api, asked, palette, source, kind, area, out, send)=>{
         const thread = host.currentThread?.();
         await null;
+        const fileFormat = asked === IFF.DIB ? IFF.BMP : asked;
         const dds = fileFormat === IFF.DDS;
-        if (!dds && fileFormat !== IFF.BMP && fileFormat !== IFF_DIB)
+        const file = PICTURES.get(fileFormat);
+        if (!dds && !file)
         {
             host.divergence?.(api, `image file format ${fileFormat} is not written: answered `
                 + 'E_NOTIMPL');
@@ -387,22 +413,25 @@ export function createTextureSaver(host, buffers){
         let owned = 0;
         try
         {
-            const levels = await describe(api, fileFormat, thread, source, surface, rect, scratch);
-            if (typeof levels === 'number')
+            const described = await describe(api, fileFormat, thread, source, kind, area, scratch);
+            if (typeof described === 'number')
             {
-                return levels;
+                return described;
             }
-            const [top] = levels;
-            const { width, height, format } = top;
-            if (!dds && format === FMT.P8 && !palette)
+            const { planes, cube, volume } = described;
+            const [{ width, height, depth, format }] = planes;
+            if (isIndexed(format) && !palette)
             {
+                host.divergence?.(api, `format ${format} with no palette is not written: answered `
+                    + 'D3DERR_INVALIDCALL');
                 return D3DERR_INVALIDCALL;
             }
-            const alpha = HAS_ALPHA.has(format);
-            const stride = Math.ceil(width * (alpha ? 4 : 3) / 4) * 4;
-            const start = dds ? 128 : fileFormat === IFF_DIB ? 40 : 54;
-            const length = start + (dds ? levels.reduce((sum, level)=>sum + level.length, 0)
-                : stride * height);
+            const alpha = HAS_ALPHA.has(format) || fileFormat === IFF.TGA && format === FMT.P8;
+            const stride = file?.stride(width * (alpha ? 4 : 3)) ?? 0;
+            const start = file?.start ?? DDS_HEADER_BYTES
+                + (isIndexed(format) ? DDS_PALETTE_BYTES : 0);
+            const length = start + (file ? stride * height
+                : planes.reduce((sum, plane)=>sum + plane.slice * plane.depth, 0));
             if (!Number.isSafeInteger(length) || length > 0xffffffff)
             {
                 return E_OUTOFMEMORY;
@@ -416,47 +445,50 @@ export function createTextureSaver(host, buffers){
                 }
             }
             const target = owned || work.allocate(length);
-            const header = typeof target === 'number' ? work.allocate(start) : target;
-            if (dds)
+            const header = typeof target === 'number'
+                ? work.allocate(file?.start ?? DDS_HEADER_BYTES) : target;
+            if (file)
             {
-                ddsHeader(header, format, top, levels.length);
+                file.header(header, width, height, alpha, stride);
             }
             else
             {
-                bmpHeader(header, width, height, alpha, start - 40, stride);
+                ddsHeader(header, { format, width, height, depth, cube,
+                    mipLevels: planes.length / (cube ? 6 : 1) });
             }
             if (owned)
             {
                 guest.setBytes(owned, header);
             }
-            const locked = scratch + SURFACE_DESC_BYTES;
-            let offset = start;
-            for (let i = 0; i < levels.length; i++)
+            if (!file && isIndexed(format))
             {
-                const answer = surface ? await method(thread, source, SURFACE.LockRect,
-                    [locked, rect, D3DLOCK_READONLY]) : await method(thread, source,
-                    TEXTURE.LockRect, [i, locked, 0, D3DLOCK_READONLY]);
+                copyRows(target, DDS_HEADER_BYTES, palette, DDS_PALETTE_BYTES,
+                    { rowBytes: DDS_PALETTE_BYTES, rows: 1, slice: DDS_PALETTE_BYTES });
+            }
+            let offset = start;
+            for (const plane of planes)
+            {
+                if (plane.slice === 0 || plane.depth === 0)
+                {
+                    continue;
+                }
+                const answer = await withPlane(thread, source, kind, volume,
+                    plane, area, scratch + SURFACE_DESC_BYTES, ({ bits, pitch, slicePitch })=>{
+                        if (file)
+                        {
+                            picture(work, target, bits, pitch, plane, { start, stride,
+                                bottomUp: file.bottomUp, alpha }, palette);
+                            return;
+                        }
+                        for (let z = 0; z < plane.depth; z++)
+                        {
+                            copyRows(target, offset, bits + z * slicePitch, pitch, plane);
+                            offset += plane.slice;
+                        }
+                    });
                 if (answer !== D3D_OK)
                 {
                     return answer;
-                }
-                try
-                {
-                    const { bits, pitch } = lockedRect(locked);
-                    if (dds)
-                    {
-                        copyRows(target, offset, bits, pitch, levels[i]);
-                        offset += levels[i].length;
-                    }
-                    else
-                    {
-                        bitmap(work, target, start, bits, pitch, top, alpha, stride, palette);
-                    }
-                }
-                finally
-                {
-                    await method(thread, source, surface ? SURFACE.UnlockRect : TEXTURE.UnlockRect,
-                        surface ? [] : [i]);
                 }
             }
             if (typeof target === 'number')
@@ -478,90 +510,73 @@ export function createTextureSaver(host, buffers){
         }
     };
 
-    /**
-     * A file's name, at most MAX_PATH characters.
-     *
-     * @param {number} at @param {boolean} wide
-     */
-    const pathAt = (at, wide)=>guest.text(at, wide, wide ? 520 : 260);
+    /** What the exports of a kind end with: its object, its palette, and the part of it kept. */
+    const KINDS = /** @type {const} */ ([
+        ['Texture', 'texture', 'LPDIRECT3DBASETEXTURE9 pSrcTexture, '
+            + 'CONST PALETTEENTRY *pSrcPalette'],
+        ['Surface', 'surface', 'LPDIRECT3DSURFACE9 pSrcSurface, CONST PALETTEENTRY *pSrcPalette, '
+            + 'CONST RECT *pSrcRect'],
+        ['Volume', 'volume', 'LPDIRECT3DVOLUME9 pSrcVolume, CONST PALETTEENTRY *pSrcPalette, '
+            + 'CONST D3DBOX *pSrcBox'],
+    ]);
+    /** @typedef {{ sig: string, handler: (args: number[]) => number | Promise<number> }} Entry */
 
     /**
-     * D3DXSaveTextureToFile and D3DXSaveSurfaceToFile: the file made, then written whole.
+     * The file made, then written whole.
      *
-     * @param {string} sig @param {boolean} wide @param {boolean} surface
-     * @returns {{ sig: string, handler: (args: number[]) => number |
-     *     Promise<number> }}
+     * @param {string} sig @param {Kind} kind @param {import('../common/text.js').Text} text
+     * @returns {Entry}
      */
-    const toFile = (sig, wide, surface)=>({
-        sig,
-        handler: ([file, fileFormat, source, palette, rect])=>{
-            if (!wholeAddress(file) || !wholeAddress(source) || !host.callGuest || !host.heap)
+    const toFile = (sig, kind, text)=>({ sig,
+        handler: ([file, fileFormat, source, palette, area = 0])=>{
+            if (file === 0 || source === 0 || fileFormat > IFF.PFM || !host.callGuest
+                || !host.heap)
             {
                 return D3DERR_INVALIDCALL;
             }
-            const path = pathAt(file, wide);
+            const api = partsOf(sig).name;
+            const path = text.read(file, MAX_PATH);
             const { writeFile } = host;
             if (!writeFile)
             {
-                host.divergence?.(partsOf(sig).name,
-                    `no file can be written here: ${path} answered E_NOTIMPL`);
+                host.divergence?.(api, `no file can be written here: ${path} answered E_NOTIMPL`);
                 return E_NOTIMPL;
             }
-            return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat >>> 0,
-                wholeAddress(palette), wholeAddress(source), surface, wholeAddress(rect), 0,
-                async bytes=>await writeFile(path, bytes) ? D3D_OK : E_FAIL));
-        },
-    });
+            return textureWork(guest, work=>encode(work, api, fileFormat, palette, source, kind,
+                area, 0, async bytes=>await writeFile(path, bytes) ? D3D_OK : E_FAIL));
+        } });
 
     /**
-     * D3DXSaveTextureToFileInMemory and D3DXSaveSurfaceToFileInMemory: the file
-     * made, in an ID3DXBuffer.
+     * The file made, in an ID3DXBuffer.
      *
-     * @param {string} sig @param {boolean} surface
-     * @returns {{ sig: string, handler: (args: number[]) => number |
-     *     Promise<number> }}
+     * @param {string} sig @param {Kind} kind
+     * @returns {Entry}
      */
-    const toMemory = (sig, surface)=>({
-        sig,
-        handler: ([out, fileFormat, source, palette, rect])=>{
-            if (wholeAddress(out))
+    const toMemory = (sig, kind)=>({ sig,
+        handler: ([out, fileFormat, source, palette, area = 0])=>{
+            if (out !== 0)
             {
                 guest.setPtr(out, 0);
             }
-            if (!wholeAddress(out) || !wholeAddress(source) || !host.callGuest || !host.heap)
+            if (out === 0 || source === 0 || fileFormat > IFF.PFM || !host.callGuest
+                || !host.heap)
             {
                 return D3DERR_INVALIDCALL;
             }
-            return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat >>> 0,
-                wholeAddress(palette), wholeAddress(source), surface, wholeAddress(rect),
-                wholeAddress(out)));
-        },
-    });
+            return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat, palette,
+                source, kind, area, out));
+        } });
 
-    return {
-        D3DXSaveTextureToFileA: toFile('HRESULT D3DXSaveTextureToFileA(LPCSTR pDestFile, '
-            + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DBASETEXTURE9 pSrcTexture, '
-            + 'CONST PALETTEENTRY *pSrcPalette)', false, false),
-        /** The same, the name wide. */
-        D3DXSaveTextureToFileW: toFile('HRESULT D3DXSaveTextureToFileW(LPCSTR pDestFile, '
-            + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DBASETEXTURE9 pSrcTexture, '
-            + 'CONST PALETTEENTRY *pSrcPalette)', true, false),
-
-        D3DXSaveTextureToFileInMemory: toMemory('HRESULT D3DXSaveTextureToFileInMemory('
-            + 'LPD3DXBUFFER *ppDestBuf, D3DXIMAGE_FILEFORMAT DestFormat, '
-            + 'LPDIRECT3DBASETEXTURE9 pSrcTexture, CONST PALETTEENTRY *pSrcPalette)', false),
-
-        /** The surface's rectangle, the whole surface for a null one, as one level. */
-        D3DXSaveSurfaceToFileA: toFile('HRESULT D3DXSaveSurfaceToFileA(LPCSTR pDestFile, '
-            + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DSURFACE9 pSrcSurface, '
-            + 'CONST PALETTEENTRY *pSrcPalette, CONST RECT *pSrcRect)', false, true),
-        /** The same, the name wide. */
-        D3DXSaveSurfaceToFileW: toFile('HRESULT D3DXSaveSurfaceToFileW(LPCSTR pDestFile, '
-            + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DSURFACE9 pSrcSurface, '
-            + 'CONST PALETTEENTRY *pSrcPalette, CONST RECT *pSrcRect)', true, true),
-        D3DXSaveSurfaceToFileInMemory: toMemory('HRESULT D3DXSaveSurfaceToFileInMemory('
-            + 'LPD3DXBUFFER *ppDestBuf, D3DXIMAGE_FILEFORMAT DestFormat, '
-            + 'LPDIRECT3DSURFACE9 pSrcSurface, CONST PALETTEENTRY *pSrcPalette, '
-            + 'CONST RECT *pSrcRect)', true),
-    };
+    /** @type {Record<string, Entry>} */
+    const exports = {};
+    for (const [name, kind, rest] of KINDS)
+    {
+        const api = `D3DXSave${name}ToFile`;
+        const given = `D3DXIMAGE_FILEFORMAT DestFormat, ${rest})`;
+        exports[`${api}A`] = toFile(`HRESULT ${api}A(LPCSTR pDestFile, ${given}`, kind, guest.A);
+        exports[`${api}W`] = toFile(`HRESULT ${api}W(LPCWSTR pDestFile, ${given}`, kind, guest.W);
+        exports[`${api}InMemory`] = toMemory(`HRESULT ${api}InMemory(LPD3DXBUFFER *ppDestBuf, `
+            + given, kind);
+    }
+    return exports;
 }

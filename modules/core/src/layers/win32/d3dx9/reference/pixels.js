@@ -308,32 +308,3 @@ export function halve(bgra, width, height, target){
     }
     return { bgra: out, width: w, height: h };
 }
-
-/**
- * The level stretched to another size, each texel the one its centre falls on.
- *
- * @param {Uint8Array} bgra @param {number} width @param {number} height
- * @param {number} toWidth @param {number} toHeight
- * @param {PixelTarget} [target]
- * @returns {Uint8Array}
- */
-export function resample(bgra, width, height, toWidth, toHeight, target){
-    // ponytail: point sampling where D3DX filters (triangle by default); a filter
-    // when a program's picture shows the difference.
-    const out = pixelBytes(toWidth * toHeight * 4, target);
-    for (let y = 0; y < toHeight; y++)
-    {
-        const sy = Math.min(height - 1, Math.floor((y + 0.5) * height / toHeight));
-        for (let x = 0; x < toWidth; x++)
-        {
-            const sx = Math.min(width - 1, Math.floor((x + 0.5) * width / toWidth));
-            const from = (sy * width + sx) * 4;
-            const to = (y * toWidth + x) * 4;
-            for (let c = 0; c < 4; c++)
-            {
-                out[to + c] = bgra[from + c];
-            }
-        }
-    }
-    return out;
-}

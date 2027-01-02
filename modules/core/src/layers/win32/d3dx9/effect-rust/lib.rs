@@ -1543,6 +1543,14 @@ unsafe fn named(b: u64, e: u32, table: u64, len: u32, offset: u32) -> u32 {
     let p = at(table, offset);
     path(b, e, e, PARAM, p, zlen(p, len - offset))
 }
+// The effect's own parameter of a top-level one's name, another effect's or its own: an
+// element or a member is not what a technique is said to use.
+unsafe fn namesake(b: u64, e: u32, id: u32) -> u32 {
+    let p = at(b, id);
+    if g(p, TOP) != id || g(p, KIND) != PARAM || g(p, NAME) == 0 { return 0; }
+    let name = link(b, p, NAME);
+    path(b, e, e, PARAM, name, zlen(name, 1 << 16))
+}
 unsafe fn reg_count(t: u64, words: u32, limit: u32) -> u32 {
     let cls = half(t, 0);
     let r = half(t, 2).max(1);
@@ -2161,8 +2169,10 @@ pub unsafe extern "C" fn control(w: u32, e: u32, op: u32, a: u32, c: u32) -> i32
             }
             return 0;
         }
-        8 => return (is_param(b, e, a) && row(b, c, TECH, e)
-            && used(b, e, c, g(at(b, a), TOP), false)) as i32,
+        8 => return (param_owner(b, a) != 0 && row(b, c, TECH, e) && {
+            let top = namesake(b, e, a);
+            top != 0 && used(b, e, c, top, false)
+        }) as i32,
         9 if g(b, WIDTH) == 8 || c == 0 => set64(h, MANAGER, pair(a, c)),
         10 | 11 => return g(h, MANAGER + op - 10) as i32,
         12 => return g(h, ACTIVE) as i32,
