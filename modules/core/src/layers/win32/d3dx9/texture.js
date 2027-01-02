@@ -357,6 +357,11 @@ export function createTextureLoader(host){
         {
             return D3DXERR_INVALIDDATA;
         }
+        // With nowhere to put it nothing is read: that there is a file is all it says.
+        if (wholeAddress(info) === 0)
+        {
+            return D3D_OK;
+        }
         const file = 'dib' in found ? found.dib : found;
         return imageWork(guest.run, work=>{
             const dib = 'dib' in found;
@@ -385,10 +390,7 @@ export function createTextureLoader(host){
         {
             return image;
         }
-        if (wholeAddress(info) !== 0)
-        {
-            writeInfo(info, image);
-        }
+        writeInfo(info, image);
         return D3D_OK;
     };
 

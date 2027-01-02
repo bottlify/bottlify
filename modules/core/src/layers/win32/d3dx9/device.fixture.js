@@ -31,7 +31,7 @@ const NAMES = {
         8: 'GetDisplayMode', 9: 'GetCreationParameters', 23: 'CreateTexture',
         24: 'CreateVolumeTexture', 25: 'CreateCubeTexture', 26: 'CreateVertexBuffer',
         27: 'CreateIndexBuffer',
-        28: 'CreateRenderTarget', 29: 'CreateDepthStencilSurface',
+        28: 'CreateRenderTarget', 29: 'CreateDepthStencilSurface', 34: 'StretchRect',
         37: 'SetRenderTarget', 38: 'GetRenderTarget', 39: 'SetDepthStencilSurface',
         40: 'GetDepthStencilSurface', 41: 'BeginScene', 42: 'EndScene', 47: 'SetViewport',
         48: 'GetViewport', 57: 'SetRenderState', 59: 'CreateStateBlock', 65: 'SetTexture',

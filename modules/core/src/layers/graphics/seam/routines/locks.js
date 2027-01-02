@@ -854,6 +854,14 @@ export function lockLevelCode(at, trap, { find, box = false, textures = BOUND.ST
         { jcc: 0x75, to: 'held', near: true },                   // jne held
         [0x83, 0x79, LEVEL.TAKEN, 0x00],                         // cmp dword [ecx+16], 0
         { jcc: 0x75, to: 'held', near: true },                   // jne held
+        [0x8b, 0x41, LEVEL.TEXTURE],                             // mov eax, [ecx+88]
+        [0x85, 0xc0],                                            // test eax, eax
+        { jcc: 0x74, to: 'unsent' },                             // jz unsent
+        [0x8b, 0x40, TEXTURE.SENT_AT],                           // mov eax, [eax+104]
+        // cold: once a routine. cmp eax, [edx+disp]
+        [0x3b, 0x82, ...imm32(SHADOW.PLAYS)],
+        { jcc: 0x74, to: 'held', near: true },                   // je held: an update waits
+        { label: 'unsent' },
         [0x83, 0x79, LEVEL.SAMPLED, 0x00],                       // cmp dword [ecx+56], 0
         { jcc: 0x74, to: 'unsampled', near: true },              // je unsampled
         [0x83, 0xba, ...imm32(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0

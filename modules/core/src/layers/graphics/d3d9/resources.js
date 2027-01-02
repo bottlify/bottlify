@@ -1729,6 +1729,11 @@ class ResourceTexture {
     }
 
     /** Its lower levels are the device's to make, and the program sees the top one alone. */
+    /** Its D3DFORMAT. */
+    get format(){
+        return this.#how.format;
+    }
+
     get autoGen(){
         return (this.#how.usage & D3DUSAGE.AUTOGENMIPMAP) !== 0;
     }

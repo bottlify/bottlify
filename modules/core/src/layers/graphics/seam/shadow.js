@@ -2283,6 +2283,11 @@ export function createShadow(deps){
     };
     /** What asks for the next play of the ring, for the tally. */
     let asking = UNNAMED;
+    /** UpdateTexture of Direct3D 9: those the ring carried, those the host was asked for, and how
+     * many of the ring's had it played early for a texture let go of, or for one's lock. */
+    const updates = { ring: 0, host: 0, letGo: 0, locked: 0 };
+    /** The families a level of got its block before the texture did. @type {WeakSet<object>} */
+    const unnamed = new WeakSet();
     /**
      * Before the host writes a mirror from what the device holds: the calls
      * other threads' routines recorded meanwhile made first, so the mirror is
@@ -2613,6 +2618,7 @@ export function createShadow(deps){
             }
             if (!free)
             {
+                updates.letGo += this.updatesHeld();
                 asking = 'a reference given back';
                 holding(syncAll);
             }
@@ -2721,6 +2727,24 @@ export function createShadow(deps){
             }
         },
 
+        /** How many UpdateTexture the ring still holds (`SHADOW.UPDATES`), and so many fewer. */
+        updatesHeld: ()=>(address === 0 ? 0 : guest.u32(address + SHADOW.UPDATES)),
+        /** @param {number} made */
+        updatesMade(made){
+            updates.ring += made;
+            address !== 0 && guest.set32(address + SHADOW.UPDATES,
+                guest.u32(address + SHADOW.UPDATES) - made);
+        },
+
+        /** The host is asked for one itself. */
+        noteHostUpdate(){
+            updates.host++;
+        },
+        /** A level's lock is the host's, which plays the ring first. */
+        noteLockOverUpdates(){
+            updates.locked += this.updatesHeld();
+        },
+
         /** Whether the device is over (`close`). */
         over: ()=>closed,
 
@@ -2733,9 +2757,11 @@ export function createShadow(deps){
          * @param {number} [count]  the word its count is kept in, 0 for none
          * @param {number[]} [extent]  its top level's width, height and depth, which
          *     a dirty rectangle or box in the guest may not leave
+         * @param {{ format: number, pool: number }} [sends]  of a flat one whose updates the
+         *     guest may answer for
          * @returns {number} the block, or 0 when there is no memory for one
          */
-        attachTexture(texture, count = 0, extent = [0, 0, 0]){
+        attachTexture(texture, count = 0, extent = [0, 0, 0], sends = undefined){
             const existing = textureBlocks.get(texture);
             if (existing)
             {
@@ -2754,6 +2780,13 @@ export function createShadow(deps){
             // No extent, no dirty region in the guest: an empty one refuses them all.
             guest.set32(block + TEXTURE.DEVICE, owner);
             guest.set32s(block + TEXTURE.DEVICE + 4, extent);
+            guest.set32(block + TEXTURE.SENT_AT, -1);
+            // A level whose block came first does not say whose it is, so its lock waits for none.
+            if (sends && !unnamed.has(texture) && (texture.levels ?? 1) <= TEXTURE.LEVEL_SLOTS)
+            {
+                guest.set32(block + TEXTURE.FORMAT, sends.format);
+                guest.set32(block + TEXTURE.POOL, sends.pool);
+            }
             textureBlocks.set(texture, { block });
             keepFor(texture, block, bytes);
             return block;
@@ -2886,6 +2919,7 @@ export function createShadow(deps){
             }
             const textured = textureBlocks.get(/** @type {ShadowTexture} */ (info.family));
             guest.set32(block + LEVEL.TEXTURE, textured?.block ?? 0);
+            textured ?? unnamed.add(info.family);
             const table = info.texture ? textureBlocks.get(info.texture) : undefined;
             const index = info.index ?? TEXTURE.LEVEL_SLOTS;
             if (table && index < TEXTURE.LEVEL_SLOTS)
@@ -3103,6 +3137,7 @@ export function createShadow(deps){
                 : guest.u32(address + SHADOW.MOVE_COPIED)
                     + guest.u32(address + SHADOW.MOVE_COPIED + 4) * 2 ** 32 },
             held: { ...heldReplays },
+            updates: { ...updates },
             hostLevelLocks: { ...hostLevelLocks },
             hostLevelKinds: Object.fromEntries([...hostLevelKinds].sort((a, b)=>b[1] - a[1])
                 .slice(0, 12)),
@@ -3591,7 +3626,7 @@ export function createLevelLocks({ shadowOf }){
         // A block of texels, or a pair of them sharing their colour, is not
         // addressed a texel at a time; a target or a depth surface reads back.
         const whole = format !== undefined && format.blockSize === undefined
-            && format.video !== true;
+            && format.held !== true;
         const rowPitch = surfacePitch(Format, Width);
         const sampled = Pool !== D3DPOOL.SYSTEMMEM && Pool !== D3DPOOL.SCRATCH;
         return {

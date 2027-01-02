@@ -887,7 +887,7 @@ test('a memory texture decodes before yielding without retaining the file', asyn
     memory.set(file, data);
     memory[data + 18]++;
     run.place = size=>{ throw new NoRoom('frame', size, 'after'); };
-    assert.equal(loader.imageInfo([data, file.length, info]), 0x8007000e);
+    assert.equal(loader.imageInfo([data, file.length, info]), 0, 'a header needs no room');
     assert.equal(await loader.fromMemory(args), 0x8007000e);
     assert.equal(guest.u32(out), 0);
     run.close();

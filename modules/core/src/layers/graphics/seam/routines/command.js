@@ -20,9 +20,10 @@ import {
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH,
     FLAG_STALE, GL_ARRAY_BIT, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK, GL_DOUBT, GL_POINTERS,
-    GL_TEXTURE_SLOTS, GL_UNITS, GL_UNIT_WORDS, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT,
-    WORLD_TYPE,
+    GL_TEXTURE_SLOTS, GL_UNITS, GL_UNIT_WORDS, LEVEL, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7,
+    WORLD_SLOT, WORLD_TYPE,
 } from '../block.js';
+import { D3DPOOL } from '../../d3d8/constants.js';
 import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
 import { proofCode } from './proof.js';
@@ -294,6 +295,7 @@ export const RECT_BYTES = 16;
  *     ring may have changed (`FLAG_DRAW_STALE`), and waits for the host when it may have
  * @property {boolean} [draws]  a draw: a lock in the guest that may overwrite
  *     what it reads waits for the host to make it
+ * @property {boolean} [pends]  no draw, and a lock waits for the host to make it as for one
  * @property {number} [given]  how many of the record's arguments the call has, where the record
  *     has more: the rest are zero here (`gl-inguest.js` writes them)
  * @property {boolean} [arrays]  an OpenGL draw by the arrays: taken only while no array
@@ -844,7 +846,8 @@ export function commandCode(at, trap, shape, width = I386){
      * @param {1 | 3} base  ECX or EBX @param {number} pushed @returns {Part[]}
      */
     const flagged = (base, pushed)=>[
-        ...(draws ? [[0xc7, 0x80 | base, ...imm32(SHADOW.DRAWS_PENDING), ...imm32(1)]] : []),
+        ...(draws || shape.pends
+            ? [[0xc7, 0x80 | base, ...imm32(SHADOW.DRAWS_PENDING), ...imm32(1)]] : []),
         ...(stale && shape.token !== undefined ? /** @type {Part[]} */ ([
             // As the token's block says: what the draws' checks read too, or not.
             argAt([0x8b], EAX, argIndex(shape.token), [], pushed), // mov eax, [esp+token]
@@ -1426,6 +1429,60 @@ export const STRETCH_GUARD = Object.freeze([
     ...rectWithin(2, 1, 'sourceWhole'),
     ...rectWithin(4, 3, 'targetWhole'),
 ]);
+
+/**
+ * What Direct3D 9's UpdateTexture has to be for the guest to take it, so that the device takes it
+ * too: two textures of this device with blocks, flat ones of one format, size and count of levels,
+ * from system memory into the default pool, no level of the source locked. Both are said to be
+ * named in the ring (`TEXTURE.SENT_AT`), which a lock of either then waits for.
+ */
+export const UPDATE_GUARD = Object.freeze(/** @type {Part[]} */ ([
+    // cold: once, as the file is read.
+    ...[[EAX, 1], [EDX, 2]].flatMap(([reg, index])=>[ // cold: the same
+        argAt([0x8b], reg, index),                               // mov reg, [esp+index]
+        [0x85, 0xc0 | reg << 3 | reg],                           // test reg, reg
+        { jcc: 0x74, to: 'out', near: true },                    // jz out
+        blockAt(reg, reg),                                       // mov reg, [reg+4]: its block
+        [0x85, 0xc0 | reg << 3 | reg],                           // test reg, reg
+        { jcc: 0x74, to: 'out', near: true },                    // jz out
+        [0x39, 0x48 | reg, TEXTURE.DEVICE],                      // cmp [reg+DEVICE], ecx
+        { jcc: 0x75, to: 'out', near: true },                    // jne out
+    ]),
+    [0x83, 0x78, TEXTURE.POOL, D3DPOOL.SYSTEMMEM],               // cmp dword [eax+POOL], 2
+    { jcc: 0x75, to: 'out', near: true },                        // jne out
+    [0x83, 0x7a, TEXTURE.POOL, D3DPOOL.DEFAULT],                 // cmp dword [edx+POOL], 0
+    { jcc: 0x75, to: 'out', near: true },                        // jne out
+    saveOf([EBX, ESI]),                                          // push ebx; push esi
+    [0x8b, 0x58, TEXTURE.FORMAT],                                // mov ebx, [eax+FORMAT]
+    [0x85, 0xdb],                                                // test ebx, ebx
+    { jcc: 0x74, to: 'updateOut' },                              // jz updateOut
+    // cold: once, as the file is read.
+    ...[TEXTURE.FORMAT, TEXTURE.WIDTH, TEXTURE.HEIGHT,
+        TEXTURE.LEVEL_COUNT].flatMap(word=>[ // cold: the same
+        [0x8b, 0x58, word],                                      // mov ebx, [eax+word]
+        [0x3b, 0x5a, word],                                      // cmp ebx, [edx+word]
+        { jcc: 0x75, to: 'updateOut' },                          // jne updateOut
+    ]),
+    { label: 'updateLevel' },                                    // ebx: the count of levels
+    [0x8b, 0x74, 0x98, TEXTURE.LOCKS - 4],                       // mov esi, [eax+ebx*4+LOCKS-4]
+    [0x85, 0xf6],                                                // test esi, esi
+    { jcc: 0x74, to: 'updateFree' },                             // jz updateFree
+    [0x83, 0x7e, LEVEL.LOCKED, 0x00],                            // cmp dword [esi+LOCKED], 0
+    { jcc: 0x75, to: 'updateOut' },                              // jne updateOut
+    { label: 'updateFree' },
+    [0x83, 0xeb, 0x01],                                          // sub ebx, 1
+    { jcc: 0x75, to: 'updateLevel' },                            // jnz updateLevel
+    [0x8b, 0x99, ...imm32(SHADOW.PLAYS)],                        // mov ebx, [ecx+PLAYS]
+    [0x89, 0x58, TEXTURE.SENT_AT],                               // mov [eax+SENT_AT], ebx
+    [0x89, 0x5a, TEXTURE.SENT_AT],                               // mov [edx+SENT_AT], ebx
+    [0x83, 0x81, ...imm32(SHADOW.UPDATES), 0x01],                // add dword [ecx+UPDATES], 1
+    restoreOf([ESI, EBX]),                                       // pop esi; pop ebx
+    { jcc: 0xeb, to: 'updateTaken' },                            // jmp updateTaken
+    { label: 'updateOut' },
+    restoreOf([ESI, EBX]),                                       // pop esi; pop ebx
+    { jcc: 0xeb, to: 'out', near: true },                        // jmp out
+    { label: 'updateTaken' },
+]));
 
 /** Where `STRETCH_SURFACES` loads the target, and where it reads the source's texture. */
 const STRETCH_TARGET = STRETCH_SURFACES.findIndex(part=>'argOp' in part && part.reg === EDX);

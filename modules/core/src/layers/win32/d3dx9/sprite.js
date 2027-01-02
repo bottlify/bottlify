@@ -5,19 +5,18 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { createComObject } from '../ole32/objects.js';
-import { DEVICE, STATEBLOCK_APPLY, TEXTURE, UNKNOWN_RELEASE, createDeviceCalls } from './device.js';
+import { DEVICE, STATEBLOCK_APPLY, TEXTURE, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCalls }
+    from './device.js';
+import { createDeviceObjects } from './device-object.js';
 
 /**
- * ID3DXSprite: textured rectangles queued between Begin and End and drawn on
- * the program's device, with the states D3DX documents for it -- its state
- * saved in a state block and put back at End unless the program says not to,
- * alpha blending when asked, the texture modulated by the sprite's colour.
+ * ID3DXSprite: textured rectangles queued between Begin and End and drawn on the
+ * program's device. Begin sets the states the SDK lists for it once, so what the program
+ * sets after it is what the sprites are drawn under; End puts the device's own back.
  *
- * A sprite is placed in screen space: the rectangle of the texture it shows,
- * moved so its centre is at the position, through the 2D part of the sprite
- * transform. The object-space and billboard modes are told as divergences and
- * drawn in screen space.
+ * A sprite's centre is moved to its position and through the sprite transform. Begin
+ * points the device's transforms at the viewport's pixels; in object space they stay the
+ * program's, and a billboard faces the view SetWorldViewLH or RH gave.
  */
 
 const IID_ID3DXSPRITE = '{BA0B762D-7D28-43EC-B9DC-2F84443B0614}';
@@ -29,31 +28,38 @@ const E_OUTOFMEMORY = 0x8007000e;
 /** D3DXSPRITE flags. */
 export const SPRITE = Object.freeze({
     DONOTSAVESTATE: 0x1, DONOTMODIFY_RENDERSTATE: 0x2, OBJECTSPACE: 0x4, BILLBOARD: 0x8,
-    ALPHABLEND: 0x10,
+    ALPHABLEND: 0x10, SORT_TEXTURE: 0x20, SORT_DEPTH_FRONTTOBACK: 0x40,
+    SORT_DEPTH_BACKTOFRONT: 0x80, DO_NOT_ADDREF_TEXTURE: 0x100,
 });
 
-/** XYZRHW | DIFFUSE | TEX1: x, y, z, rhw, colour, u, v. */
-const FVF = 0x144;
-const STRIDE = 28;
+/** XYZ | DIFFUSE | TEX1: x, y, z, colour, u, v. */
+const FVF = 0x142;
+const STRIDE = 24;
+const QUAD = 6 * STRIDE;
 const D3DPT_TRIANGLELIST = 4;
 
-/** The render, stage and sampler states a sprite draws under, as [state, value]. */
-const RENDER_STATES = [[7, 0], [14, 0], [15, 1], [24, 0], [25, 5], [22, 1], [137, 0],
-    [28, 0], [29, 0], [52, 0], [8, 3], [168, 0xf], [19, 5], [20, 6]];
+/**
+ * The render, stage and sampler states Begin's page lists, as [state, value]. The
+ * depth states are not among them: a program draws its sprites under its own.
+ */
+const RENDER_STATES = [[8, 3], [9, 2], [19, 5], [20, 6], [22, 1], [24, 0], [25, 5], [28, 0],
+    [29, 0], [48, 0], [52, 0], [128, 0], [136, 1], [137, 0], [145, 1], [151, 0], [152, 0],
+    [167, 0], [168, 0xf], [171, 1], [184, 0], [194, 0], [206, 0]];
+const ALPHABLENDENABLE = 27;
+const ALPHATESTENABLE = 15;
 const STAGE_STATES = [[0, 1, 4], [0, 2, 2], [0, 3, 0], [0, 4, 4], [0, 5, 2], [0, 6, 0],
     [0, 11, 0], [0, 24, 0], [1, 1, 1], [1, 4, 1]];
-const SAMPLER_STATES = [[5, 2], [6, 2], [7, 2], [1, 3], [2, 3]];
+/** Clamped, and filtered linearly within a level and between two. */
+const SAMPLER_STATES = [[1, 3], [2, 3], [5, 2], [6, 2], [7, 2], [8, 0], [9, 0], [11, 0]];
+
+const IDENTITY = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 /**
- * @typedef {Object} SpriteHost
- * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {(api: string, detail: string) => void} [divergence]
- * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
- * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
- *     [callGuest]
- * @property {() => any} [currentThread]
- * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
+ * @typedef {import('./device-object.js').DeviceObjectHost & {
+ *     divergence?: (api: string, detail: string) => void }} SpriteHost
  */
+
+/** @typedef {import('./device.js').Steps} Steps */
 
 /**
  * @typedef {Object} Queued
@@ -66,62 +72,93 @@ const SAMPLER_STATES = [[5, 2], [6, 2], [7, 2], [1, 3], [2, 3]];
  */
 
 /**
+ * @typedef {Object} SpriteState
+ * @property {number} device
+ * @property {number[]} transform
+ * @property {number[]} facing  The axes a billboard lies along, right then up.
+ * @property {Queued[]} queue
+ * @property {number[]} held    The textures the queue holds a reference on.
+ * @property {boolean} begun
+ * @property {number} flags
+ * @property {number} saved     The state block End applies, or 0.
+ */
+
+/** @param {number} device @returns {SpriteState} */
+const fresh = device=>({ device, transform: [...IDENTITY], facing: [1, 0, 0, 0, 1, 0], queue: [],
+    held: [], begun: false, flags: 0, saved: 0 });
+
+/**
  * @param {SpriteHost} host
  */
 export function createSprites(host){
-    const { method } = createDeviceCalls(host);
+    const { answerWith, methodStep, stepped, toPixels } = createDeviceCalls(host);
+    const objects = createDeviceObjects(host);
     const { guest } = host;
-    /** @param {number} at @param {number} count */
+    const heap = ()=>/** @type {NonNullable<SpriteHost['heap']>} */ (host.heap);
+    /** @param {number} at @param {number} count @returns {number[]} */
     const floats = (at, count)=>guest.f32s(at, count, new Array(count));
-    const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
     /**
-     * Everything queued drawn, one DrawPrimitiveUP for each run of one texture.
+     * The vertices of one run of the queue drawn.
      *
-     * @param {any} state @param {any} thread
-     * @returns {Promise<number>}
+     * @param {SpriteState} state @param {Queued[]} run @param {number[]} size  The texture's.
+     * @param {any} thread
+     * @returns {Steps}
      */
-    const flush = async(state, thread)=>{
-        const queue = /** @type {Queued[]} */ (state.queue);
+    const drawRun = function*(state, run, size, thread){
+        const bytes = run.length * QUAD;
+        const data = heap().allocate(bytes);
+        if (data === 0)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const facing = state.flags & SPRITE.BILLBOARD ? state.facing : null;
+        try
+        {
+            writeRecords(guest, data, bytes, (part, offset)=>{
+                const view = new DataView(part.buffer, part.byteOffset, part.length);
+                for (let at = 0; at < part.length; at += QUAD)
+                {
+                    writeQuad(view, at, run[(offset + at) / QUAD], size, facing);
+                }
+            }, QUAD);
+            yield* methodStep(thread, state.device, DEVICE.SetTexture, [0, run[0].texture]);
+            return yield* methodStep(thread, state.device, DEVICE.DrawPrimitiveUP,
+                [D3DPT_TRIANGLELIST, run.length * 2, data, STRIDE]);
+        }
+        finally
+        {
+            heap().free(data);
+        }
+    };
+
+    /**
+     * Everything queued drawn, one DrawPrimitiveUP for each run of one texture,
+     * and the textures let go.
+     *
+     * @param {SpriteState} state @param {any} thread
+     * @returns {Steps}
+     */
+    const flush = function*(state, thread){
+        const queue = sorted(state.queue, state.flags);
         state.queue = [];
         if (queue.length === 0)
         {
             return D3D_OK;
         }
-        const device = state.device;
-        const heap = /** @type {NonNullable<SpriteHost['heap']>} */ (host.heap);
-        /** @param {number} object @param {number} slot @param {number[]} rest */
-        const call = (object, slot, rest)=>method(thread, object, slot, rest);
-        if (!(state.flags & SPRITE.DONOTMODIFY_RENDERSTATE))
-        {
-            await call(device, DEVICE.SetVertexShader, [0]);
-            await call(device, DEVICE.SetPixelShader, [0]);
-            for (const [name, value] of RENDER_STATES)
-            {
-                await call(device, DEVICE.SetRenderState, [name, value]);
-            }
-            await call(device, DEVICE.SetRenderState,
-                [27, state.flags & SPRITE.ALPHABLEND ? 1 : 0]);
-            for (const [stage, name, value] of STAGE_STATES)
-            {
-                await call(device, DEVICE.SetTextureStageState, [stage, name, value]);
-            }
-            for (const [name, value] of SAMPLER_STATES)
-            {
-                await call(device, DEVICE.SetSamplerState, [0, name, value]);
-            }
-        }
-        await call(device, DEVICE.SetFVF, [FVF]);
-        const desc = heap.allocate(32);
+        const desc = heap().allocate(32);
         if (desc === 0)
         {
+            yield* release(state, thread);
             return E_OUTOFMEMORY;
         }
+        let answer = D3D_OK;
         /** @type {Map<number, number[]>} */
         const sizes = new Map();
         try
         {
-            for (let first = 0; first < queue.length;)
+            yield* methodStep(thread, state.device, DEVICE.SetFVF, [FVF]);
+            for (let first = 0; first < queue.length && answer === D3D_OK;)
             {
                 const texture = queue[first].texture;
                 let end = first;
@@ -131,157 +168,181 @@ export function createSprites(host){
                 }
                 if (!sizes.has(texture))
                 {
-                    await call(texture, TEXTURE.GetLevelDesc, [0, desc]);
+                    yield* methodStep(thread, texture, TEXTURE.GetLevelDesc, [0, desc]);
                     sizes.set(texture, [guest.u32(desc + 24), guest.u32(desc + 28)]);
                 }
-                const [width, height] = /** @type {number[]} */ (sizes.get(texture));
-                const quad = 6 * STRIDE;
-                const size = (end - first) * quad;
-                const data = heap.allocate(size);
-                if (data === 0)
-                {
-                    return E_OUTOFMEMORY;
-                }
-                try
-                {
-                    writeRecords(guest, data, size, (bytes, offset)=>{
-                        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-                        for (let at = 0; at < bytes.length; at += quad)
-                        {
-                            const index = first + (offset + at) / quad;
-                            writeQuad(view, at, queue[index], width, height);
-                        }
-                    }, quad);
-                    await call(device, DEVICE.SetTexture, [0, texture]);
-                    await call(device, DEVICE.DrawPrimitiveUP,
-                        [D3DPT_TRIANGLELIST, (end - first) * 2, data, STRIDE]);
-                }
-                finally
-                {
-                    heap.free(data);
-                }
+                answer = yield* drawRun(state, queue.slice(first, end),
+                    /** @type {number[]} */ (sizes.get(texture)), thread);
                 first = end;
             }
         }
         finally
         {
-            heap.free(desc);
+            heap().free(desc);
+        }
+        yield* release(state, thread);
+        return answer;
+    };
+
+    /** The queue's references given up. @param {SpriteState} state @param {any} thread */
+    const release = function*(state, thread){
+        const held = state.held;
+        state.held = [];
+        for (const texture of held)
+        {
+            yield* methodStep(thread, texture, UNKNOWN_RELEASE, []);
+        }
+    };
+
+    /**
+     * A texture the queue draws kept till it is drawn, as D3DX keeps it: a program
+     * may release its own reference between Draw and End.
+     *
+     * @param {SpriteState} state @param {number} texture @param {any} thread
+     * @returns {Steps}
+     */
+    const hold = function*(state, texture, thread){
+        if (!(state.flags & SPRITE.DO_NOT_ADDREF_TEXTURE))
+        {
+            state.held.push(texture);
+            yield* methodStep(thread, texture, UNKNOWN_ADDREF, []);
         }
         return D3D_OK;
     };
 
     /**
-     * Begin's work once its handler has returned: the device's state kept in a
-     * state block, unless the flags say not to.
+     * Begin's work: the device's state kept in a state block, unless the flags
+     * say not to, and the states a sprite is drawn under set.
      *
-     * @param {any} state @param {number} flags @param {any} thread
-     * @returns {Promise<number>}
+     * @param {SpriteState} state @param {number} flags @param {any} thread
+     * @returns {Steps}
      */
-    const start = async(state, flags, thread)=>{
+    const start = function*(state, flags, thread){
         state.begun = true;
         state.flags = flags >>> 0;
-        if (state.flags & (SPRITE.OBJECTSPACE | SPRITE.BILLBOARD))
+        const { device } = state;
+        if (!(state.flags & SPRITE.DONOTSAVESTATE))
         {
-            host.divergence?.('ID3DXSprite::Begin',
-                'object space and billboards are drawn in screen space');
+            const out = heap().allocate(guest.pointerSize);
+            if (out === 0)
+            {
+                state.begun = false;
+                return E_OUTOFMEMORY;
+            }
+            try
+            {
+                guest.setPtr(out, 0);
+                const answer = yield* methodStep(thread, device, DEVICE.CreateStateBlock,
+                    [1, out]);
+                state.saved = answer === D3D_OK ? guest.ptr(out) : 0;
+            }
+            finally
+            {
+                heap().free(out);
+            }
         }
-        if (state.flags & SPRITE.DONOTSAVESTATE)
+        if (!(state.flags & SPRITE.DONOTMODIFY_RENDERSTATE))
         {
-            return D3D_OK;
+            yield* methodStep(thread, device, DEVICE.SetVertexShader, [0]);
+            yield* methodStep(thread, device, DEVICE.SetPixelShader, [0]);
+            const blend = state.flags & SPRITE.ALPHABLEND ? 1 : 0;
+            for (const [name, value] of [...RENDER_STATES, [ALPHABLENDENABLE, blend],
+                [ALPHATESTENABLE, blend]])
+            {
+                yield* methodStep(thread, device, DEVICE.SetRenderState, [name, value]);
+            }
+            for (const [stage, name, value] of STAGE_STATES)
+            {
+                yield* methodStep(thread, device, DEVICE.SetTextureStageState,
+                    [stage, name, value]);
+            }
+            for (const [name, value] of SAMPLER_STATES)
+            {
+                yield* methodStep(thread, device, DEVICE.SetSamplerState, [0, name, value]);
+            }
         }
-        await null;
-        const heap = /** @type {NonNullable<SpriteHost['heap']>} */ (host.heap);
-        const out = heap.allocate(guest.pointerSize);
-        if (!out)
-        {
-            state.begun = false;
-            return E_OUTOFMEMORY;
-        }
-        try
-        {
-            guest.setPtr(out, 0);
-            const answer = await method(thread, state.device, DEVICE.CreateStateBlock, [1, out]);
-            state.saved = answer === D3D_OK ? guest.ptr(out) : 0;
-        }
-        catch (e){
-            state.begun = false;
-            throw e;
-        }
-        finally
-        {
-            heap.free(out);
-        }
-        return D3D_OK;
+        return state.flags & SPRITE.OBJECTSPACE ? D3D_OK : yield* toPixels(device, thread);
     };
 
     /**
      * End's work: what is queued drawn, and the device's state put back.
      *
-     * @param {any} state @param {any} thread
-     * @returns {Promise<number>}
+     * @param {SpriteState} state @param {any} thread
+     * @returns {Steps}
      */
-    const finish = async(state, thread)=>{
-        await null;
+    const finish = function*(state, thread){
         state.begun = false;
-        const saved = state.saved;
-        state.saved = 0;
         try
         {
-            return await flush(state, thread);
+            return yield* flush(state, thread);
         }
         finally
         {
-            if (saved)
+            const { saved } = state;
+            state.saved = 0;
+            if (saved !== 0)
             {
-                try
-                {
-                    await method(thread, saved, STATEBLOCK_APPLY, []);
-                }
-                finally
-                {
-                    await method(thread, saved, UNKNOWN_RELEASE, []);
-                }
+                yield* methodStep(thread, saved, STATEBLOCK_APPLY, []);
+                yield* methodStep(thread, saved, UNKNOWN_RELEASE, []);
             }
         }
     };
 
-    /** Sprites by the interface pointer a program holds. @type {Map<number, any>} */
-    const byPointer = new Map();
+    /**
+     * What a begun sprite holds of the device let go undrawn: for a device lost or
+     * reset, and a sprite released between Begin and End.
+     *
+     * @param {SpriteState} state @param {any} thread
+     * @returns {Steps}
+     */
+    const abandon = function*(state, thread){
+        state.queue = [];
+        yield* release(state, thread);
+        const { saved } = state;
+        state.saved = 0;
+        if (saved !== 0)
+        {
+            yield* methodStep(thread, saved, UNKNOWN_RELEASE, []);
+        }
+        return D3D_OK;
+    };
+
+    /**
+     * SetWorldViewLH and RH: the axes that face the viewer, which are the same for
+     * both hands - across the view, and up it.
+     *
+     * @type {import('../ole32/objects.js').ComMethod['invoke']}
+     */
+    const worldView = (object, [world, view])=>{
+        const [w, v] = [world, view].map(at=>(at === 0 ? IDENTITY : floats(at, 16)));
+        const axis = (/** @type {number} */ column)=>{
+            const along = [0, 1, 2].map(row=>[0, 1, 2].reduce((sum, k)=>
+                sum + w[row * 4 + k] * v[k * 4 + column], 0));
+            const length = Math.hypot(...along);
+            return along.map(x=>(length === 0 ? 0 : x / length));
+        };
+        object.state.facing = [...axis(0), ...axis(1)];
+        return D3D_OK;
+    };
 
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const sprite = {
         id: IID_ID3DXSPRITE,
         methods: [
-            { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
-                name: 'GetDevice', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
-                    {
-                        return D3DERR_INVALIDCALL;
-                    }
-                    guest.setPtr(out, object.state.device);
-                    // A reference the caller releases.
-                    const thread = host.currentThread?.();
-                    return Promise.resolve().then(()=>method(thread, object.state.device, 1, []))
-                        .then(()=>D3D_OK);
-                } },
+            objects.getDevice,
             { sig: 'HRESULT GetTransform(D3DXMATRIX *pTransform)',
                 name: 'GetTransform', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    writeRecords(guest, out, 64, bytes=>{
-                        const view = new DataView(bytes.buffer, bytes.byteOffset, 64);
-                        for (let i = 0; i < 16; i++)
-                        {
-                            view.setFloat32(i * 4, object.state.transform[i], true);
-                        }
-                    }, 64);
+                    object.state.transform.forEach((/** @type {number} */ value,
+                        /** @type {number} */ i)=>guest.setF32(out + i * 4, value));
                     return D3D_OK;
                 } },
             { sig: 'HRESULT SetTransform(CONST D3DXMATRIX *pTransform)',
                 name: 'SetTransform', invoke: (object, [at])=>{
-                    if ((at >>> 0) === 0)
+                    if (at === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -289,111 +350,125 @@ export function createSprites(host){
                     return D3D_OK;
                 } },
             { sig: 'HRESULT SetWorldViewRH(CONST D3DXMATRIX *pWorld, CONST D3DXMATRIX *pView)',
-                name: 'SetWorldViewRH', invoke: ()=>D3D_OK },
+                name: 'SetWorldViewRH', invoke: worldView },
             { sig: 'HRESULT SetWorldViewLH(CONST D3DXMATRIX *pWorld, CONST D3DXMATRIX *pView)',
-                name: 'SetWorldViewLH', invoke: ()=>D3D_OK },
+                name: 'SetWorldViewLH', invoke: worldView },
             { sig: 'HRESULT Begin(DWORD Flags)',
                 name: 'Begin', invoke: (object, [flags])=>{
                     if (object.state.begun)
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    return start(object.state, flags, host.currentThread?.());
+                    return answerWith(start(object.state, flags, host.currentThread?.()));
                 } },
             { sig: 'HRESULT Draw(LPDIRECT3DTEXTURE9 pTexture, CONST RECT *pSrcRect, '
                   + 'CONST D3DXVECTOR3 *pCenter, CONST D3DXVECTOR3 *pPosition, D3DCOLOR Color)',
             name: 'Draw', invoke: (object, args)=>{
-                const [texture, source, center, position, color] = args;
-                const state = object.state;
-                if (!state.begun || (texture >>> 0) === 0)
+                const [texture, source, center, position] = args;
+                const state = /** @type {SpriteState} */ (object.state);
+                if (!state.begun || texture === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                const rect = (source >>> 0) === 0 ? null
-                    : [0, 1, 2, 3].map(i=>guest.u32(source + i * 4) | 0);
-                state.queue.push({ texture: texture >>> 0, source: rect,
-                    center: (center >>> 0) === 0 ? [0, 0, 0] : floats(center, 3),
-                    position: (position >>> 0) === 0 ? [0, 0, 0] : floats(position, 3),
-                    color: color >>> 0, transform: state.transform });
-                return D3D_OK;
+                state.queue.push({ texture, source: source === 0 ? null
+                    : [0, 1, 2, 3].map(i=>guest.i32(source + i * 4)),
+                center: center === 0 ? [0, 0, 0] : floats(center, 3),
+                position: position === 0 ? [0, 0, 0] : floats(position, 3),
+                color: args[4] >>> 0, transform: state.transform });
+                return answerWith(hold(state, texture, host.currentThread?.()));
             } },
             { sig: 'HRESULT Flush()',
-                name: 'Flush', invoke: object=>{
-                    if (!object.state.begun)
-                    {
-                        return D3DERR_INVALIDCALL;
-                    }
-                    const thread = host.currentThread?.();
-                    return Promise.resolve().then(()=>flush(object.state, thread));
-                } },
+                name: 'Flush', invoke: object=>(object.state.begun
+                    ? answerWith(flush(object.state, host.currentThread?.()))
+                    : D3DERR_INVALIDCALL) },
             { sig: 'HRESULT End()',
-                name: 'End', invoke: object=>{
-                    if (!object.state.begun)
-                    {
-                        return D3DERR_INVALIDCALL;
-                    }
-                    return finish(object.state, host.currentThread?.());
+                name: 'End', invoke: object=>(object.state.begun
+                    ? answerWith(finish(object.state, host.currentThread?.()))
+                    : D3DERR_INVALIDCALL) },
+            { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice',
+                invoke: object=>answerWith(abandon(object.state, host.currentThread?.())) },
+            // A Begin before the reset is forgotten: End is refused until the next.
+            { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice',
+                invoke: object=>{
+                    object.state.begun = false;
+                    return answerWith(abandon(object.state, host.currentThread?.()));
                 } },
-            { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice', invoke: ()=>D3D_OK },
-            { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice', invoke: ()=>D3D_OK },
         ],
     };
 
     /**
-     * A sprite object on `device`, its interface pointer for the program.
+     * HRESULT D3DXCreateSprite(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)
      *
-     * @param {number} device
-     * @returns {{ pointer: number, object: any }}
+     * @param {number[]} args
      */
-    const create = device=>{
-        const vtables = /** @type {NonNullable<SpriteHost['vtables']>} */ (host.vtables);
-        const object = createComObject(IID_ID3DXSPRITE, { interfaces: [sprite],
-            state: { device: device >>> 0, transform: IDENTITY.slice(), queue: [], begun: false,
-                flags: 0, saved: 0 } });
-        const pointer = vtables.publish(object, IID_ID3DXSPRITE);
-        byPointer.set(pointer, object);
-        return { pointer, object };
-    };
+    const create = ([device, out])=>objects.create(device, out, ()=>({ descriptor: sprite,
+        state: fresh(0), letGo: (state, thread)=>stepped(abandon(state, thread)) }));
 
-    /**
-     * A sprite of its own for whoever draws without one: begun, filled, ended.
-     *
-     * @param {number} device
-     */
-    const detached = device=>({ device: device >>> 0, transform: IDENTITY.slice(), queue: [],
-        begun: false, flags: 0, saved: 0 });
-
-    return { create, start, finish, detached, sprite,
+    return { create, start, finish, hold, sprite, objectAt: objects.objectAt,
+        /** A sprite of its own for whoever draws without one: begun, filled, ended. */
+        detached: fresh,
         /** @param {number} pointer */
-        stateAt: pointer=>byPointer.get(pointer >>> 0)?.state ?? null };
+        stateAt: pointer=>objects.objectAt(pointer)?.state ?? null };
 }
 
 /**
- * Two triangles for one sprite, its texels on the pixels they cover: the
- * corners pulled back half a pixel, as a pre-transformed vertex is placed.
+ * The queue in the order the flags of Begin ask for; sprites that are equal keep theirs.
+ *
+ * @param {Queued[]} queue @param {number} flags
+ * @returns {Queued[]}
+ */
+function sorted(queue, flags){
+    const depthOf = (/** @type {Queued} */ { position: [x, y, z], transform: m })=>
+        x * m[2] + y * m[6] + z * m[10] + m[14];
+    if (flags & (SPRITE.SORT_DEPTH_FRONTTOBACK | SPRITE.SORT_DEPTH_BACKTOFRONT))
+    {
+        const way = flags & SPRITE.SORT_DEPTH_FRONTTOBACK ? 1 : -1;
+        return [...queue].sort((a, b)=>way * (depthOf(a) - depthOf(b)) || 0);
+    }
+    return flags & SPRITE.SORT_TEXTURE
+        ? [...queue].sort((a, b)=>a.texture - b.texture) : queue;
+}
+
+/**
+ * Two triangles for one sprite: its corners about its centre, along the axes of a
+ * billboard where it is one, at its position, through its transform.
  *
  * @param {DataView} view @param {number} at @param {Queued} one
- * @param {number} width @param {number} height  The texture's.
+ * @param {number[]} size  The texture's. @param {number[] | null} facing
  */
-function writeQuad(view, at, one, width, height){
-    const left = one.source?.[0] ?? 0;
-    const top = one.source?.[1] ?? 0;
-    const w = (one.source?.[2] ?? width) - left;
-    const h = (one.source?.[3] ?? height) - top;
+function writeQuad(view, at, one, [width, height], facing){
+    const [left, top, right, bottom] = one.source ?? [0, 0, width, height];
     const m = one.transform;
     for (let k = 0; k < 6; k++)
     {
-        const x = k === 1 || k === 3 || k === 4 ? w : 0;
-        const y = k === 2 || k >= 4 ? h : 0;
-        const sx = x - one.center[0] + one.position[0];
-        const sy = y - one.center[1] + one.position[1];
+        const u = k === 1 || k === 3 || k === 4 ? right : left;
+        const v = k === 2 || k >= 4 ? bottom : top;
+        const dx = u - left - one.center[0];
+        const dy = v - top - one.center[1];
+        let x = one.position[0];
+        let y = one.position[1];
+        let z = one.position[2] - one.center[2];
+        if (facing)
+        {
+            x += dx * facing[0] + dy * facing[3];
+            y += dx * facing[1] + dy * facing[4];
+            z += dx * facing[2] + dy * facing[5];
+        }
+        else
+        {
+            x += dx;
+            y += dy;
+        }
+        const w = x * m[3] + y * m[7] + z * m[11] + m[15];
+        const scale = w === 0 ? 1 : 1 / w;
         const o = at + k * STRIDE;
-        view.setFloat32(o, sx * m[0] + sy * m[4] + m[12] - 0.5, true);
-        view.setFloat32(o + 4, sx * m[1] + sy * m[5] + m[13] - 0.5, true);
-        view.setFloat32(o + 8, one.position[2], true);
-        view.setFloat32(o + 12, 1, true);
-        view.setUint32(o + 16, one.color, true);
-        view.setFloat32(o + 20, (left + x) / width, true);
-        view.setFloat32(o + 24, (top + y) / height, true);
+        for (let axis = 0; axis < 3; axis++)
+        {
+            view.setFloat32(o + axis * 4, (x * m[axis] + y * m[axis + 4] + z * m[axis + 8]
+                + m[axis + 12]) * scale, true);
+        }
+        view.setUint32(o + 12, one.color, true);
+        view.setFloat32(o + 16, u / width, true);
+        view.setFloat32(o + 20, v / height, true);
     }
 }
