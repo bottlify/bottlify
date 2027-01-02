@@ -472,7 +472,8 @@ function buffers(pair){
             next = start;
             const format = index ? D3DFMT_INDEX.INDEX32 : 0x142;
             const usage = U.DYNAMIC | U.WRITEONLY;
-            const pool = index ? P.DEFAULT : P.MANAGED;
+            // Only the card's memory is traded for another storage at a DISCARD.
+            const pool = P.DEFAULT;
             /** @type {{ buffer?: BufferObject }} */
             const result = {};
             const hr = index ? device.CreateIndexBuffer(97, usage, format, pool, result)
