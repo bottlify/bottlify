@@ -22,7 +22,7 @@ import { commandWord, walkWords, wordBase } from '../d3d8/commands.js';
 import { NumberList } from '../internal/number-list.js';
 import { SpanWords } from '../internal/span-words.js';
 import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
-import { COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
+import { COMMAND, DEVICE_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 const PAGE = 4096;
@@ -84,7 +84,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * `left`: how a routine's finding the device's lock taken ended: it had it by waiting, or went to
  * the host, past a routine's hold or the host's.
  *
- * @typedef {{ syncs: number, syncMs: number, left: { held: number, host: number,
+ * @typedef {{ syncs: number, drained: number, syncMs: number, left: { held: number, host: number,
  *     waited: number }, maps: { type: number, mapped: number,
  *     added: number, capped: number, largest: number, otherwise: number,
  *     storages: number, storageBytes: number } }} RingCounters
@@ -100,6 +100,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.ringBytes]
  * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => number,
+ *     drain: (least: number) => boolean,
  *     taken: () => number, counters: () => RingCounters,
  *     attachBuffer: (buffer: any, mapped: boolean) => number,
  *     hostMap: (buffer: any, type: number) => number,
@@ -110,7 +111,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
 export function createDeviceRing(deps){
     const { memory, device, objectAt, refuse } = deps;
     const { guest } = memory;
-    const ringBytes = deps.ringBytes ?? COMMAND_RING_BYTES;
+    const ringBytes = deps.ringBytes ?? DEVICE_RING_BYTES;
     // Pages of their own: a write near translated code drops what the
     // translator made of it, and the routines write the block every call.
     /** The heap's blocks, as the heap gave them (`close`). @type {number[]} */
@@ -313,7 +314,7 @@ export function createDeviceRing(deps){
         return bytes;
     };
     /** @type {RingCounters} */
-    const counted = { syncs: 0, syncMs: 0, left: { held: 0, host: 0, waited: 0 },
+    const counted = { syncs: 0, drained: 0, syncMs: 0, left: { held: 0, host: 0, waited: 0 },
         maps: { type: 0, mapped: 0, added: 0, capped: 0, largest: 0, otherwise: 0, storages: 0,
             storageBytes: 0 } };
     /**
@@ -370,8 +371,44 @@ export function createDeviceRing(deps){
     };
     // The device's lock, taken for the host while it reads the ring: a
     // routine on another executor may be writing a record.
-    const { hold, letGo } = deviceLock(guest, ()=>(closed ? 0 : block + SHADOW.HELD), refuse,
-        memory.pumpMemory, memory.outsideFrames);
+    const { hold, letGo, whenFree } = deviceLock(guest,
+        ()=>(closed ? 0 : block + SHADOW.HELD), refuse, memory.pumpMemory, memory.outsideFrames);
+    const syncNow = ()=>{
+        if (closed)
+        {
+            return 0;
+        }
+        const from = performance.now();
+        const outer = !taking;
+        hold();
+        try
+        {
+            taking = true;
+            reader.take();
+        }
+        finally
+        {
+            taking = !outer;
+            if (outer)
+            {
+                leaving.forEach(giveBack);
+                leaving.length = 0;
+                freeRead();
+            }
+            // A device let go of inside a take is over once that is.
+            closed = over && outer;
+            letGo();
+            counted.syncs++;
+        }
+        const spent = performance.now() - from;
+        counted.syncMs += spent;
+        if (closed)
+        {
+            reader.close();
+            spans.splice(0).forEach(span=>deps.free?.(span));
+        }
+        return spent;
+    };
     return {
         address: ()=>block,
         /**
@@ -448,7 +485,7 @@ export function createDeviceRing(deps){
             leaving.push(buffer);
             if (!taking)
             {
-                this.sync();
+                syncNow();
             }
         },
         /**
@@ -533,43 +570,25 @@ export function createDeviceRing(deps){
             }
             return true;
         },
-        /** The guest's records made; how many milliseconds it took. @returns {number} */
-        sync(){
-            if (closed)
+        /**
+         * The ring played once `least` bytes of records wait in it, at no call of the program's:
+         * between the engine's turns, as of Direct3D 8 and 9 (`shadow.js`), so that the graphics
+         * worker has a frame in parts as the program builds it. Not while a routine holds the
+         * device: the next turn looks again.
+         *
+         * @param {number} least @returns {boolean} whether it was played
+         */
+        drain(least){
+            if (closed || taking || reader.waiting() < least)
             {
-                return 0;
+                return false;
             }
-            const from = performance.now();
-            const outer = !taking;
-            hold();
-            try
-            {
-                taking = true;
-                reader.take();
-            }
-            finally
-            {
-                taking = !outer;
-                if (outer)
-                {
-                    leaving.forEach(giveBack);
-                    leaving.length = 0;
-                    freeRead();
-                }
-                // A device let go of inside a take is over once that is.
-                closed = over && outer;
-                letGo();
-                counted.syncs++;
-            }
-            const spent = performance.now() - from;
-            counted.syncMs += spent;
-            if (closed)
-            {
-                reader.close();
-                spans.splice(0).forEach(span=>deps.free?.(span));
-            }
-            return spent;
+            const played = whenFree(syncNow);
+            counted.drained += played ? 1 : 0;
+            return played;
         },
+        /** The guest's records made; how many milliseconds it took. @returns {number} */
+        sync: syncNow,
         /**
          * The device's last reference went: the ring is played to its end and its memory goes
          * back, a routine of another thread out of it by the lock.
@@ -578,7 +597,7 @@ export function createDeviceRing(deps){
             over = true;
             if (!taking)
             {
-                this.sync();
+                syncNow();
             }
         },
         counters: ()=>({ ...counted, syncMs: Math.round(counted.syncMs),

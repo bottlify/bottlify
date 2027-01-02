@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BUFFER10, createDeviceRing } from './d3d10-ring.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { COMMAND, SHADOW } from './block.js';
+import { COMMAND, COMMAND_RING_BYTES, HELD_GUEST, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 test('the ring\'s records reach the device where they lie in guest memory, copied by nothing', ()=>{
@@ -39,6 +39,7 @@ test('the ring\'s records reach the device where they lie in guest memory, copie
         },
         objectAt: ()=>null,
         refuse: detail=>assert.fail(detail),
+        ringBytes: COMMAND_RING_BYTES,
     });
     assert.ok(ring);
     const block = ring.address();
@@ -79,6 +80,7 @@ test('a take walks its run once before the device: the unmaps it notes and the o
         },
         objectAt: pointer=>(pointer === 0x1234 ? buffer : null),
         refuse: detail=>assert.fail(detail),
+        ringBytes: COMMAND_RING_BYTES,
     });
     assert.ok(ring);
     const held = ring.attachBuffer(buffer, true);
@@ -142,6 +144,7 @@ test('the block of a buffer let go of is the next one\'s, after what the ring ho
         },
         objectAt: pointer=>(pointer === 0x1234 ? gone : null),
         refuse: detail=>assert.fail(detail),
+        ringBytes: COMMAND_RING_BYTES,
     });
     assert.ok(ring);
     const held = ring.attachBuffer(gone, true);
@@ -164,4 +167,40 @@ test('the block of a buffer let go of is the next one\'s, after what the ring ho
     [0, after.base, 32, 0, 1, 0], 'and nothing of the last one is in it');
     ring.released(gone);
     assert.notEqual(ring.attachBuffer({ base: 0x82000, length: 32 }, true), held, 'given once');
+});
+
+test('a ring is played between the engine\'s turns once it holds as much as asked, and not while a'
+    + ' routine holds the device', ()=>{
+    const ram = new Uint8Array(1 << 20);
+    const words = new DataView(ram.buffer);
+    let next = 0x10000;
+    /** @type {number[]} */
+    const handed = [];
+    const ring = createDeviceRing({
+        allocate: bytes=>{
+            const at = next;
+            next += bytes;
+            return at;
+        },
+        memory: { guest: portOver(ram) },
+        device: { commands: (/** @type {GuestSpan} */ records)=>handed.push(records.length) },
+        objectAt: ()=>null,
+        refuse: detail=>assert.fail(detail),
+        ringBytes: COMMAND_RING_BYTES,
+    });
+    assert.ok(ring);
+    const block = ring.address();
+    const at = words.getUint32(block + SHADOW.COMMANDS, true);
+    words.setUint32(at + COMMAND.SLOT, D3D10_COMMANDS.commandSlot('ClearDepthStencilView'), true);
+    words.setUint32(at + COMMAND.BYTES, 24, true);
+    words.setUint32(block + SHADOW.COMMAND_HEAD, 24, true);
+    assert.equal(ring.drain(28), false);
+    words.setUint32(block + SHADOW.HELD, HELD_GUEST, true);
+    assert.equal(ring.drain(24), false);
+    words.setUint32(block + SHADOW.HELD, 0, true);
+    assert.deepEqual(handed, []);
+    assert.equal(ring.drain(24), true);
+    assert.deepEqual(handed, [24]);
+    assert.equal(ring.counters().drained, 1);
+    assert.equal(ring.drain(1), false, 'it holds nothing');
 });

@@ -658,7 +658,7 @@ export const FLAG_DRAW_STALE = 4;
  */
 export const COMMAND_RING_BYTES = 64 * 1024;
 /**
- * A Direct3D 8 or 9 device's, and an OpenGL context's: it holds a frame. A
+ * A Direct3D 8 to 11 device's, and an OpenGL context's: it holds a frame. A
  * ring that fills sends its next call to the host, and a frame of Call of
  * Duty 4's first level writes some 13 000 records.
  */

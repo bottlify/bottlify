@@ -951,6 +951,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @type {Set<NonNullable<ReturnType<typeof createDeviceRing>>>}
      */
     const rings = new Set();
+    const drains = { least: 0, played: 0 };
+    /** @param {NonNullable<ReturnType<typeof createDeviceRing>>} ring */
+    const drainOne = ring=>{
+        drains.played += ring.drain(drains.least) ? 1 : 0;
+    };
     /**
      * What the guest's routines wrote, made on the devices: before any call
      * the host makes, so that a call the program made after them meets them
@@ -5380,6 +5385,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             },
         },
 
+        /** The rings that hold `least` bytes of calls or more played: how many.
+         * @param {number} least */
+        drainRings(least){
+            drains.least = least;
+            drains.played = 0;
+            rings.forEach(drainOne);
+            return drains.played;
+        },
         diagnostics: ()=>({
             devices: created.length,
             // The last the program has: one it made to see what there is draws nothing.
