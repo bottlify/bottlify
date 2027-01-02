@@ -988,7 +988,7 @@
    "block into block (.set)": 1
   },
   "src/layers/win32/d3dx9/line.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/d3dx9/mesh-object.js": {
    "guest -> unverified destination": 1,

@@ -4122,6 +4122,8 @@ export function createWin32Module(){
                     /** @type {(glyph: any, arg: any) => any} */ read,
                     /** @type {any} */ arg)=>
                     config?.graphics?.glyph?.(code, font, read, arg) ?? null,
+                gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0,
+                ...floatResults ? { fpu: floatResults } : {},
                 callGuest: call=>bridge.callGuest(call),
                 drive: steps=>bridge.drive(steps),
                 currentThread: callerThread,

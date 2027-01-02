@@ -22,7 +22,7 @@
 
 import {
     D3DERR_INVALIDCALL, D3DPOOL, D3DSWAPEFFECT, D3DTEXF, D3DTSS, D3DUSAGE, D3D_OK, FORMAT_INFO,
-    isCompressed, isVideo, videoPoolAllowed,
+    isCompressed, isHeldOnly, heldPoolAllowed,
 } from './constants.js';
 import {
     FORMAT_KIND, RESOURCE_VALIDITY, SURFACE_TYPE, surfaceCreateResult,
@@ -84,9 +84,9 @@ export function createResult(surfaceType, format, pool, usage, support){
     {
         return D3DERR_INVALIDCALL;
     }
-    if (isVideo(format))
+    if (isHeldOnly(format))
     {
-        return usage === 0 && videoPoolAllowed(pool, surfaceType === SURFACE_TYPE.PLAIN)
+        return usage === 0 && heldPoolAllowed(pool, surfaceType === SURFACE_TYPE.PLAIN)
             ? D3D_OK : D3DERR_INVALIDCALL;
     }
     if (isCompressed(format) || FORMAT_INFO[format]?.signed)
