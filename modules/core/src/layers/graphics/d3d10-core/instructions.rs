@@ -11,9 +11,9 @@ use crate::dxbc::Stage;
 use crate::ir::*;
 use crate::library::texel;
 use crate::shader::*;
-use crate::sm4::{file, op::*, Instruction, Operand};
+use crate::sm4::{file, op::*, Instruction, Operand, ABSOLUTE, NEGATED};
 use crate::translate::{name_of, Frame, Translator};
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 /// The flag of a declaration that asks for the depth test before the shader.
 const EARLY_DEPTH: u32 = 4;
@@ -139,14 +139,20 @@ impl<'a> Translator<'_, 'a> {
             (U4, self.ones(), 4294967296.0)
         };
         let past = ir.binary(Binary::GreaterEqual, value, ir.make(F4, &[ir.float(limit)]));
-        let whole = ir.call(Func::Select, ty, &[ir.make(ty, &[value]), top, past]);
+        // What is no number is nought, where a card's own clamp takes it for the least.
+        let number = ir.binary(Binary::Equal, value, value);
+        let nought = ir.make(ty, &[if signed { ir.int(0) } else { ir.uint(0) }]);
+        let whole = ir.call(Func::Select, ty, &[nought, ir.make(ty, &[value]), number]);
+        let whole = ir.call(Func::Select, ty, &[whole, top, past]);
         self.store_whole(instruction, ty, whole);
     }
 
     /// Each lane by a function of scalars, the sources each made once.
     fn by_lane(&self, instruction: &Instruction, count: usize, each: impl Fn(&[Id]) -> Id) {
-        let sources: Vec<Id> = (1..=count)
-            .map(|at| self.u(&self.program.operand(instruction, at))).collect();
+        self.lanes_of(instruction, (1..=count)
+            .map(|at| self.u(&self.program.operand(instruction, at))).collect(), each);
+    }
+    fn lanes_of(&self, instruction: &Instruction, sources: Vec<Id>, each: impl Fn(&[Id]) -> Id) {
         let held: Vec<Id> = sources.into_iter().map(|value| self.hold(value)).collect();
         let lanes: Vec<Id> = (0..4).map(|lane| {
             let of: Vec<Id> = held.iter().map(|&value| self.ir.lane(value, lane)).collect();
@@ -465,7 +471,12 @@ impl<'a> Translator<'_, 'a> {
             MOVC => {
                 let (other, one) = (self.moved(&operand(3)), self.moved(&operand(2)));
                 let test = self.zero_test(self.u(&operand(1)), Binary::NotEqual);
-                self.store(&operand(0), ir.call(Func::Select, U4, &[other, one, test]));
+                let chosen = ir.call(Func::Select, U4, &[other, one, test]);
+                self.store(&operand(0), if instruction.saturate {
+                    self.of_float(ir.cast(F4, chosen), true)
+                } else {
+                    chosen
+                });
             }
             ADD => self.float_pair(instruction, Binary::Add),
             MUL => self.float_pair(instruction, Binary::Multiply),
@@ -506,7 +517,17 @@ impl<'a> Translator<'_, 'a> {
             LT => self.compare(instruction, F4, Binary::Less),
             GE => self.compare(instruction, F4, Binary::GreaterEqual),
             EQ => self.compare(instruction, F4, Binary::Equal),
-            NE => self.compare(instruction, F4, Binary::NotEqual),
+            // What is no number is unequal to all: Vulkan's `!=` has it equal.
+            NE => {
+                let [a, b] = self.sources(instruction, F4);
+                let test = ir.unary(Unary::Not, ir.group(Binary::Equal, a, b));
+                self.store(&operand(0), self.of_bool(test));
+            }
+            MSAD => {
+                self.need("msad");
+                let sources: [Id; 3] = self.sources(instruction, U4);
+                self.store(&operand(0), ir.call(Func::MaskedDifference, U4, &sources));
+            }
             IEQ => self.compare(instruction, I4, Binary::Equal),
             INE => self.compare(instruction, I4, Binary::NotEqual),
             IGE => self.compare(instruction, I4, Binary::GreaterEqual),
@@ -553,15 +574,26 @@ impl<'a> Translator<'_, 'a> {
                 &[ir.cast(I1, of[2]), self.low_bits(of[1]), self.low_bits(of[0])]))),
             BFI => self.by_lane(instruction, 4, |of| ir.call(Func::InsertBits, U1,
                 &[of[3], of[2], self.low_bits(of[1]), self.low_bits(of[0])])),
-            F32TOF16 => self.by_lane(instruction, 1, |of| {
+            F32TOF16 => self.lanes_of(instruction, vec![self.moved(&operand(1))], |of| {
                 let pair = ir.make(F2, &[ir.cast(F1, of[0]), ir.float(0.0)]);
                 let halves = ir.call(Func::PackHalves, U1, &[pair]);
                 ir.group(Binary::And, halves, ir.bits(0xffff))
             }),
-            F16TOF32 => self.by_lane(instruction, 1, |of| {
-                let low = ir.binary(Binary::And, of[0], ir.bits(0xffff));
-                ir.cast(U1, ir.lane(ir.call(Func::UnpackHalves, F2, &[low]), 0))
-            }),
+            F16TOF32 => {
+                // A modifier is of the half's own sign.
+                let source = operand(1);
+                let size = if source.modifier & ABSOLUTE != 0 { 0x7fff } else { 0xffff };
+                let bits = self.bits(&source);
+                self.lanes_of(instruction, vec![bits], |of| {
+                    let low = if source.modifier & NEGATED == 0 {
+                        ir.binary(Binary::And, of[0], ir.bits(size))
+                    } else {
+                        ir.group(Binary::Xor, ir.group(Binary::And, of[0], ir.bits(size)),
+                            ir.bits(0x8000))
+                    };
+                    ir.cast(U1, ir.lane(ir.call(Func::UnpackHalves, F2, &[low]), 0))
+                });
+            }
             UADDC => self.carry(instruction, true),
             USUBB => self.carry(instruction, false),
             SWAPC => self.swap(instruction),

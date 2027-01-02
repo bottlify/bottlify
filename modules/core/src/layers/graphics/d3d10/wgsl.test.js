@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE, parseDxbc } from './dxbc.js';
-import { MODIFIER, RESOURCE_DIMENSION, RETURN_TYPE, SAMPLER_MODE } from './sm4.js';
+import { MODIFIER, OPCODE, RESOURCE_DIMENSION, RETURN_TYPE, SAMPLER_MODE } from './sm4.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, HELPERS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, layoutKey,
     linkCompute, linkProgram, normalized, translateShader, vertexFetch,
@@ -191,7 +191,7 @@ test('a comparison is all ones or all zeros per component', ()=>{
     assert.equal(emitted([eq(r(0), r(1), r(2))]),
         `r0 = ${mask}(${F}(r1.xyzw) == ${F}(r2.xyzw)));`);
     assert.equal(emitted([ne(r(0), r(1), r(2))]),
-        `r0 = ${mask}(${F}(r1.xyzw) != ${F}(r2.xyzw)));`);
+        `r0 = ${mask}!(${F}(r1.xyzw) == ${F}(r2.xyzw)));`);
     assert.equal(emitted([ieq(r(0), r(1), r(2))]),
         `r0 = ${mask}(${I}(r1.xyzw) == ${I}(r2.xyzw)));`);
     assert.equal(emitted([ilt(r(0), r(1), r(2))]),
@@ -211,12 +211,14 @@ test('integer arithmetic reads and writes through the signed bitcast', ()=>{
     assert.equal(emitted([ineg(r(0), r(1))]), `r0 = ${U}((-${I}(r1.xyzw)));`);
     assert.equal(emitted([itof(r(0), r(1))]), `r0 = ${U}(vec4<f32>(${I}(r1.xyzw)));`);
     assert.equal(emitted([utof(r(0), r(1))]), `r0 = ${U}(vec4<f32>(r1.xyzw));`);
-    // Saturated to the type's top, which WGSL's conversion stops short of.
+    // No number is nought; saturated to the type's top, which WGSL's conversion stops short of.
     assert.equal(emitted([ftoi(r(0), r(1))]), `let held0 = ${F}(r1.xyzw);\n`
-        + `r0 = ${U}(select(vec4<i32>(held0), vec4<i32>(2147483647),`
+        + `r0 = ${U}(select(select(vec4<i32>(0), vec4<i32>(held0), held0 == held0),`
+        + ' vec4<i32>(2147483647),'
         + ' held0 >= vec4<f32>(2147483648.0)));');
     assert.equal(emitted([ftou(r(0), r(1))]), `let held0 = ${F}(r1.xyzw);\n`
-        + 'r0 = select(vec4<u32>(held0), vec4<u32>(0xffffffffu),'
+        + 'r0 = select(select(vec4<u32>(0u), vec4<u32>(held0), held0 == held0),'
+        + ' vec4<u32>(0xffffffffu),'
         + ' held0 >= vec4<f32>(4294967296.0));');
     assert.equal(emitted([umin(r(0), r(1), r(2))]), 'r0 = min(r1.xyzw, r2.xyzw);');
     assert.equal(emitted([umax(r(0), r(1), r(2))]), 'r0 = max(r1.xyzw, r2.xyzw);');
@@ -799,11 +801,11 @@ test('a sample and a load move by their immediate offset (test_texture, d3d11.c)
 });
 
 test('an instruction with no translation is named, and nothing plausible is emitted', ()=>{
-    const translated = translate([{ opcode: 213, operands: [r(0), r(1), r(2), r(3)] }],
+    const translated = translate([{ opcode: OPCODE.ABORT, operands: [] }],
         { declarations: TEXTURE });
-    assert.deepEqual(translated.unsupported, ['msad']);
+    assert.deepEqual(translated.unsupported, ['abort']);
     const vs = translateShader(/** @type {any} */ (parseDxbc(passThroughVertexShader())));
-    assert.ok(linkProgram(vs, translated).unsupported.includes('msad'),
+    assert.ok(linkProgram(vs, translated).unsupported.includes('abort'),
         'and the pair carries the refusal');
 });
 

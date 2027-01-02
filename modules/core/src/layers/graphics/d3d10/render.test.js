@@ -36,7 +36,7 @@ import {
 import { D3D10_ASYNC_GETDATA_DONOTFLUSH } from './queries.js';
 import { D3D10CreateDeviceAndSwapChain, D3D11CreateDevice } from './device.js';
 import { defaultSwapChainDesc } from './dxgi.js';
-import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
+import { OPCODE, RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from './dxbc.js';
 import {
     assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
@@ -3368,7 +3368,7 @@ test('a shader with an instruction that has no translation refuses its draws by 
                 dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT),
                 dclSampler(0),
                 dclOutput(o(0)),
-                { opcode: 213, operands: [o(0), r(0), r(1), r(2)] },
+                { opcode: OPCODE.ABORT, operands: [] },
                 ret(),
             ],
         }), ps), S_OK, 'the create accepts it: the refusal is the draw\'s');
@@ -3379,7 +3379,7 @@ test('a shader with an instruction that has no translation refuses its draws by 
         assert.deepEqual([h.device.diagnostics().skipped.untranslatable,
             h.device.diagnostics().skipped.pipeline], [1, 0],
         'counted as untranslatable, apart from a pipeline the GPU refused');
-        assert.ok(h.divergences.some(line=>line.includes('msad')), h.divergences.join('\n'));
+        assert.ok(h.divergences.some(line=>line.includes('abort')), h.divergences.join('\n'));
         assert.ok(h.divergences.some(line=>line.includes('lost: a draw was skipped')),
             'a draw not made is a loss, not a warning');
     });

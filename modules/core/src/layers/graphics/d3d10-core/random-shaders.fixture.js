@@ -338,7 +338,7 @@ class Program {
         const alive = this.kind === PIXEL || !['DISCARD', 'SAMPLE', 'SAMPLE_B', 'SAMPLE_C', 'LOD',
             'EVAL_CENTROID', 'EVAL_SAMPLE_INDEX', 'EVAL_SNAPPED'].includes(name) || this.strays;
         const made = this.kind === GEOMETRY || !/EMIT|CUT/.test(name) || this.strays;
-        const known = !['ABORT', 'DEBUG_BREAK', 'MSAD'].includes(name) || this.strays;
+        const known = !['ABORT', 'DEBUG_BREAK'].includes(name) || this.strays;
         if (!alive || !made || !known)
         {
             [name, shape] = ['MOV', 'ds'];

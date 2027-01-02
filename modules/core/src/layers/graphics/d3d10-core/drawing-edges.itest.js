@@ -804,8 +804,8 @@ test('what is drawn into one of sixteen bits comes back in its range, and that i
 test('sixteen bits are kept in the nearest halves where a GPU filters no 32-bit floats', async()=>{
     const halfOf = (/** @type {number} */ value)=>{
         // Each half there is, and the nearest: of two as near the even one.
-        const all = Array.from({ length: 0x3c01 }, (_, bits)=>(bits < 0x400 ? bits / 2 ** 24
-            : (1 + (bits & 1023) / 1024) * 2 ** ((bits >> 10) - 15)));
+        const all = Array.from({ length: 0x3c01 }, (_, half)=>(half < 0x400 ? half / 2 ** 24
+            : (1 + (half & 1023) / 1024) * 2 ** ((half >> 10) - 15)));
         const near = all.reduce((best, one, at)=>{
             const [was, is] = [Math.abs(all[best] - value), Math.abs(one - value)];
             return is < was || is === was && at % 2 === 0 ? at : best;
