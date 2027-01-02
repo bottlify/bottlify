@@ -3956,3 +3956,10 @@ D3DX's texels, WIC's conversions, scaling, turning and palettes, and GDI+'s, go 
 GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has not. A grey averaged to
 the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
 back, whose last bit is the machine's. *2027-01-02.*
+
+**A390. DirectDraw's objects and blits are the crate's alone.** Surfaces, palettes, clippers and every
+pixel of Blt and BltFast are in Rust (`d3d-device-rust`, `dd_*`), with no JavaScript kept in any package to
+fall back on: it is the gates' reference. 16,384 objects of a process and 16 locks of a surface at once are
+the most, and a program past them is refused as for want of memory, said as a loss: no program has met
+either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
+*2027-01-02.*

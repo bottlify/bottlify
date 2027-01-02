@@ -494,7 +494,7 @@ export function createGraphicsModule(){
              * @type {{ backend: any, factories: any, created: string[], seam: any,
              *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
-             *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
+             *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any, drawTable: any,
              *     playedHere: { close: () => void }[],
              *     blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
@@ -518,6 +518,7 @@ export function createGraphicsModule(){
                 shown: null,
                 disposed: false,
                 ringNames: null,
+                drawTable: null,
                 gammaOwners: new Set(),
                 leaveLoss: null,
                 ledger: null,
@@ -938,6 +939,18 @@ export function createGraphicsModule(){
                  */
                 placedRun: (address, length)=>memory.pinnedRun(address, length, 'rings'),
                 /**
+                 * Where bytes lie in the run's memory until anything else runs, or -1 where they
+                 * are in no one piece of it: what a blit in Rust reads.
+                 *
+                 * @param {number} address @param {number} length
+                 */
+                liesAt: (address, length)=>(memory.ramInRun()
+                    ? memory.contiguous(address, length)?.byteOffset ?? -1 : -1),
+                /** The same to write, until it is closed; null where it cannot be lent.
+                 * @param {number} address @param {number} length */
+                lend: (address, length)=>(memory.ramInRun()
+                    ? memory.writable(address, length) : null),
+                /**
                  * The memory that RAM is a part of, for what Rust reads of a ring; null where it is
                  * none of the run's.
                  */
@@ -1032,11 +1045,18 @@ export function createGraphicsModule(){
                 screen: config?.screen ?? { width: 640, height: 480, bitsPerPixel: 32 },
             };
 
+            /** The table of the process's DirectDraw objects, made with the first of them. */
+            const drawTable = ()=>(state.drawTable
+                ??= new (apiCode.get('direct3d').DirectDrawTable)(services.run,
+                    { pointerSize: config?.pointerSize === 8 ? 8 : 4, scratches,
+                        divergence: config?.divergence }));
+
             /** @type {Record<string, any>} */
             const factories = {
                 /** @returns {any} */
                 ddraw: (/** @type {any} */ options)=>apiCode.get('direct3d').createDirectDraw({
                     ...services,
+                    table: drawTable(),
                     // A surface's pixels are an address the program writes through
                     // and the presenter reads back, so they come out of the guest's
                     // heap -- not the byte arrays the services hand the others.
@@ -2374,6 +2394,7 @@ export function createGraphicsModule(){
                     root.close();
                 }
                 instance.ringNames?.close();
+                instance.drawTable?.dispose();
                 for (const owned of instance.texelOwners.splice(0))
                 {
                     owned.close();
