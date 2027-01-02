@@ -831,29 +831,21 @@ export function createProbeSync(device, compiledModule, width, height,
         bias, clamp, separate, ccw, masks, tested)
     {
         const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
-        const screen = (key & 16) !== 0;
-        const plain = (key & 0x1000000) !== 0;
         const factors = blendPart(key >> 16, operation);
         const alpha = separate ? blendPart(separate, separate >> 8 & 15) : factors;
         /** @type {any} */
         const signature = !vs && (state[at + 109] & 0xffff4fbe);
-        const normal = signature & 16;
-        const specular = signature & 128;
         const which = sampled?.fixed;
         const mixed = !vs && !!ps;
-        const fixedStage = !vs && !!which;
         // Blended vertices are the whole stage's: it has the FVF, the normal and the weights.
         const blend = vs ? 0 : state[at + 113];
-        const point = !vs && Boolean(blend || (key >>> 26 & 3));
-        const attributes = variantInfo?.attrs[0] ?? attributesOf(new Uint32Array(
-            core.memory.buffer, core.fvf_attributes(key, state[at + 109], Number(!!vs),
-                Number(fixedStage || mixed || point), blend), 30)).attrs[0];
-        const baseEntry = vs ? 'vs_main' : normal ? plain ? 'plainNormal' : 'modelNormal'
-            : plain ? screen ? 'screenPlain' : 'plain' : screen ? 'screen' : 'model';
         const many = !!which && state[at + 110] > 2;
-        const entryPoint = mixed ? 'fixedForPixel' : many && !vs ? 'texturedMany'
-            : fixedStage || point ? 'textured'
-                : specular ? baseEntry + 'Spec' : baseEntry;
+        const through = vs ? 0 : mixed ? 3 : many ? 2 : +!!(which || blend || key >>> 26 & 3);
+        const attributes = variantInfo?.attrs[0] ?? attributesOf(new Uint32Array(
+            core.memory.buffer, core.fvf_attributes(key, state[at + 109], Number(!!vs), through,
+                blend), 30)).attrs[0];
+        const entryPoint = vs ? 'vs_main' : textMade(
+            core.vertex_entry(key, state[at + 109], through));
         const buffers = [{ arrayStride: stride, stepMode: (key >>> 26 & 3) ? 'instance' : 'vertex',
             attributes }];
         if (variantInfo)
@@ -877,7 +869,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 attributes: attrs.filter((/** @type {any} */ a)=>a.offset >= stride)
                     .map((/** @type {any} */ a)=>({ ...a, offset: a.offset - stride })) });
         }
-        if (fixedStage || mixed || point)
+        if (through)
         {
             // Alias unused inputs to the first position word. Their values
             // are masked out by the FVF in the fixed-function shader.
@@ -904,12 +896,11 @@ export function createProbeSync(device, compiledModule, width, height,
             : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
         const began = performance.now(), before = MODULES.calls;
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
-            state[at + 112]), flat, clip, tested, blend);
+            state[at + 112], blend), flat, clip, tested);
+        const module = nativeShader(vs ?? fixedText(entryPoint, level, 0, 0, blend), flat, clip);
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
-            vertex: {
-                module: nativeShader(vs ?? fixedText(entryPoint, level), flat, clip, false, blend),
-                entryPoint, buffers, constants: variantInfo?.order },
+            vertex: { module, entryPoint, buffers, constants: variantInfo?.order },
             primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
                 stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
@@ -1791,6 +1782,9 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     function submit(){
         unfed = false;
+        // One of them in a submit: there is always the next.
+        const said = core.unread_said();
+        said && options.unlike?.(textMade(said));
         // A pass goes on over the runs of calls, as every pass begun costs a tiled GPU the load
         // and the store of its targets. Arena offsets stay disjoint until submission; what
         // changes, reads, copies or lets go of a target ends the pass itself.
@@ -2017,24 +2011,23 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     // Resolve the portable user-plane path only on clipped pipeline misses.
     // A disabled draw keeps the compact constant ABI and no extra varyings.
-    /** @type {Record<string, string>} */
-    const libraries = {};
+    let clipLibrary;
     const fixedTexts = new Map();
     /**
      * What an entry of the fixed stages reaches of their text.
      *
      * @param {string} entry @param {number} level  0, a chain of them 1, more than two reads 2
      * @param {number} [reads]  their kinds @param {number} [shape]  what the stages do
+     * @param {number} [blend]  what a vertex is made of (`Blend::key`)
      */
-    function fixedText(entry, level, reads = 0, shape = 0){
-        const key = [entry, level, reads, shape].join();
+    function fixedText(entry, level, reads = 0, shape = 0, blend = 0){
+        const key = [entry, level, reads, shape, blend].join();
         if (!fixedTexts.has(key))
         {
             new Uint8Array(core.memory.buffer, core.token_input(), 64)
                 .set(Uint8Array.from(entry, one=>one.charCodeAt(0)));
-            const size = checked(core.compile_fixed(level, reads, shape, entry.length));
-            fixedTexts.set(key, { code: utf8.decode(
-                new Uint8Array(core.memory.buffer, core.wgsl(), size)) });
+            fixedTexts.set(key, { code: textMade(
+                core.compile_fixed(level, reads, shape, entry.length, blend)) });
         }
         return fixedTexts.get(key);
     }
@@ -2042,30 +2035,16 @@ export function createProbeSync(device, compiledModule, width, height,
      * A source with the lines marked for a use it has, kept beside it.
      *
      * @param {any} shared @param {string} use
-     * @param {number} [worlds]  the world matrices it has room for
      */
-    const marked = (shared, use, worlds = 0)=>(shared.uses ??= {})[use + (worlds || '')] ??= {
-        name: shared.name && `${shared.name}+${use}`,
+    const marked = (shared, use)=>shared[use] ??= { name: shared.name && `${shared.name}+${use}`,
         code: use === 'flat' ? shared.code.replaceAll('/*flat*/', '@interpolate(flat) ')
             : shared.code.replaceAll(new RegExp(`/\\*${use}\\s(.*?)\\*/`, 'gs'), '$1')
-                .replace('kWorlds', String(worlds || 'kWorlds'))
-                + (use === 'clip' || use === 'blend' && shared.code.includes('blendVertex(')
-                    ? library(use) : '') };
-    /** @param {string} use */
-    const library = use=>libraries[use] ??= utf8.decode(new Uint8Array(core.memory.buffer,
-        core.library(+(use === 'blend')), core.library_size(+(use === 'blend'))));
-    /**
-     * @param {any} shared @param {boolean} flat @param {boolean} clip @param {boolean} [tested]
-     * @param {number} [blend]  what a vertex is made of (`Blend::key`)
-     */
-    function nativeShader(shared, flat, clip, tested = false, blend = 0){
+                + (use === 'clip' ? clipLibrary ??= utf8.decode(new Uint8Array(core.memory.buffer,
+                    core.clip_shader(), core.clip_shader_size())) : '') };
+    /** @param {any} shared @param {boolean} flat @param {boolean} clip */
+    function nativeShader(shared, flat, clip, tested = false){
         shared = tested ? marked(shared, 'tested') : shared;
         shared = clip ? marked(shared, 'clip') : shared;
-        if (blend)
-        {
-            shared = marked(shared, blend & 4 ? 'tween' : 'blend', blend >>> 8);
-            shared = blend & 2 ? marked(shared, 'indexed') : shared;
-        }
         shared = flat && shared.code.includes('/*flat*/') ? marked(shared, 'flat') : shared;
         let shader = native.get(shared);
         // Put back last: the order is the order of the asking.
@@ -2102,7 +2081,7 @@ export function createProbeSync(device, compiledModule, width, height,
     /** @param {any} shared */
     function dropNative(shared){
         letModuleGo(shared);
-        Object.values(shared.uses ?? {}).forEach(dropNative);
+        ['flat', 'tested', 'clip'].forEach(use=>shared[use] && dropNative(shared[use]));
     }
     /** @param {any} shared */
     function drop(shared){
@@ -2119,22 +2098,21 @@ export function createProbeSync(device, compiledModule, width, height,
     const declarations = new Map();
     const shapes = new Map();
     let nextDeclaration = 0;
-    /** @param {number} decl @param {number} [blend]  as `nativeShader` has it */
+    /** @param {number} decl @param {number} [blend]  as `fixedText` has it */
     function fixedVariant(decl, blend = 0){
-        const shape = declarations.get(decl);
-        const kept = 'fixed' + (blend & 255);
-        if (!shape[kept])
+        const shape = declarations.get(decl), all = shape.fixed ??= [];
+        if (!all[blend & 255])
         {
-            const fixed = new Uint32Array(core.memory.buffer,
-                core.fixed_attributes(decl, blend), 30);
+            const at = core.fixed_attributes(decl, blend);
+            const fixed = new Uint32Array(core.memory.buffer, at, 30);
             const { attrs, streams } = attributesOf(fixed);
             // WebKit can reject overrides unused by the selected vertex entry.
             // Set the absolute channel order only for declared colour inputs.
             const order = { ...fixed[3] !== 255 && { rgbaDiffuse: fixed[3] !== 4 },
                 ...fixed[7] !== 255 && { rgbaSpecular: fixed[7] !== 4 } };
-            shape[kept] = { attrs, streams, order, signature: shape.bytes };
+            all[blend & 255] = { attrs, streams, order, signature: shape.bytes };
         }
-        return shape[kept];
+        return all[blend & 255];
     }
     /**
      * @param {any} entry @param {number} decl @param {any} points @param {any} requested

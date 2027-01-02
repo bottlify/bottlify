@@ -19,6 +19,7 @@ import { D3DRS } from '../src/layers/graphics/d3d9/constants.js';
 import { DEFAULT_RENDER_STATES } from '../src/layers/graphics/d3d9/renderstates.js';
 import { D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults }
     from '../src/layers/graphics/d3d9/samplerstates.js';
+import { UNREAD_STATES, unreadState } from '../src/layers/graphics/d3d9-core/unread-states.js';
 import { createDefaultStageStates } from '../src/layers/graphics/d3d8/stagestates.js';
 
 const root = fileURLToPath(new URL('../src/layers/graphics/d3d9-core/', import.meta.url));
@@ -73,6 +74,10 @@ try
     {
         codes.push('const ' + name + ': u32 = ' + D3DRS[name] + ';');
     }
+    // What no draw does, by the state and the one value it is no matter of.
+    codes.push('const UNREAD_RS: &[(u32, u32, &str)] = &[' + UNREAD_STATES
+        .filter(one=>one.still !== undefined).map(one=>`(${one.state}, ${one.still}, ${
+            JSON.stringify(unreadState(one))})`) + '];');
     // Clear stores one linear byte per channel. Match the JS sRGB transfer before rounding.
     const srgb = Array.from({ length: 256 }, (_, i)=>{
         const x = i / 255;

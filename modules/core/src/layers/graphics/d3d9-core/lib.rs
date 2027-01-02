@@ -115,15 +115,36 @@ pub extern "C" fn blit() -> *const u8 {
 pub extern "C" fn blit_size() -> usize {
     BLIT.len()
 }
-// What a stage calls of a use its text is marked for: clip planes 0, blended vertices 1.
-const LIBRARIES: [&[u8]; 2] = [include_bytes!("clip.wgsl"), include_bytes!("blend.wgsl")];
+// Of the states no draw reads, those a program set to what would be seen: a bit each, and another
+// once it was told.
+static mut UNREAD: [u64; 2] = [0; 2];
+fn unread(rs: u32, value: u32) {
+    if let Some(i) = UNREAD_RS.iter().position(|one| one.0 == rs && one.1 != value) {
+        let [new, told] = unsafe { &mut *addr_of_mut!(UNREAD) };
+        *new |= 1 << i & !*told;
+        *told |= 1 << i;
+    }
+}
+// What is to be said of one of them, at `wgsl`, and its bytes: 0 when all is said.
 #[no_mangle]
-pub extern "C" fn library(which: usize) -> *const u8 {
-    LIBRARIES[which.min(1)].as_ptr()
+pub unsafe extern "C" fn unread_said() -> usize {
+    let [new, _] = &mut *addr_of_mut!(UNREAD);
+    if *new == 0 {
+        return 0;
+    }
+    let i = new.trailing_zeros() as usize;
+    *new &= *new - 1;
+    translate::say(UNREAD_RS[i].2)
+}
+const BLEND: &str = include_str!("blend.wgsl");
+const CLIP_SHADER: &[u8] = include_bytes!("clip.wgsl");
+#[no_mangle]
+pub extern "C" fn clip_shader() -> *const u8 {
+    CLIP_SHADER.as_ptr()
 }
 #[no_mangle]
-pub extern "C" fn library_size(which: usize) -> usize {
-    LIBRARIES[which.min(1)].len()
+pub extern "C" fn clip_shader_size() -> usize {
+    CLIP_SHADER.len()
 }
 // Each fixed pair uses the same two texture/sampler slots. WGSL requires
 // statically typed bindings, including for the fragment after a custom VS.
@@ -2353,6 +2374,7 @@ impl Batch<'_> {
                 if VALID_RS.get(*rs as usize) != Some(&true) {
                     return Err(INVALID);
                 }
+                unread(*rs, *v);
                 self.numeric.render[*rs as usize] = *v;
                 s.set(*rs, *v);
                 if matches!(

@@ -2303,7 +2303,8 @@ fn typed_chain(t: &mut Text, count: u32, kinds: u32, raw: u32) -> fmt::Result {
 // with a chain of them for `level` 1, and with more than two reads for 2, which `reads` types as
 // the draw's `second_stage` does where they are not all of two dimensions. In `wgsl`: how long.
 #[no_mangle]
-pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes: usize) -> i32 {
+pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes: usize,
+    blend: u32) -> i32 {
     let (count, kinds, raw) = (reads & 15, reads >> 5 & 0xffff, reads >> 21);
     let name = core::slice::from_raw_parts(addr_of!(INPUT).cast::<u8>(), bytes.min(64));
     let (Ok(entry), Some(shape)) = (core::str::from_utf8(name), crate::combiner::shape(shape)) else {
@@ -2319,9 +2320,17 @@ pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes
     let mut all = Text { data: whole, len: 0 };
     let mut out = Text { data, len: 0 };
     let made = crate::reached::sections(&mut all, crate::SHADER, level)
+        .and_then(|()| if blend & 1 == 0 { Ok(()) } else {
+            crate::reached::sections(&mut all, crate::BLEND, level)
+        })
         .and_then(|()| if kinds == 0 { Ok(()) } else { typed_chain(&mut all, count, kinds, raw) })
         .and_then(|()| crate::combiner::text(&mut all, &shape))
         .and_then(|()| {
+            for (bit, using) in [(1, "blend"), (2, "indexed"), (4, "tween")] {
+                if blend & bit != 0 {
+                    crate::reached::mark(&mut all.data[..all.len], using, blend >> 8);
+                }
+            }
             let whole = core::str::from_utf8(&all.data[..all.len]).map_err(|_| fmt::Error)?;
             crate::reached::write(&mut out, whole, entry)
         });
@@ -2329,4 +2338,36 @@ pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes
         Ok(()) => out.len as i32,
         Err(_) => crate::FULL,
     }
+}
+
+/// The entry of the fixed stages a vertex goes through: by what it carries alone, 0, or the whole of
+/// them: 1, for more than two reads 2, for a program's pixels 3.
+#[no_mangle]
+pub unsafe extern "C" fn vertex_entry(key: u32, fvf: u32, stage: u32) -> usize {
+    let (plain, screen) = (key & 0x100_0000 != 0, key & 16 != 0);
+    say(match (stage, fvf & 16 != 0, fvf & 128 != 0) {
+        (1, ..) => "textured",
+        (2, ..) => "texturedMany",
+        (3, ..) => "fixedForPixel",
+        (_, true, false) => if plain { "plainNormal" } else { "modelNormal" },
+        (_, true, true) => if plain { "plainNormalSpec" } else { "modelNormalSpec" },
+        (_, false, false) => match (plain, screen) {
+            (true, true) => "screenPlain",
+            (true, false) => "plain",
+            (false, true) => "screen",
+            _ => "model",
+        },
+        (_, false, true) => match (plain, screen) {
+            (true, true) => "screenPlainSpec",
+            (true, false) => "plainSpec",
+            (false, true) => "screenSpec",
+            _ => "modelSpec",
+        },
+    })
+}
+
+// A text for the one who calls, where a shader's would be.
+pub unsafe fn say(text: &str) -> usize {
+    (&mut (*addr_of_mut!(OUTPUT)))[..text.len()].copy_from_slice(text.as_bytes());
+    text.len()
 }

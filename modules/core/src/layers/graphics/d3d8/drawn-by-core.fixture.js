@@ -14,8 +14,12 @@ import { D3DSWAPEFFECT, D3D_OK } from './constants.js';
 const BASE = 0x40000000;
 export const SIDE = 8;
 
-/** A device of Direct3D 8 drawn by the core, its back buffer `SIDE` a side. @param {number} format */
-export function device(format){
+/**
+ * A device of Direct3D 8 drawn by the core, its back buffer `SIDE` a side.
+ * @param {number} format
+ * @param {(api: string, detail: string) => void} [divergence]
+ */
+export function device(format, divergence){
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{}, now: ()=>0 });
@@ -23,7 +27,7 @@ export function device(format){
     /** @type {any} */
     const made = {};
     const here = machineHere({ gpu, base: BASE });
-    assert.equal(here.createDirect3D8({ backend,
+    assert.equal(here.createDirect3D8({ backend, divergence,
         allocate: (/** @type {number} */ bytes)=>{
             const at = next;
             next += bytes + 0x100;
