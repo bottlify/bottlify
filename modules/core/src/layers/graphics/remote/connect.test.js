@@ -12,7 +12,7 @@ import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
 import { OWNS_NAMES, connectGraphicsWorker, lendBackend, lentOf, toldFrames } from './connect.js';
 import { PLAYED_APIS } from './apis.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { processDisplay } from './pictures.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { SAID_STRINGS, sharedNow } from './channel.js';

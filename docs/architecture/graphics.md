@@ -243,10 +243,11 @@ flowchart TB
   one the cache has no room for as that one does. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
-  DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it
-  converted to the destination's format, a DXTn source's texels and the row it builds - each a
-  scratch held in the run's cache (`ddraw/blit.js` `blitRooms`, `cache/scratch.js`): a program
-  that blits its whole screen every frame grows them once. The WebGPU backend's copy of its
+  DirectDraw blit goes over the program's memory in place, each surface where its rows lie, by the
+  crate that keeps every surface of the process
+  (`d3d-device-rust`, `ddraw/table.js`); a surface whose pages are apart or away goes
+  by a copy of its rows and back, and a copy over itself or into DXTn blocks has a room to work in:
+  three scratches held in the run's cache. The WebGPU backend's copy of its
   uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), in
   pages of 1 MiB, as many as a frame needs and a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
@@ -415,6 +416,7 @@ flowchart TB
   A routine that finds the device's lock held by another routine looks at it again for up to some
   two microseconds and then goes to the host; held by the host, which may be playing the ring, it
   goes there at once. The report counts the three apart (`left.held`, `left.host`, `left.waited`).
+  Direct3D 10's and 11's routines do the same.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

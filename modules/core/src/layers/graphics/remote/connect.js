@@ -232,6 +232,23 @@ const phasesOf = senders=>{
     return sum;
 };
 
+/** What the worker compared with the rings where they lie, every root's as it said it last.
+ * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string }
+ *     | null }[]} senders */
+const ringChecks = senders=>{
+    let said = '';
+    for (const sender of senders)
+    {
+        const one = sender.ringCheck();
+        if (one !== null && one.runs > 0)
+        {
+            said += `${said && '; '}${one.runs} runs of ${one.bytes} bytes compared,`
+                + ` ${one.others} others${one.first && `: ${one.first}`}`;
+        }
+    }
+    return said || null;
+};
+
 /**
  * Every root's GPU bound, as each said it last: its frames and the presents
  * it held summed, the most frames any was behind, and the bound they were
@@ -1002,6 +1019,7 @@ export function connectGraphicsWorker(options){
                 behind: senders.map(sender=>sender.behind()), readBack: { ...readBack },
                 phases: phasesOf(senders),
                 latency: latencyOf(senders),
+                ringCheck: ringChecks(senders),
                 // One device serves the worker's roots: the first that said.
                 gpuMemory: senders.map(sender=>sender.gpuMemory()).find(held=>held) ?? null,
                 // The same device's bytes as the root that presented last heard them: read, not

@@ -83,7 +83,7 @@ const six = value=>(value << 2) | (value >>> 4);
  * @property {number} height
  * @property {number} pitch     Bytes per row, which may exceed the pixels' worth.
  * @property {number} bitCount  8, 16 or 32.
- * @property {number[] | null} palette  PALETTEENTRY dwords for an 8-bit surface.
+ * @property {ArrayLike<number> | null} palette  PALETTEENTRY dwords for an 8-bit surface.
  * @property {string} [label]   What the surface is, for the record of what was shown.
  * @property {() => unknown} [prepare]  Brings the pixels up to date, called once a
  *     burst is flushed and just before they are read: a composed screen is
@@ -95,12 +95,12 @@ let wide565 = new Uint32Array(0);
 
 /** An 8-bit row's palette as B, G, R, A words, and the entries it was made from. */
 const palettes = { words: new Uint32Array(256), from: /** @type {number[]} */ ([]),
-    /** @type {readonly number[] | null} */ of: null };
+    /** @type {ArrayLike<number> | null} */ of: null };
 
 /** What a row with no palette shows: black. */
 const NO_PALETTE = new Uint32Array(256).fill(0xff000000);
 
-/** @param {readonly number[] | null} palette */
+/** @param {ArrayLike<number> | null} palette */
 const paletteWords = palette=>{
     if (palette === null)
     {
@@ -131,7 +131,7 @@ const paletteWords = palette=>{
  * is what makes a B, G, R, A word and a guest pixel the same bytes.
  *
  * @param {Uint8Array} row @param {number} width @param {number} bitCount
- * @param {number[] | null} palette @param {Uint8Array} out
+ * @param {ArrayLike<number> | null} palette @param {Uint8Array} out
  * @param {number} inAt  the row's first byte, in its buffer
  * @param {number} toAt  the target's first word, in its buffer
  */
@@ -186,7 +186,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
  * @param {Uint8Array} row      The row's bytes from guest memory.
  * @param {number} width
  * @param {number} bitCount
- * @param {number[] | null} palette
+ * @param {ArrayLike<number> | null} palette
  * @param {Uint8Array} out      `width * 4` bytes.
  * @param {number} [rowAt]      Where the row starts in `row`, and the pixels in
  * @param {number} [outAt]      `out`: a surface is read and written a row at a

@@ -18,6 +18,20 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32'],
         wide: true,
     },
+    take: {
+        convention: 'stdcall',
+        params: ['u32'],
+        returns: 'u32',
+        uses: ['u32', 'compareExchange'],
+        wide: true,
+    },
+    tally: {
+        convention: 'stdcall',
+        params: ['u32'],
+        returns: 'u32',
+        uses: ['u32', 'compareExchange'],
+        wide: true,
+    },
     reserve: {
         convention: 'stdcall',
         params: ['u32', 'u32'],

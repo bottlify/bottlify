@@ -87,7 +87,7 @@ const VIEW_SHAPE = Object.freeze({
  * @property {(resource: any, holder: object) => void} retain  an object over the resource
  *     is there: what the GPU keeps of it stays until it lets go
  * @property {(resource: any, holder: object) => void} letGo
- * @property {(resource: any) => number} [addStorage]
+ * @property {(resource: any, count: number, stride: number) => number} [addStorages]
  * @property {(resource: any, base: number, discard: boolean, noOverwrite: boolean) => void}
  *     [unmapStorage]
  */
@@ -262,15 +262,16 @@ class Resource extends ComObject {
     }
 
     /**
-     * Another storage in guest memory for a buffer whose bytes live there,
+     * More storages in guest memory for a buffer whose bytes live there,
      * which the guest's map moves the buffer onto for a DISCARD while the
      * device's command ring still holds the unmap of the one before
      * (`seam/d3d10-inguest.js`). Not Direct3D's: the seam's.
      *
-     * @returns {number} its address, or 0 for none
+     * @param {number} count @param {number} stride  the bytes from one to the next
+     * @returns {number} the first's address, or 0 for none
      */
-    AddStorage(){
-        return this.#isBuffer ? this.#options.storage.addStorage?.(this) ?? 0 : 0;
+    AddStorages(count, stride){
+        return this.#isBuffer ? this.#options.storage.addStorages?.(this, count, stride) ?? 0 : 0;
     }
 
     /**

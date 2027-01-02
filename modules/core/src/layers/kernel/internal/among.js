@@ -158,6 +158,8 @@ export function createAmong(how){
             tellBeside();
             return kernel().waits_for(block, thread.seat.place, visitor.seat.place) === 1;
         },
+        /** The place of the one that does, or 0. */
+        stays: ()=>(words[AMONG.STAYING] === GONE ? 0 : words[AMONG.STAYING]),
         /** The one that does, or null. */
         staying: ()=>named(words[AMONG.STAYING]),
         nobodyStays(){

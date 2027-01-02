@@ -89,9 +89,11 @@ const ERROR_NOT_OWNER = 288;
 const ERROR_INVALID_PARAMETER = 87;
 /** The calls whose answer is known where somebody waits for the object, so that one made on
  * another executor is left for the process to do and not waited for (`HostFunction.posted`).
- * @type {Record<string, 'semaphore' | 'event' | 'mutex' | 'wait' | 'waitSet'>} */
+ * @type {Record<string, 'semaphore' | 'event' | 'mutex' | 'wait' | 'waitSet' | 'waitEx'
+ *     | 'waitSetEx'>} */
 const POSTED = Object.freeze({ ReleaseSemaphore: 'semaphore', SetEvent: 'event',
-    ReleaseMutex: 'mutex', WaitForSingleObject: 'wait', WaitForMultipleObjects: 'waitSet' });
+    ReleaseMutex: 'mutex', WaitForSingleObject: 'wait', WaitForMultipleObjects: 'waitSet',
+    WaitForSingleObjectEx: 'waitEx', WaitForMultipleObjectsEx: 'waitSetEx' });
 /** ReleaseSemaphore past the semaphore's maximum. */
 const ERROR_TOO_MANY_POSTS = 298;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
@@ -943,18 +945,6 @@ export function createThreadingFunctions(host){
     const placeRoutine = (name, entry, builder)=>{
         const given = entry ?? /** @type {any} */ (table)[name];
         const words = placedTable();
-        // Its declaration with it: what a dword is taken as is decided by that alone.
-        const trap = builder.register(`KERNEL32.dll!${name}`, {
-            ...given,
-            posted: words !== null && POSTED[name] ? { kind: POSTED[name], handles: words }
-                : undefined,
-            /** @param {number[]} args */
-            handler: args=>{
-                words !== null && host.refusals?.note(name, args, words);
-                return given.handler(args);
-            },
-        });
-        const allocateCode = host.allocateCode ?? host.allocate;
         const alertable = name.endsWith('Ex');
         if (alertable && words !== null && queuedWord === 0 && host.queuedWord)
         {
@@ -964,6 +954,18 @@ export function createThreadingFunctions(host){
                 host.queuedWord(queuedWord);
             }
         }
+        // Its declaration with it: what a dword is taken as is decided by that alone.
+        const trap = builder.register(`KERNEL32.dll!${name}`, {
+            ...given,
+            posted: words !== null && POSTED[name] && (!alertable || queuedWord !== 0)
+                ? { kind: POSTED[name], handles: words, queued: queuedWord } : undefined,
+            /** @param {number[]} args */
+            handler: args=>{
+                words !== null && host.refusals?.note(name, args, words);
+                return given.handler(args);
+            },
+        });
+        const allocateCode = host.allocateCode ?? host.allocate;
         const at = words === null || !allocateCode || alertable && queuedWord === 0 ? trap
             : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
                 { allocateCode, guest }, { HANDLE_WORDS: words,
