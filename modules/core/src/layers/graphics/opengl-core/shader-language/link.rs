@@ -993,6 +993,7 @@ impl Program {
             let name = format!("{}", symbol.name);
             // How much of its first value the leaves before have.
             let mut given = 0;
+            let first = symbol.initializer.as_ref().and_then(|made| made.leaves());
             leaves(name, &symbol.ty, &mut Vec::new(), &mut |base, path, ty, size, array| {
                 let uniform = uniforms.len();
                 let sampler = samplers.len() as u32;
@@ -1022,9 +1023,7 @@ impl Program {
                     }
                     _ => (),
                 }
-                if let Some(all) =
-                    symbol.initializer.as_ref().and_then(|made| made.constant.as_ref())
-                {
+                if let Some(all) = &first {
                     let float = matches!(ty.base(), Some(Base::Float | Base::Double));
                     let own = all.iter().skip(given).take((element * size) as usize);
                     given += (element * size) as usize;
