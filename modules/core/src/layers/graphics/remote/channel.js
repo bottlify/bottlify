@@ -1061,6 +1061,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
         },
 
         recorded: soon,
+        readsRings: true,
 
         /** @param {string} detail */
         lost: detail=>on.divergence?.('graphics', detail, 'loss'),

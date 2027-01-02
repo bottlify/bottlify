@@ -10,8 +10,8 @@
  * program writes the next round meanwhile, as far as the worker is in the one before; where that is
  * not far enough its call is the host's, as with any full ring, and nobody waits.
  *
- * `compare`: the runs go as copies as ever, and the worker compares each with the ring. `place`: no
- * copy goes, and the worker plays the ring.
+ * `place`, as a run has it: no copy goes, and the worker plays the ring. `compare`: the runs go as
+ * copies, and the worker compares each with the ring. `copy`: the worker reads no ring.
  */
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
@@ -62,9 +62,13 @@ export const ringReads = {
             : null;
     },
 };
-/** @param {string | undefined} asked  `graphics.ringReads` of the run's options */
-export const readRings = asked=>{
-    ringReads.on = (asked === 'compare' || asked === 'place') && mayWait();
+/**
+ * A run's are played in place, unless it asks for the copies.
+ *
+ * @param {'compare' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its options
+ */
+export const readRings = (asked = 'place')=>{
+    ringReads.on = asked !== 'copy' && mayWait();
     ringReads.place = asked === 'place' && ringReads.on;
 };
 

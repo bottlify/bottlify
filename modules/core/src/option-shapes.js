@@ -169,7 +169,7 @@ const SHAPE = {
         guestTraps: 'array',
         worker: '*',
         givenLocks: 'boolean',
-        ringReads: '"compare"|"place"',
+        ringReads: '"compare"|"copy"|"place"',
         lockTouches: 'boolean',
         driverRules: '"current"|"legacy"',
         display: ['object', {
