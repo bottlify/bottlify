@@ -5320,8 +5320,8 @@ test('ARB texts are taken and refused alike, right ones and ones with a word wro
         vertex && lines.push('ADDRESS a0', 'ARL a0.x , c.y');
         const source = scalar=>{
             const from = one(['r0', 's', 'c', 'p', 'm[2]', 'n[1]', 'in0', '{ 1 , 2 }',
-                'program.env[7]', `state.${one(state)}`, ...vertex ? ['m[a0.x + 1]', 'vertex.normal']
-                    : ['fragment.color', 'fragment.position']]);
+                'program.env[7]', `state.${one(state)}`, ...vertex
+                    ? ['m[a0.x + 1]', 'vertex.normal'] : ['fragment.color', 'fragment.position']]);
             return `${one(['', '', '- ', '+ '])}${from}${scalar ? one(['.x', '.w', '.y'])
                 : one(['', '', '.x', '.wzyx', '.xxyy'])}`;
         };
@@ -5338,8 +5338,8 @@ test('ARB texts are taken and refused alike, right ones and ones with a word wro
         return `${vertex ? '!!ARBvp1.0' : '!!ARBfp1.0'}\n${lines.join(' ;\n')} ;\nEND`;
     };
     const words = ['r0', ',', ';', '.x', '5', 'c', '{', '}', '-', 'MOV', 'result.color',
-        'TEMP', 'END', 'a0.x', 'fragment.color', 'vertex.position', '2D', '0.5', '[', ']', '.xy', '#',
-        'OPTION'];
+        'TEMP', 'END', 'a0.x', 'fragment.color', 'vertex.position', '2D', '0.5', '[', ']', '.xy',
+        '#', 'OPTION'];
     let [taken, refused] = [0, 0];
     for (let k = 0; k < 1200; k++)
     {

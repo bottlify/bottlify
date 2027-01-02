@@ -1379,10 +1379,8 @@ export function createRustRoot(given, module, createDevice, local){
             glBlitFramebuffer(...args){
                 wasm.blit_frame(state, ...args);
             },
-            /** @param {any} target */
-            glGenerateMipmap(target){
-                wasm.mipmap(state, target, false) || leftOut('glGenerateMipmap');
-            },
+            glGenerateMipmap: (/** @type {any} */ target)=>
+                void (wasm.mipmap(state, target, false) || leftOut('glGenerateMipmap')),
             /** @param {any} target @param {any} point @param {any} id @param {any} level */
             glFramebufferTexture(target, point, id, level){
                 wasm.attach_level(state, target, point, id, level, 0, true, false);
@@ -1688,10 +1686,8 @@ export function createRustRoot(given, module, createDevice, local){
                 wasm.invalidate_attachments(state, name, count, address, ids.length,
                     box?.width ?? 0, box?.height ?? 0);
             },
-            /** @param {any} name */
-            glGenerateTextureMipmap(name){
-                wasm.mipmap(state, name, true) || leftOut('glGenerateTextureMipmap');
-            },
+            glGenerateTextureMipmap: (/** @type {any} */ name)=>
+                void (wasm.mipmap(state, name, true) || leftOut('glGenerateTextureMipmap')),
             glGenFramebuffers: targetNames(false, false),
             glCreateFramebuffers: targetNames(false, true),
             glDeleteFramebuffers: (/** @type {any} */ ids)=>objectList(deleteFrames, ids),

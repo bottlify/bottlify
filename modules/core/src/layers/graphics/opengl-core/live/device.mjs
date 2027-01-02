@@ -40,8 +40,6 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
-/** What stands for the table of a pipeline that could not be made (renderer.rs). */
-const LOST = 1;
 const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
@@ -1506,7 +1504,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         }
         catch (e){
             services.divergence?.(`what a shader is for is not drawn: ${e}`, 'loss');
-            return LOST;
+            // Where its table would be (renderer.rs LOST).
+            return 1;
         }
     }
     /** A compute program's pipeline, among those of draws. @param {number} id */
