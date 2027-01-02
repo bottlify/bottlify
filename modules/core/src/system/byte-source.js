@@ -25,6 +25,10 @@ export class GuestSpan {
         this.length = length;
         this.within = within;
         this.place = place;
+        /** What tells another thread where it lies, for a run of a ring that one reads too.
+         * @type {{ lies: () => number, recorded: (write: (at: number, marks: number, from: number,
+         *     to: number) => void, by: any) => void } | null} */
+        this.hand = null;
     }
 
     /**

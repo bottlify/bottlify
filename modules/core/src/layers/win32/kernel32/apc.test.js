@@ -65,6 +65,7 @@ function machine(/** @type {4 | 8} */ width = 4){
                 entering = false;
             }
         },
+        rouse(){},
         /** @param {any} thread @param {number} result */
         alert: (thread, result)=>{
             if (thread.state !== 'blocked' || !thread.alertable)

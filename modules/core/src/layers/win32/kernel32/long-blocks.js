@@ -13,6 +13,7 @@
  * is in its row, and told to the allocator before anyone asks it of the block.
  */
 
+import { hostWhole } from '../../../system/host-clock.js';
 import { BLOCK, BUSY, GIVEN, HEAP_OF, KINDS, KINDS_OF_SIXTEEN, LEAST, LIVE, MOST, PLACE_BYTES,
     ROOM, ROW_BYTES, SETS, SET_BYTES, SHELF_BYTES, SHELVES, SIZE_SHIFT, STATE, WAYS, kindOf,
     placesOf, rowOf } from './long-blocks-guest.js';
@@ -43,7 +44,7 @@ const PLACES = placesOfShelves();
  *     heaps: () => Iterable<number>, now?: () => number }} options
  *     heaps: every heap that has shelves
  */
-export function createLongBlocks({ allocator, memory, heaps, now = ()=>performance.now() }){
+export function createLongBlocks({ allocator, memory, heaps, now = hostWhole }){
     /** Where the rows are, 0 until the guest's routines are placed. */
     let rows = 0;
     /** Where they end: kept, as an address past 1 GiB is an object each time it is added up. */

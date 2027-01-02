@@ -15,6 +15,7 @@ import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/ring-trace.js';
 import { noIndexReads } from './d3d8/drawn.js';
 import { bufferRulesPlay } from './seam/buffer-rules.js';
+import { readRings, ringReads } from './remote/ring-reads.js';
 import { ringPlay } from './seam/ring-tally.js';
 import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
@@ -459,6 +460,7 @@ export function createGraphicsModule(){
          * @returns {Promise<any>}
          */
         async create(config, host){
+            readRings(config?.ringReads);
             // The bottle's own graphics API, when it names one: its roots and
             // libraries alone are built. Refused before anything else if unknown.
             const choice = graphicsChoice(config?.choice);
@@ -2299,6 +2301,8 @@ export function createGraphicsModule(){
                     // How much of Direct3D 8's and 9's rings the engine's device was spared.
                     ringWalk: worker ? worker.ringWalk : 'none: no graphics worker',
                     ringNames: instance.seam.ringNames(),
+                    ringReads: ringReads.line(worker?.lentReads?.dynamic),
+                    ringCheck: worker?.ringCheck ?? null,
                     // While asked for (`bufferRules`).
                     bufferRules: bufferRulesPlay(undefined).join('\n') || null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
