@@ -1062,10 +1062,14 @@ All slots and scalar operands are i32. Pass zero for unused fields.
 
 ### Placement, roots and references
 
-- `dd_bytes(rows)` accepts 1..4096 object rows. `dd_open(head, bytes, rows, width,
+- `dd_grow(head, at)` takes a piece of `dd_piece()` bytes at word `at` into the table: 64
+  rows more, up to 4096, where a creation said E_OUTOFMEMORY. Rows never move. `dd_whole`
+  tells a test whether every row, count and link is as the calls leave it; a call itself
+  looks at the placement's mark alone.
+- `dd_bytes(rows)` accepts 1..4096 object rows, rounded up to pieces of 64. `dd_open(head, bytes, rows, width,
   hostLo, hostHi, guestLo, guestHi, sizeLo, sizeHi)` takes a fresh placement. Layout
-  0x44440002 adds a footer of 1 + 2 × capacity words to the original 12-word
-  header and 532 words per row. The original rows include locks and gamma for a
+  0x44440003 has a header of 77 words, which names the pieces, and a piece 64 rows of
+  532 words with two words more of each after them. The original rows include locks and gamma for a
   surface, both palette representations for a palette, or the clip list for a clipper.
   A surface holds the low and high base at words 26..27, byte length at 28 and
   exclusive end at 530..531. The three must agree before a call uses the row.

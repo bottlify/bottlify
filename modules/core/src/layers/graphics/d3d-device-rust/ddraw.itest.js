@@ -42,6 +42,9 @@ const LIST = 509;
 const DATA = 1027;
 const WORK = 49155;
 const FIRST = 4099;
+/** Where the table's rows begin, and how many there are in a piece of it. */
+const FIRST_ROW = 77;
+const PIECE = 64;
 const SYS = dd.DDSCAPS_OFFSCREENPLAIN | dd.DDSCAPS_SYSTEMMEMORY;
 const SIZED = dd.DDSD_CAPS | dd.DDSD_WIDTH | dd.DDSD_HEIGHT;
 const EXCLUSIVE = dd.DDSCL_EXCLUSIVE | dd.DDSCL_FULLSCREEN;
@@ -247,6 +250,7 @@ class Pair {
         const before = this.ram.slice();
         assert.equal(create() >>> 0, 0);
         const id = this.word();
+        assert.equal(this.w.dd_whole(this.h), 1);
         bufferPort(before).set32(OUT, id);
         assert.deepEqual(this.ram, before);
         const image = { id, js };
@@ -311,6 +315,7 @@ class Pair {
     /** @param {Image} image */
     drop({ id, js }){
         assert.equal(this.ref(id, 2), js.release());
+        assert.equal(this.w.dd_whole(this.h), 1);
     }
 }
 
@@ -375,14 +380,14 @@ function creations(p){
     p.refuse(ALL, ()=>p.ref(good.id));
     p.arena[0] ^= 1;
     // Both halves of the base must agree with the end of the original grant.
-    const base = (12 + good.id % 4096 * 532 + 26) * 4;
+    const base = (FIRST_ROW + good.id % 4096 * 532 + 26) * 4;
     for (const byte of [base, base + 4])
     {
         p.arena[byte] ^= 1;
-        p.refuse(ALL, ()=>w.dd_blt(h, good.id, 0, 7, 0, dd.DDBLT_COLORFILL, 0, 0,
-            ...NONE, ...NONE, ...p.span(FX), 0, ALL, ...NONE));
+        assert.equal(w.dd_whole(h), 0);
         p.arena[byte] ^= 1;
     }
+    assert.equal(w.dd_whole(h), 1);
     p.drop(good);
 }
 
@@ -1132,16 +1137,39 @@ function pixels(p){
 /** @param {Pair} p */
 function capacity(p){
     p.level(EXCLUSIVE);
-    const chain = { flags: dd.DDSD_CAPS | dd.DDSD_BACKBUFFERCOUNT, backBufferCount: 2,
+    const live = [];
+    const one = shape(RGB, 1, 1);
+    // The root has a row of its own.
+    while (live.length < PIECE - 2)
+    {
+        live.push(p.make(one));
+    }
+    const chain = { flags: dd.DDSD_CAPS | dd.DDSD_BACKBUFFERCOUNT, backBufferCount: 1,
         caps: dd.DDSCAPS_PRIMARYSURFACE | dd.DDSCAPS_FLIP | dd.DDSCAPS_COMPLEX };
-    const other = p.make(shape(RGB));
     p.descriptor(chain, 7);
     p.refuse(dd.DDERR_OUTOFMEMORY, ()=>p.w.dd_create(p.h, p.root, 7, 0, 0,
         ...p.span(ARG), ...p.span(p.offset), ...p.span(OUT)));
-    p.drop(other);
+    p.engine.grow();
+    // One in either piece.
     const front = p.make(chain, 7, true);
-    p.refuse(BAD, ()=>p.ref(other.id));
-    p.drop(front);
+    live.push(front);
+    while (live.length < PIECE * 2 - 2)
+    {
+        live.push(p.make(one));
+    }
+    p.refuse(dd.DDERR_OUTOFMEMORY, ()=>{
+        p.descriptor(one, 7);
+        return p.w.dd_create(p.h, p.root, 7, 0, 0, ...p.span(ARG), ...p.span(p.offset),
+            ...p.span(OUT));
+    });
+    live.forEach(image=>p.check(image));
+    const pick = random(77);
+    while (live.length > 0)
+    {
+        const [gone] = live.splice(pick(live.length), 1);
+        p.drop(gone);
+        p.refuse(BAD, ()=>p.ref(gone.id));
+    }
     assert.equal(p.rootCall(6), 0);
     assert.equal(p.word(), 0);
 }
@@ -1183,11 +1211,10 @@ function overlapping(p){
     p.check(a);
     // A corrupted sign can keep exactly the same byte count.
     const arena = bufferPort(p.arena);
-    const stride = (12 + a.id % 4096 * 532 + 25) * 4;
+    const stride = (FIRST_ROW + a.id % 4096 * 532 + 25) * 4;
     assert.equal(arena.u32(stride), 36);
     arena.set32(stride, -36);
-    p.refuse(ALL, ()=>p.w.dd_blt(p.h, a.id, 0, 7, 0, dd.DDBLT_COLORFILL, 0, 0,
-        ...NONE, ...NONE, ...p.span(FX), 0, ALL, ...NONE));
+    assert.equal(p.w.dd_whole(p.h), 0);
     arena.set32(stride, 36);
     p.drop(a);
     p.drop(b);

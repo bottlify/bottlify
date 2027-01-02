@@ -10325,7 +10325,7 @@ mod direct_draw {
         NEED_BYTES, OK, OUT_OF_MEMORY as FULL, PALETTED7, UNSUPPORTED, WRONG_LAYOUT};
     use core::ptr::{copy, copy_nonoverlapping, read_unaligned, write_unaligned};
 
-    const MAGIC: u32 = 0x4444_0002;
+    const MAGIC: u32 = 0x4444_0003;
     const PINS: u32 = 8; // Surface count groups start at one.
     const MAX_ID: u32 = super::OBJECT_BIT - 1;
     const COUNT: u32 = 1;
@@ -10336,9 +10336,16 @@ mod direct_draw {
     const GUEST: u32 = 7;
     const RANGE: u32 = 9;
     const SIZE: u32 = 11;
-    const HEADER: u32 = 12;
+    /// Where each piece of the table lies, by word, and the device joined to it (`join7`).
+    const PIECES: u32 = 12;
+    const FOOT: u32 = PIECES + LIMIT / PIECE;
+    const HEADER: u32 = FOOT + 1;
     const ROW: u32 = 532;
     const LIMIT: u32 = 4096;
+    /// Rows come by so many, and after them two words of each for the device joined: a row never
+    /// moves, as others name it by its place.
+    const PIECE: u32 = 64;
+    const PIECE_WORDS: u32 = PIECE * (ROW + 2);
     const KIND: u32 = 1;
     const ROOT: u32 = 1;
     const SURFACE: u32 = 2;
@@ -10441,7 +10448,27 @@ mod direct_draw {
 
     #[no_mangle]
     pub extern "C" fn dd_bytes(count: u32) -> u32 {
-        if count == 0 || count > LIMIT { 0 } else { (HEADER + 1 + count * (ROW + 2)) * 4 }
+        if count == 0 || count > LIMIT { 0 }
+        else { (HEADER + count.div_ceil(PIECE) * PIECE_WORDS) * 4 }
+    }
+
+    /// What one more piece of the table takes, in bytes.
+    #[no_mangle]
+    pub extern "C" fn dd_piece() -> u32 { PIECE_WORDS * 4 }
+
+    /// Takes the piece at word `at` into the table: room for `PIECE` objects more.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_grow(h: u32, at: u32) -> u32 {
+        if !valid(h) { return WRONG_LAYOUT; }
+        if !fits(at, PIECE_WORDS) || span(h, at as u64 * 4, u32::MAX, PIECE_WORDS * 4, false) != OK {
+            return BAD;
+        }
+        let have = get(h + COUNT);
+        if have == LIMIT { return FULL; }
+        clear(at, PIECE_WORDS);
+        put(h + PIECES + have / PIECE, at);
+        put(h + COUNT, have + PIECE);
+        OK
     }
 
     #[no_mangle]
@@ -10455,7 +10482,8 @@ mod direct_draw {
         }
         clear(h, bytes / 4);
         put(h, MAGIC);
-        put(h + COUNT, count);
+        for i in 0..count.div_ceil(PIECE) { put(h + PIECES + i, h + HEADER + i * PIECE_WORDS); }
+        put(h + COUNT, count.div_ceil(PIECE) * PIECE);
         put(h + WIDTH, width);
         put(h + HOST, hl);
         put(h + HOST + 1, hh);
@@ -10471,12 +10499,28 @@ mod direct_draw {
 
     fn surface_version(v: u32) -> bool { v == 3 || version(v) }
 
-    fn row(h: u32, index: u32) -> u32 { h + HEADER + index * ROW }
-
-    unsafe fn end(h: u32) -> u32 { row(h, get(h + USED)) }
+    unsafe fn row(h: u32, index: u32) -> u32 {
+        get(h + PIECES + index / PIECE) + index % PIECE * ROW
+    }
 
     unsafe fn link(h: u32, p: u32, kind: u32) -> bool {
-        p >= row(h, 0) && p < end(h) && (p - row(h, 0)) % ROW == 0 && get(p + KIND) == kind
+        for i in 0..get(h + COUNT) / PIECE {
+            let at = p.wrapping_sub(row(h, i * PIECE));
+            if at < PIECE * ROW {
+                return at % ROW == 0 && i * PIECE + at / ROW < get(h + USED)
+                    && get(p + KIND) == kind;
+            }
+        }
+        false
+    }
+
+    /// Whether `size` bytes at `at` lie in none of the table's pieces.
+    unsafe fn apart(h: u32, at: u64, size: u32) -> bool {
+        if overlaps(at, size, h as u64 * 4, get(h + SIZE)) { return false; }
+        for i in 0..get(h + COUNT) / PIECE {
+            if overlaps(at, size, row(h, i * PIECE) as u64 * 4, PIECE_WORDS * 4) { return false; }
+        }
+        true
     }
 
     unsafe fn find(h: u32, id: u32, kind: u32) -> u32 {
@@ -10505,7 +10549,7 @@ mod direct_draw {
             || super::dd_queued(get(footer(h)), i)) { i += 1; }
         let p = row(h, i);
         clear(p, ROW);
-        clear(extra(h, p), 2);
+        clear(extra_at(h, i), 2);
         put(h + SERIAL, get(h + SERIAL) + 1);
         put(h + USED, get(h + USED).max(i + 1));
         put(p, get(h + SERIAL) * LIMIT + i);
@@ -10521,7 +10565,7 @@ mod direct_draw {
 
     unsafe fn outside(h: u32, at: u64, size: u32) -> bool {
         at != 0 && at.checked_add(size as u64).is_some_and(|past| past <= memory_bytes())
-            && !overlaps(at, size, h as u64 * 4, dd_bytes(get(h + COUNT)))
+            && apart(h, at, size)
             && device_free(get(footer(h)), at, size)
     }
 
@@ -11110,11 +11154,13 @@ mod direct_draw {
         OK
     }
 
-    unsafe fn footer(h: u32) -> u32 { row(h, get(h + COUNT)) }
+    unsafe fn footer(h: u32) -> u32 { h + FOOT }
 
-    unsafe fn extra(h: u32, p: u32) -> u32 {
-        footer(h) + 1 + 2 * ((p - row(h, 0)) / ROW)
+    unsafe fn extra_at(h: u32, index: u32) -> u32 {
+        get(h + PIECES + index / PIECE) + PIECE * ROW + index % PIECE * 2
     }
+
+    unsafe fn extra(h: u32, p: u32) -> u32 { extra_at(h, get(p) % LIMIT) }
 
     unsafe fn device_free(d: u32, at: u64, size: u32) -> bool {
         d == 0 || (!overlaps(at, size, d as u64 * 4, get(d + super::WORDS) * 4)
@@ -11122,8 +11168,7 @@ mod direct_draw {
     }
 
     pub(super) unsafe fn free(h: u32, at: u64, past: u64) -> bool {
-        let start = h as u64 * 4;
-        if at < start + get(h + SIZE) as u64 && past > start { return false; }
+        if !apart(h, at, (past - at).min(u32::MAX as u64) as u32) { return false; }
         for i in 0..get(h + USED) {
             let p = row(h, i);
             if get(p + KIND) == SURFACE && at < pair(p + PAST) && past > pair(p + BASE) {
@@ -11165,11 +11210,19 @@ mod direct_draw {
         OK
     }
 
-    unsafe fn valid(h: u32) -> bool {
-        if !fits(h, HEADER) || get(h) != MAGIC { return false; }
-        let size = dd_bytes(get(h + COUNT));
-        if size == 0 || get(h + SIZE) != size || !fits(h, size / 4)
-            || get(h + USED) > get(h + COUNT)
+    unsafe fn valid(h: u32) -> bool { fits(h, HEADER) && get(h) == MAGIC }
+
+    /// Whether the table is as its own calls leave it: every row, count and link. A test's, as it
+    /// goes over each object for each.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_whole(h: u32) -> u32 { whole(h) as u32 }
+
+    unsafe fn whole(h: u32) -> bool {
+        if !valid(h) { return false; }
+        let (size, count) = (get(h + SIZE), get(h + COUNT));
+        if count == 0 || count % PIECE != 0 || count > LIMIT || !fits(h, size / 4)
+            || (0..count / PIECE).any(|i| !fits(row(h, i * PIECE), PIECE_WORDS))
+            || get(h + USED) > count
             || get(h + SERIAL) > u32::MAX / LIMIT
             || !valid_guest(h, size, get(h + WIDTH), pair(h + HOST), pair(h + GUEST),
                 pair(h + RANGE)) { return false; }

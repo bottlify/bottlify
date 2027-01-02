@@ -11,7 +11,8 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
 /** @typedef {[head: number, id: number, op: number]} Call */
 /** @typedef {(...args: [...Call, a: number, b: number, c: number, d: number,
  *     ...Span]) => number} Method */
-/** @typedef {{ dd_bytes: (rows: number) => number,
+/** @typedef {{ dd_bytes: (rows: number) => number, dd_piece: () => number,
+ *     dd_grow: (head: number, at: number) => number, dd_whole: (head: number) => number,
  *     dd_open: (head: number, bytes: number, rows: number, width: number,
  *     hl: number, hh: number, gl: number, gh: number, sl: number, sh: number) => number,
  *     dd_root: Method, dd_surface: Method,
@@ -60,6 +61,8 @@ export function createDirectDrawState(run, { rows, pointerSize, guestRange }){
         run.give(at);
         throw new Error('DirectDraw placement refused');
     }
+    /** The pieces the table grew by, as bytes. @type {number[]} */
+    const pieces = [];
     // cold: one placement and its raw wasm exports for this process.
     return {
         native,
@@ -67,10 +70,23 @@ export function createDirectDrawState(run, { rows, pointerSize, guestRange }){
         get head(){
             return head;
         },
+        /** Room for 64 objects more, where a call said there is none: false where the table is
+         * at its most. The memory's own refusal is thrown. */
+        grow(){
+            const piece = run.place(native.dd_piece(), { name: 'ddraw' });
+            if (native.dd_grow(head, piece / 4) !== 0)
+            {
+                run.give(piece);
+                return false;
+            }
+            pieces.push(piece);
+            return true;
+        },
         dispose(){
             if (head)
             {
                 head = 0;
+                pieces.forEach(piece=>run.give(piece)); // cold: as above.
                 run.give(at);
             }
         },
