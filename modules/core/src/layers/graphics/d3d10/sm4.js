@@ -272,6 +272,7 @@ export const OPERAND = Object.freeze({
     NULL: 13,
     RASTERIZER: 14,
     OUTPUT_COVERAGE_MASK: 15,
+    STREAM: 16,
     // Shader Model 5: class linkage (fb#, ft#, fp#, this[#]), the
     // tessellation stages' own, then the rest.
     FUNCTION_BODY: 17,

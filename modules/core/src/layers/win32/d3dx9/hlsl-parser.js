@@ -38,14 +38,16 @@ import { HlslError, tokenize } from './hlsl-lexer.js';
  *
  * @typedef {Object} TypeRef
  * @property {'scalar' | 'vector' | 'matrix' | 'named' | 'void' | 'sampler' | 'texture'
- *     | 'string' | 'shader'} cls
+ *     | 'string' | 'shader' | 'stream'} cls
  * @property {'bool' | 'int' | 'uint' | 'half' | 'float' | 'double'} [scalar]
  * @property {number} [rows]
  * @property {number} [cols]
  * @property {string} [name]   The structure or typedef a `named` type names, or the keyword.
  * @property {'any' | '1d' | '2d' | '3d' | 'cube' | '1darray' | '2darray' | 'cubearray' | '2dms'
- *     | '2dmsarray' | 'buffer' | 'comparison'} [dim]   For a sampler or a texture.
- * @property {TypeRef} [elem]   What a Shader Model 4 texel holds: `Texture2D<uint4>`.
+ *     | '2dmsarray' | 'buffer' | 'comparison' | 'point' | 'line' | 'triangle'} [dim]   For a
+ *     sampler or a texture; of a geometry shader's stream, what its strips are of.
+ * @property {TypeRef} [elem]   What a Shader Model 4 texel holds: `Texture2D<uint4>`; a stream,
+ *     its vertex.
  * @property {number} [samples]   `Texture2DMS<float4, 4>`.
  * @property {boolean} [comparison]   SamplerComparisonState.
  * @property {Position} pos
@@ -245,6 +247,9 @@ const OBJECT_TYPES = new Map(/** @type {[string, [TypeRef['cls'], TypeRef['dim']
     ['Texture1DArray', ['texture', '1darray']], ['Texture2DArray', ['texture', '2darray']],
     ['TextureCubeArray', ['texture', 'cubearray']], ['Texture2DMS', ['texture', '2dms']],
     ['Texture2DMSArray', ['texture', '2dmsarray']], ['Buffer', ['texture', 'buffer']],
+    // What a geometry shader appends vertices to.
+    ['PointStream', ['stream', 'point']], ['LineStream', ['stream', 'line']],
+    ['TriangleStream', ['stream', 'triangle']],
     // Effect files write the Direct3D 9 texture capitalised as often as not.
     ['Texture', ['texture', 'any']],
 ]));
@@ -263,7 +268,7 @@ const MODIFIERS = new Set(['const', 'static', 'uniform', 'volatile', 'row_major'
 
 /** Modifiers that are also ordinary names unless a type follows. */
 const SOFT_MODIFIERS = new Set(['linear', 'centroid', 'nointerpolation', 'noperspective',
-    'sample']);
+    'sample', 'point', 'line', 'triangle', 'lineadj', 'triangleadj']);
 
 const BINARY_PRECEDENCE = new Map([
     ['||', 4], ['&&', 5], ['|', 6], ['^', 7], ['&', 8], ['==', 9], ['!=', 9], ['<', 10],
@@ -487,6 +492,12 @@ export function parse(source, file = 'memory'){
                     }
                     built.samples = samples.value;
                 }
+                expectPunct('>');
+            }
+            if (built.cls === 'stream')
+            {
+                expectPunct('<');
+                built.elem = parseType();
                 expectPunct('>');
             }
             return built;

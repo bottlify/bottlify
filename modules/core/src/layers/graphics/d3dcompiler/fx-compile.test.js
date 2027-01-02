@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compileEffect, isEffectProfile } from './fx-compile.js';
 import { ASSIGNMENT, FX_VERSION, parseEffect } from '../d3d10/effect.js';
-import { parseDxbc } from '../d3d10/dxbc.js';
+import { SHADER_KIND, parseDxbc } from '../d3d10/dxbc.js';
 
 /**
  * @param {string} source @param {string} [profile]
@@ -351,6 +351,20 @@ test('shaders: compiled in a pass, in a variable, in an array, with uniform argu
         assert.equal(effect.counts.inlineShaders, 2);
     });
 
+test('a pass compiles its geometry shader, the other stages of the file beside it', async()=>{
+    const effect = await effectOf([
+        'struct V { float4 p : SV_Position; };',
+        'V vs(float4 p : POSITION){ V o; o.p = p; return o; }',
+        '[maxvertexcount(1)] void gs(point V v[1], inout PointStream<V> s){ s.Append(v[0]); }',
+        'technique10 t { pass p { SetVertexShader(CompileShader(vs_4_0, vs()));',
+        '    SetGeometryShader(CompileShader(gs_4_0, gs())); } }',
+    ].join('\n'));
+    const [, geometry] = effect.techniques[0].passes[0].assignments;
+    assert.equal(written(geometry), '8[0]=shader');
+    const code = parseDxbc(/** @type {Uint8Array} */ (geometry.shader?.bytecode));
+    assert.equal(code?.shader?.kind, SHADER_KIND.GEOMETRY);
+});
+
 test('annotations: strings and numbers, on buffers, variables, objects, techniques, passes',
     async()=>{
         const effect = await effectOf([
@@ -431,11 +445,11 @@ test('what the effect compiler refuses, it says, and writes nothing', async()=>{
         'float f;',
         'technique10 t { pass p { SetBlendState(NULL, f, 0); } }',
     ].join('\n')), /'f': 1 values for a state that takes 4/);
-    // A geometry shader's program (and stream output) is not compiled here.
+    // Stream output is not compiled here, nor what is no geometry shader.
     assert.match(await refusal([
         'float4 vs(float4 p : POSITION) : SV_POSITION { return p; }',
         'technique10 t { pass p { SetGeometryShader(CompileShader(gs_4_0, vs())); } }',
-    ].join('\n')), /error X3506: 'gs_4_0'/);
+    ].join('\n')), /'vs': a geometry shader takes one primitive/);
     assert.match(await refusal([
         'float4 gs(float4 p : POSITION) : SV_POSITION { return p; }',
         'GeometryShader g = ConstructGSWithSO(CompileShader(gs_4_0, gs()), "SV_POSITION.x");',
