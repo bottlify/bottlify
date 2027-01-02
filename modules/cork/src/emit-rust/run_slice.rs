@@ -358,7 +358,7 @@ pub struct Slices {
     pending: u32,
     /// The memory's pages as the host last saw them.
     pages: u32,
-    /// Instructions till the counts of hot starts are to be halved.
+    /// Instructions, interpreted ones unless `by_ran`, till the counts of hot starts are to be halved.
     cool: i32,
     /// What ran and what was interpreted in whole slices here since the host read it.
     ran: u32,
@@ -387,6 +387,8 @@ pub struct Slices {
     epoch: u32,
     retired: u32,
     go: u32,
+    /// `cool` is of all that ran, and not of what was interpreted.
+    by_ran: u32,
 }
 
 #[repr(C)]
@@ -425,6 +427,8 @@ pub unsafe extern "C" fn run_slice(_head: u32, _thread: u32, asked: i32, out: *m
     crate::hot_starts::hotSlice();
     let words = &mut *places.words;
     let worked = *m.work;
+    let tier = m.starts.add(ENTERED_AT);
+    let entered = read_volatile(tier);
     words.left = asked;
     words.jumped = 0;
     words.looked = 0;
@@ -441,7 +445,9 @@ pub unsafe extern "C" fn run_slice(_head: u32, _thread: u32, asked: i32, out: *m
     }
     slices.ran = slices.ran.wrapping_add(words.ran);
     slices.interpreted = slices.interpreted.wrapping_add(words.interpreted);
-    slices.cool = slices.cool.saturating_sub_unsigned(words.ran);
+    slices.cool = slices.cool.saturating_sub_unsigned(if slices.by_ran != 0 { words.ran } else {
+        words.interpreted.wrapping_add(read_volatile(tier).wrapping_sub(entered))
+    });
     let at = *m.eip as u64;
     *out = words.ran;
     *out.add(1) = (*m.work).wrapping_sub(worked);
