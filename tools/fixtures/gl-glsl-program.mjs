@@ -81,11 +81,7 @@ export const OUT = { vs: 0, fs: 4, link: 8, framebuffer: 12, error: 16, projecti
 /** @param {string} text */
 const cstring = text=>[...new TextEncoder().encode(text), 0];
 
-/**
- * @param {string} [fragment]  its fragment shader in place of the one it is drawn by
- * @param {boolean} [splash]  whether it shows a picture before it has a shader, as games do
- */
-export function glslProgram(fragment = FS, splash = false){
+export function glslProgram(){
     /** @type {Record<string, number[]>} */
     const names = Object.fromEntries(PROCS.map(name=>[`n_${name}`, cstring(name)]));
     /** @type {Record<string, number[]>} */
@@ -110,7 +106,7 @@ export function glslProgram(fragment = FS, splash = false){
             out: new Array(OUT.SIZE).fill(0),
             hex: new Array(OUT.SIZE * 2).fill(0),
             vsText: cstring(VS),
-            fsText: cstring(fragment),
+            fsText: cstring(FS),
             vsPointer: [0, 0, 0, 0],
             fsPointer: [0, 0, 0, 0],
             names: [...cstring('vPosition'), ...cstring('vColor'), ...cstring('vTex')],
@@ -146,8 +142,6 @@ export function glslProgram(fragment = FS, splash = false){
                     ...storeEax(at(`p_${name}`)),
                     0x85, 0xc0, 0x75, 0x06, 0xff, 0x05, ...u32(out(OUT.procs)),
                 ]),
-                ...splash ? [...gl('glClear', [GL.COLOR_BUFFER_BIT]),
-                    ...push([mem('hdc')]), 0xff, 0x15, ...u32(iat('SwapBuffers'))] : [],
                 // The shaders, the program.
                 0xc7, 0x05, ...u32(at('vsPointer')), ...u32(at('vsText')),
                 0xc7, 0x05, ...u32(at('fsPointer')), ...u32(at('fsText')),

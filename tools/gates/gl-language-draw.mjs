@@ -11,7 +11,6 @@
  * maps `/src/`).
  */
 
-import { leftByRust } from '/src/layers/graphics/opengl/left-by-rust.js';
 import { createGlContext } from '/src/layers/graphics/opengl/context.js';
 import { createGpuRenderer } from '/src/layers/graphics/opengl/gpu.js';
 import { GL } from '/src/layers/graphics/opengl/constants.js';
@@ -78,9 +77,6 @@ const randomOf = seed=>{
  * @property {() => void} close
  */
 
-/** What of the program linked last Rust is said to leave undrawn. @type {string | null} */
-let left = null;
-
 /** @param {any} gpu @param {string[]} said @returns {Side} */
 function inJavaScript(gpu, said){
     const { scratches, holds, texelCache } = deviceRooms();
@@ -92,7 +88,6 @@ function inJavaScript(gpu, said){
         divergence }));
     /** @type {any} */
     const gl = createGlContext(/** @type {any} */ ({ run: glRun, holds, gpu: renderer,
-        linked: (/** @type {any} */ program)=>{ left = leftByRust(program); },
         memory: { guest: portOver(new Uint8Array(0x10000)) }, divergence }));
     return { gl,
         texels: (/** @type {Uint8Array} */ bytes)=>bytes,
@@ -263,6 +258,20 @@ function link(gl, c){
         gl.glAttachShader(program, shader);
         gl.glDeleteShader(shader);
     }
+    for (const [stage, { entry, words }] of Object.entries(c.binary ?? {}))
+    {
+        const shader = gl.glCreateShader({ vertex: GL.VERTEX_SHADER, geometry: GL.GEOMETRY_SHADER,
+            fragment: GL.FRAGMENT_SHADER }[stage]);
+        const bytes = new Uint8Array(Uint32Array.from(words).buffer);
+        gl.glShaderBinary([shader], GL.SHADER_BINARY_FORMAT_SPIR_V, bytes.length, bytes);
+        // The stage has some of the case's constants: what it has none of is an error.
+        const given = (c.constants ?? []).filter((/** @type {number[]} */ [id])=>
+            (id === 7 || id === 9) === (stage === 'fragment'));
+        gl.glSpecializeShader(shader, entry, given.map((/** @type {number[]} */ one)=>one[0]),
+            given.map((/** @type {number[]} */ one)=>one[1]));
+        gl.glAttachShader(program, shader);
+        gl.glDeleteShader(shader);
+    }
     gl.glBindAttribLocation(program, 0, 'position');
     c.captured?.names.length && gl.glTransformFeedbackVaryings(program, c.captured.names,
         c.captured.apart ? GL.SEPARATE_ATTRIBS : GL.INTERLEAVED_ATTRIBS);
@@ -291,7 +300,7 @@ function fill(gl, c, program){
             [GL.FLOAT_MAT2]: [2, 2], [GL.FLOAT_MAT3]: [3, 3],
             [GL.FLOAT_MAT4]: [4, 4], [GL.FLOAT_MAT2x3]: [2, 3], [GL.FLOAT_MAT4x2]: [4, 2] })[type]
             ?? [0, 0];
-        if (name === 'mvp')
+        if (name === 'mvp' || (c.binary && name === '_l2'))
         {
             gl.uniformMatrix(at, 1, 0, [0.75, 0.1, 0, 0, -0.1, 0.8, 0, 0, 0, 0, 1, 0, 0.1, 0,
                 0, 1], 4, 4);
@@ -811,7 +820,9 @@ function arraysDrawn({ gl, texels, listed }, program, of){
             GL.STATIC_DRAW);
         return { target, buffer, bytes: values.byteLength };
     });
-    const places = ['place', 'tinted', 'whole'].map(name=>gl.glGetAttribLocation(program, name));
+    // A module's input has its location for a name.
+    const places = [['place', '_a0'], ['tinted', '_a3'], ['whole']].map(names=>
+        Math.max(...names.map(name=>gl.glGetAttribLocation(program, name))));
     places.forEach((at, k)=>{
         if (at < 0)
         {
@@ -975,8 +986,9 @@ async function drawn(side, asked){
     fill(gl, c, program);
     const unbind = c.texture ? bindOwn(side, c.texture)
         : c.samples ? bindSamples(side, c.samples)
-            : c.blocks ? bindBlocks(side, program, c.blocks) : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
-                : c.depths ? bindDepths(side, c.depths) : null;
+            : c.blocks ? bindBlocks(side, program, c.blocks)
+                : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
+                    : c.depths ? bindDepths(side, c.depths) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ yes)=>
         (yes ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
@@ -1064,13 +1076,7 @@ export async function drawBoth(gpu, cases){
         /** @type {any[]} */
         const answers = [null, null];
         // What the Rust says it does not draw is not asked of the JavaScript, whose own way of it
-        // may take the page's device; who would have drawn it is.
-        left = null;
-        const { gl: asked } = sides[0];
-        const named = link(asked, c);
-        named !== null && asked.glDeleteProgram(named);
-        asked.glGetError();
-        const choice = left;
+        // may take the page's device.
         for (const k of [1, 0])
         {
             if (answers[1]?.said.length > 0 || (k === 0 && c.expected))
@@ -1086,7 +1092,7 @@ export async function drawBoth(gpu, cases){
             answers[k] = { ...answer, error: gl.glGetError(), said: said[k].splice(0),
                 refused: refused?.message ?? null };
         }
-        results.push([...answers, choice]);
+        results.push(answers);
     }
     sides.forEach(({ close })=>close());
     return results;

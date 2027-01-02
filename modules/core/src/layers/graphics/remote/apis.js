@@ -65,29 +65,13 @@ const ASKED = Object.freeze({ direct3d: ['d3d7', 'd3d8', 'd3d9'], direct3d9: ['d
 export const rustPartOf = (asked, api)=>(api !== 'd3d10' ? api : asked === 'direct3d10' ? WHOLE
     : asked === 'direct3d10-census' ? CENSUS : api);
 
-/** @typedef {import('../opengl/left-by-rust.js').GlslSeen} GlslSeen */
-/** @type {GlslSeen} */
-export const NO_GLSL = Object.freeze({ shaders: false, left: null });
-
 /**
  * Whether a process draws an API in Rust, of either width of pointer. A run that says nothing draws
- * all there is so but Direct3D 10 and 11, still being brought up, and OpenGL where a GLSL program
- * linked before the first draw has what Rust leaves undrawn (`opengl/left-by-rust.js`).
+ * all there is so but Direct3D 10 and 11, still being brought up.
  *
  * @param {RustAsked | undefined} asked  `graphics.rust`
- * @param {string} api @param {GlslSeen} [glsl]
+ * @param {string} api
  */
-export const drawnInRust = (asked, api, { left } = NO_GLSL)=>
-    Object.hasOwn(RUST_APIS, api)
-    && (asked === undefined ? api !== 'd3d10' && (api !== 'opengl' || left === null)
+export const drawnInRust = (asked, api)=>
+    Object.hasOwn(RUST_APIS, api) && (asked === undefined ? api !== 'd3d10'
         : asked === true || (asked !== false && ASKED[asked]?.includes(api) === true));
-
-/**
- * Why OpenGL is drawn by who draws it, for a report; nothing where the run chose by name.
- *
- * @param {RustAsked | undefined} asked @param {GlslSeen} glsl @returns {string}
- */
-export const whyDrawn = (asked, { shaders, left })=>(
-    asked !== undefined || (!shaders && left === null) ? ''
-        : left === null ? ', as no program it linked before it drew has what Rust leaves'
-            : `, as a program it linked has ${left}`);

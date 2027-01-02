@@ -269,7 +269,7 @@ fn lies_whole(ty: &Type) -> bool {
 }
 
 /// A number as the shortest text that reads back as it, in the form WGSL and JavaScript share.
-fn number(value: f64) -> String {
+pub(super) fn number(value: f64) -> String {
     let text = format!("{value:e}");
     let (mantissa, power) = text.split_once('e').unwrap_or((&text, "0"));
     let power: i32 = power.parse().unwrap_or(0);

@@ -14,10 +14,12 @@
  *
  * Both have the same text of a shader (`shader-language/gate.itest.js`): what this finds is in
  * what stands around it - attributes, uniforms, blocks, textures, varyings, state. A program
- * the Rust says it does not draw is counted by its reason and fails no run: the list of the
- * reasons is its `LEFT`, and one that is not there does. Exits 1 on any other difference.
+ * the Rust says it does not draw for what is bound (`BOUND`) is counted and fails no run. Exits 1
+ * on any other difference.
  */
 
+import { SPIRV_FIXTURES, spirvBytes } from
+    '../../modules/core/src/layers/graphics/opengl/spirv-fixtures.js';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { onGatePage, sound } from './gate-page.mjs';
@@ -35,11 +37,6 @@ const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shade
 const TOLERANCE = 2;
 /** What hangs on the texture bound, not on the program. */
 const BOUND = /a sampler reads a texture of other numbers than its own|its unit has no texture/;
-/** Why the renderer in Rust may say it does not draw a program. */
-const LEFT = [/is a \w+, whose textures are not drawn/, /an image of/,
-    BOUND, /ends where its buffer/,
-    /reads \d+ textures, more than/];
-
 const PLAIN_VERTEX = `#version 120
 void main() {
     gl_Position = gl_Vertex;
@@ -213,12 +210,34 @@ function blockCases(){
             .map((v, n)=>(n ? v : (v + count - 1) & 255))).flat(),
         fragment: `#version 140\n#extension GL_ARB_compatibility : enable
             flat in uvec4 first; ${Array.from({ length: count }, (_, k)=>
-        `layout(std140) uniform Own${k} { uvec4 v[1024]; } own${k};`).join('\n')}
+            `layout(std140) uniform Own${k} { uvec4 v[1024]; } own${k};`).join('\n')}
             void main() { int at = 768 + ${row}; uvec4 v = own${count - 1}.v[at];
             if (first != own0.v[1023]) v = uvec4(0u);
             ${Array.from({ length: count }, (_, k)=>`if (own${k}.v[at].x
             != (own0.v[at].x + ${k}u) % 256u) v = uvec4(0u);`).join(' ')}
             gl_FragColor = vec4(v) / 255.0; }` }));
+}
+
+/** Programs of SPIR-V (GL_ARB_gl_spirv), by the modules of the tests. @returns {Case[]} */
+function spirvCases(){
+    const of = (/** @type {string} */ name, /** @type {Record<string, [string, string?]>} */ stages,
+        /** @type {any} */ more = {})=>({ name: `SPIR-V: ${name}`, seed: 5,
+        arrays: { what: 'mode', mode: 4, count: 9 }, ...more,
+        binary: Object.fromEntries(Object.entries(stages).map(([stage, [fixture, entry]])=>
+            [stage, { entry: entry ?? 'main', words: [...new Uint32Array(Uint8Array.from(
+                spirvBytes(SPIRV_FIXTURES[fixture].binary)).buffer)] }])) });
+    const two = { vertex: ['twoEntries', 'vs'], fragment: ['twoEntries', 'fs'] };
+    return [
+        of('uniforms, a block and a texture', { vertex: ['vertex'], fragment: ['fragment'] }),
+        of('specialized', { vertex: ['vertex'], fragment: ['fragment'] },
+            { constants: [[3, 0x3f000000], [4, 1], [7, 2]] }),
+        of('two entries of a module', two), of('their colour specialized', two,
+            { constants: [[9, 0x3e800000]] }),
+        ...['textures', 'texturesOptimized'].map(fragment=>of(fragment,
+            { vertex: ['texturesVertex'], fragment: [fragment] })),
+        of('a geometry shader between', { vertex: ['texturesVertex'], geometry: ['geometry'],
+            fragment: ['twoEntries', 'fs'] }),
+    ];
 }
 
 /** A 1D array's layers and levels. @returns {Case[]} */
@@ -459,7 +478,8 @@ function computeCases(){
  *     patches?: { takes: number, culled?: boolean,
  *         outer?: number[], inner?: number[] },
  *     viewports?: { boxes?: boolean, ranges?: boolean }, layers?: 'array' | 'cube',
- *     blocks?: number, direct?: string, primitives?: string | null,
+ *     blocks?: number, binary?: Record<string, { entry: string, words: number[] }>,
+ *     constants?: [number, number][], direct?: string, primitives?: string | null,
  *     compute?: string, geometry?: string, byList?: boolean,
  *     written?: boolean, expected?: number[], listed?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
@@ -981,7 +1001,8 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases(), ...depthCases(), ...rowCases(), ...blockCases(), ...imageCases(),
+            ...storeCases(), ...depthCases(), ...rowCases(), ...blockCases(), ...spirvCases(),
+            ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases(), ...computeCases()],
         lists: listCases(), captured: capturedCases(), geometry: geometryCases(),
@@ -997,8 +1018,6 @@ async function main(){
         }
     }
     let failed = 0;
-    /** Programs given to the JavaScript that Rust draws. */
-    let careful = 0;
     await onGatePage([pageRunner], async call=>{
         for (const [set, cases] of Object.entries(sets))
         {
@@ -1011,22 +1030,13 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust, left] = c.expected ? [{ linked: true, pixels: c.expected,
+                    const [js, rust] = c.expected ? [{ linked: true, pixels: c.expected,
                         said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
                     // The JavaScript counts nothing of patches: a count is worked out by hand.
                     if (c.expected || c.evaluation)
                     {
                         js.primitives = c.primitives ?? rust.primitives;
                     }
-                    const lost = rust.said.some((/** @type {string} */ one)=>
-                        LEFT.some(re=>re.test(one) && !BOUND.test(one)));
-                    if (left === null && lost)
-                    {
-                        // The choice of who draws would have sent it to Rust (`left-by-rust.js`).
-                        failed++;
-                        console.log(`${c.name}: said to be drawn whole, and lost in Rust`);
-                    }
-                    careful += Number(left !== null && !lost && rust.linked);
                     if (c.awaited)
                     {
                         const sure = js ? !js.refused && js.linked && js.said.length === 0 : true;
@@ -1045,8 +1055,7 @@ async function main(){
                         }
                         return;
                     }
-                    const why = rust.said.find((/** @type {string} */ one)=>
-                        LEFT.some(re=>re.test(one)));
+                    const why = rust.said.find((/** @type {string} */ one)=>BOUND.test(one));
                     if (why)
                     {
                         counts.left++;
@@ -1099,7 +1108,6 @@ async function main(){
             }
         }
     });
-    console.log(`who draws: ${careful} programs go to the JavaScript that Rust draws too`);
     process.exitCode = failed === 0 ? 0 : 1;
 }
 

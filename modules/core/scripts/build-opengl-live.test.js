@@ -8638,7 +8638,7 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
     {
         assert.equal(fake.count('draw'), 1);
         assert.ok(fake.of('createShaderModule')[0].descriptor.code
-            .includes(`bitcast<f32>(${floats(.75)[0]}u)`));
+            .includes('0.75f'));
     }
     upload([fs], spirvFixture('refuse_push'));
     for (let i = 0; i < 2; i++)

@@ -1552,7 +1552,6 @@
   "core/src/layers/graphics/opengl/gpu-model.js",
   "core/src/layers/graphics/opengl/immediate.js",
   "core/src/layers/graphics/opengl/kept-ranges.js",
-  "core/src/layers/graphics/opengl/left-by-rust.js",
   "core/src/layers/graphics/opengl/legacy-state.js",
   "core/src/layers/graphics/opengl/level-spill.js",
   "core/src/layers/graphics/opengl/lighting.js",

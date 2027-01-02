@@ -88,13 +88,14 @@ The remote mode retains the original transport and game-thread query model.
     like) is worked out there.
   * `glsl_wgsl.rs` joins a program's text to the entry points `shader.rs` writes: attributes,
     varyings, built-in variables, textures. Either stage may be the renderer's own instead.
-  * `glsl_spirv.rs` writes a SPIR-V entry of one block as GLSL 4.60; control flow and resources past
-    default uniforms fail with the shader's log.
-  * `glsl_compute.rs` dispatches a compute program with uniforms and storage blocks.
+  * `glsl_compute.rs` dispatches a compute program, and runs the passes before a draw.
+  * `glsl_kept.rs` binds what a stage has in the second group: storage blocks, counters, images, and
+    uniform blocks past what one binding holds.
+  * `glsl_geometry.rs`, `glsl_tessellation.rs` and `glsl_keep.rs` are the passes of those stages, and of
+    the capture of what they make; `glsl_capture.rs` has the vertex shader's.
 
   A program's text is written at its first draw, in the stack the adapter gives for that
-  (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why: more than sixteen textures, an image, an atomic counter, a storage block that is written or ends
-  where its buffer does, uniforms past 64 KB. Geometry and tessellation shaders are not made.
+  (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why.
   `npm run cdp:language` holds the pixels to the JavaScript's.
 * `bridge.mjs` forwards ring records and normalises direct calls, including calls made
   when the guest ring fills. Aligned batches in the same linear memory are read in place
