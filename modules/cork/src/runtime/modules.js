@@ -670,6 +670,18 @@ export function createModules(state){
     };
 
     const heatWanted = ()=>settings.codeCount?.wanted() ?? 1;
+    /** Whether code of it was made for the program to find (`known-code.js`). @param {Held} held */
+    const isAwaited = held=>{
+        // cold: once in a quarter of `coldMs` for each module nothing entered
+        for (const record of held.records)
+        {
+            if (rt.knownCode.awaits(record))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** When the held modules were last swept (`evictCold`), on the runtime's work clock. */
     let sweptAt = -Infinity;
     /**
@@ -697,9 +709,10 @@ export function createModules(state){
         }
         sharedModules?.sweep(rt.nowMs(), after);
         readMarks();
+        rt.knownCode.holdLast();
         for (const held of [...heldModules.values()])
         {
-            if (now - held.ranAt >= after * 2 ** held.wentTimes)
+            if (now - held.ranAt >= after * 2 ** held.wentTimes && !isAwaited(held))
             {
                 evict(held);
                 counts.evictedCold++;

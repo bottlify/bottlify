@@ -123,7 +123,6 @@ default is the product's.
 | `sharedWholeBytes` | 10 MiB | The largest stored module taken whole for a few of its regions because another executor of the process runs it so: the code is then one for both, where regions cut out of it are a copy. Its bytes are walked again on the thread that takes it, some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all. |
 | `sharedModulePart` | 3 | An executor running a stored module whole that another pays for is charged this part of it (a third): its instance and the records of its regions. |
 | `warmCode` | `true` | The hot counts are halved by what is interpreted, 2^26 of it unless `hotDecay` says, and by 64 times as many retired: code a program comes to a few times a frame is translated, for the memory it takes. Without it by what is retired. |
-| `warmWhile` | 0 | With `warmCode`: of so many instructions retired one is to be read again, its record pushed out of what the interpreter keeps, or the counts are halved as without it (0: none has to). |
 | `hotDecay` | 2^26 | Instructions a host interprets, or without `warmCode` retires, between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
 | `missThreshold` | 256 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
@@ -151,6 +150,7 @@ default is the product's.
 | `relinkLive` | 40 | Regions the program runs in a module a relink builds, and so moved at once. |
 | `relinkPauseMs` | 1000 | Milliseconds between two such modules let in, where a worker translates. |
 | `relinkCold` | 128 | Regions in each module a relink builds of those no entry reached lately. |
+| `knownHeld` | 1 MiB | Bytes of the program's code, some 20 of wasm each, translated from the last run's list and held until the program comes to it. |
 | `relinkUnrun` | `false` | `true` has a relink take along regions no entry ever reached; else they are let go to the store, which gives them back if one is asked for. |
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
