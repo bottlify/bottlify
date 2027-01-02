@@ -113,5 +113,6 @@ test('FLAT specializes both colors without touching TEXCOORD, position or MRT ou
     }
     rust.releaseVertexShader(1);
     rust.releasePixelShader(2);
-    assert.equal(rust.stats.liveShaders, 0);
+    // Kept for whoever makes them again (`born-once.test.js`).
+    assert.equal(rust.stats.liveShaders, 4);
 });

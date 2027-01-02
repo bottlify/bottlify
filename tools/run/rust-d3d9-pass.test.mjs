@@ -129,7 +129,8 @@ test('unused shaders stay lazy and evicting a module preserves cached pipelines'
     {
         rust.releasePixelShader(id);
     }
-    assert.equal(rust.stats.liveShaders, 0);
+    // Kept for whoever makes them again (`born-once.test.js`).
+    assert.equal(rust.stats.liveShaders, 8);
 });
 
 test('writes after a draw keep their order in one submission', t=>{
