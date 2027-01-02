@@ -1218,7 +1218,9 @@ test('a sampled draw binds the texture view and a sampler built from the state',
     const fragmentLayout = h.gpu.of('createBindGroupLayout').find((/** @type {any} */ call)=>
         call.descriptor.label === 'd3d10:ps');
     assert.deepEqual(fragmentLayout.descriptor.entries, [
-        { binding: 16, visibility: 2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        // It loads, and samples nothing: what is bound may be of floats the GPU does not filter.
+        { binding: 16, visibility: 2, texture: { sampleType: 'unfilterable-float',
+            viewDimension: '2d' } },
         { binding: 144, visibility: 2, sampler: { type: 'filtering' } },
     ]);
     const group = h.gpu.of('createBindGroup').find((/** @type {any} */ call)=>
@@ -2123,7 +2125,8 @@ test('a buffer view in a format with no decoding reads zeros and says so', async
     /** @type {{ view?: any }} */
     const view = {};
     assert.equal(device.CreateShaderResourceView(data.resource, {
-        Format: DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, ViewDimension: 1, ElementOffset: 0, ElementWidth: 4,
+        Format: DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, ViewDimension: 1, ElementOffset: 0,
+        ElementWidth: 4,
     }, view), S_OK);
     /** @type {{ shader?: any }} */
     const ps = {};
@@ -4116,7 +4119,7 @@ test('a shader reads a multisampled texture by sample only where one is bound, a
     const layouts = h.gpu.of('createBindGroupLayout').filter((/** @type {any} */ call)=>
         call.descriptor.label === 'd3d10:ps');
     assert.deepEqual(layouts.map((/** @type {any} */ call)=>call.descriptor.entries[0].texture),
-        [{ sampleType: 'float', viewDimension: '2d' },
+        [{ sampleType: 'unfilterable-float', viewDimension: '2d' },
             { sampleType: 'unfilterable-float', viewDimension: '2d', multisampled: true }]);
 });
 

@@ -176,6 +176,9 @@ impl<'a> Stage<'a> {
             sampled = Sampled::Depth;
             format!("texture_depth_{}", shape.word())
         } else {
+            if base == Base::Float && !texture.sampled {
+                sampled = Sampled::Unfilterable;
+            }
             format!("texture_{}<{}>", shape.word(), scalar(base))
         };
         self.bind(at, Kind::Texture(sampled, shape, texture.multisampled));

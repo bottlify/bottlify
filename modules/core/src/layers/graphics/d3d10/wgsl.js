@@ -519,6 +519,8 @@ export const HELPERS = Object.freeze({
  * @property {number} dimension    A RESOURCE_DIMENSION.
  * @property {number} returnType   A RETURN_TYPE.
  * @property {boolean} comparison  Read by a compare-sample, so declared as depth.
+ * @property {boolean} [sampled]  Read through a sampler: one only loaded may be of floats a GPU
+ *     does not filter.
  * @property {boolean} [multisampled]  A TEXTURE2DMS bound to a texture of several samples.
  * @property {boolean} [depth]  A float texture bound to a depth buffer: declared as a depth
  *     texture, each read of it one float, made (d, 0, 0, 1) as Direct3D reads such a view.
@@ -1156,6 +1158,7 @@ export function translateShader(container, options = {}){
             result.unsupported.push(`${instruction.name} on an undeclared or unsupported texture`);
             return;
         }
+        texture.sampled = true;
         const offset = instruction.offset;
         const cube = texture.dimension === RESOURCE_DIMENSION.TEXTURECUBE
             || texture.dimension === RESOURCE_DIMENSION.TEXTURECUBEARRAY;
@@ -3087,7 +3090,8 @@ function textureType(texture){
     }
     return {
         type: `texture_${shape[0]}<${sampled.scalar}>`,
-        sampleType: sampled.sampleType,
+        sampleType: sampled.sampleType === 'float' && !texture.sampled ? 'unfilterable-float'
+            : sampled.sampleType,
         viewDimension: shape[1],
     };
 }
