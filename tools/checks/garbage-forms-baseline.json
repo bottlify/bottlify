@@ -3549,7 +3549,7 @@
  "modules/core/src/layers/graphics/seam/d3d10-ring.js": {
   "counters: object answered": 1,
   "counters: spread": 2,
-  "syncNow: arrow handed over": 1
+  "sync: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/seam/d3d11.js": {
   "(anonymous): arrow handed over": 2,
@@ -5685,8 +5685,6 @@
   "release: key taken off": 1
  },
  "modules/core/src/layers/graphics/vulkan/structs.js": {
-  "(anonymous): list answered": 1,
-  "all: arrow handed over": 1,
   "readRect2D: object answered": 1,
   "readU32Array: arrow handed over": 1,
   "readU64Array: arrow handed over": 1,
@@ -7617,7 +7615,6 @@
  },
  "modules/core/src/layers/win32/msvcrt/classes.js": {
   "(anonymous): arrow handed over": 2,
-  "(anonymous): object answered": 1,
   "data: arrow handed over": 1,
   "data: spread": 1,
   "handler: arrow handed over": 2,
@@ -7626,9 +7623,8 @@
   "layoutOf: object answered": 1,
   "longName: arrow handed over": 1,
   "members: arrow handed over": 5,
-  "rttiOf: arrow handed over": 1,
-  "rttiOf: object answered": 2,
-  "rttiOf: spread": 5,
+  "rttiOf: object answered": 1,
+  "rttiOf: spread": 3,
   "thiscall: object answered": 1,
   "words: empty default": 1
  },
@@ -9351,6 +9347,12 @@
   "flatOf: arrow handed over": 2,
   "flatOf: spread": 1
  },
+ "modules/core/src/system/recode.js": {
+  "done: view made": 1,
+  "recode: arrow handed over": 2,
+  "recode: awaited": 4,
+  "recode: view made": 1
+ },
  "modules/core/src/layers/graphics/remote/screen-watch.js": {
   "read: arrow handed over": 2
  },
@@ -9473,12 +9475,6 @@
   "openGraphicsWorker: awaited": 6,
   "openGraphicsWorker: empty default": 1,
   "openGraphicsWorker: object answered": 3
- },
- "modules/core/src/system/recode.js": {
-  "done: view made": 1,
-  "recode: arrow handed over": 2,
-  "recode: awaited": 4,
-  "recode: view made": 1
  },
  "modules/core/src/process/module-table.js": {
   "atPath: set or map walked": 1,

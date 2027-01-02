@@ -108,7 +108,9 @@ function rttiOf(name, pointer = 4){
     const image = pointer === 8;
     const locator = `??_R4${name}@@6B@`;
     const slots = [`??_E${name}@@UAEPAXI@Z`, ...name === 'type_info' ? []
-        : ['?what@exception@@UBEPBDXZ']].map(slot=>(image ? longName(slot) : slot));
+        : ['?what@exception@@UBEPBDXZ']]
+        // cold: as the library is made
+        .map(slot=>(image ? longName(slot) : slot));
     return {
         // The type descriptor: type_info's vtable, a spare word, the name.
         [descriptor(name)]: {
@@ -127,6 +129,7 @@ function rttiOf(name, pointer = 4){
         },
         [`??_R2${name}@@8`]: {
             data: words(bases.length),
+            // cold: as the library is made
             pointers: bases.map((base, index)=>({ at: index * 4, to: baseDescriptor(base),
                 image })),
         },
@@ -145,6 +148,7 @@ function rttiOf(name, pointer = 4){
         [`??_7${name}@@6B@`]: {
             data: ()=>new Uint8Array((1 + slots.length) * pointer),
             entry: pointer,
+            // cold: as the library is made
             pointers: [locator, ...slots].map((to, index)=>({ at: index * pointer, to })),
         },
     };

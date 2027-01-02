@@ -87,8 +87,13 @@ export function pointerWidth(size = 4){
             return size === 8 ? [whole]
                 : [Number(whole & 0xffffffffn), Number(whole >> 32n)];
         },
-        pair: (low, high)=>(size === 8
-            ? [BigInt(high >>> 0) << 32n | BigInt(low >>> 0)] : [low, high]),
+        pair: (low, high)=>{
+            if (size === 4)
+            {
+                return [low, high]; // cold: a drag's step, or a call passed on
+            }
+            return [BigInt(high >>> 0) << 32n | BigInt(low >>> 0)]; // cold: the same
+        },
     };
     widths.set(size, width);
     return width;
