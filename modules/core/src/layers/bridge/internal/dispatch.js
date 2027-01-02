@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { HOST_MS, hostNow, readHost } from '../../../system/host-clock.js';
 import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
     answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
@@ -614,7 +615,12 @@ class Dispatcher {
         this.refused = new Map();
 
         /** The clock the call rates are measured by (`chatty`). */
-        this.now = deps.now ?? (()=>performance.now());
+        this.now = deps.now ?? hostNow;
+        /** The same by a cell, for what calls in their thousands ask (`host-clock.js`). */
+        this.nowMs = deps.now ? new Float64Array(1) : HOST_MS;
+        this.readNow = deps.now ? ()=>{
+            this.nowMs[0] = this.now();
+        } : readHost;
         /** When the current rate window began. */
         this.windowStart = this.now();
         /**
@@ -2260,14 +2266,16 @@ class Dispatcher {
         {
             this.innerWeight = TRAP_SAMPLE;
         }
-        const began = this.now();
+        this.readNow();
+        const began = this.nowMs[0];
         try
         {
             this.cross(id);
         }
         finally
         {
-            const took = this.now() - began;
+            this.readNow();
+            const took = this.nowMs[0] - began;
             const entry = this.functions[id];
             if (entry !== undefined)
             {
