@@ -68,7 +68,8 @@ function sourceOf({ roll, once, pick }){
         + ' cbuffer B : register(b1) { float4 D[4]; float3 pad; float4 E; }';
     return { inputs,
         vertex: `${constants} struct I { ${inputs.map((one, at)=>`${TYPE[one.width]} a${at} : ${
-            one.name}${one.index};`).join(' ')} ${ids ? COUNTED : ''} }; ${shape} V main(I i) { V o; o.p = mul(float4(i.a0.xyz, 1), M)${
+            one.name}${one.index};`).join(' ')} ${ids ? COUNTED
+            : ''} }; ${shape} V main(I i) { V o; o.p = mul(float4(i.a0.xyz, 1), M)${
             ids ? ' + float4(i.id, i.n, 0, 0)' : ''}; ${between.map(one=>
             `o.b${one.at} = ${some(one.width)};`).join(' ')} return o; }`,
         pixel: `cbuffer P : register(b2) { float4 T; } Texture2D X : register(t0); SamplerState S
