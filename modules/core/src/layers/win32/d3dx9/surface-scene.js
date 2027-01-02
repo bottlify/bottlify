@@ -34,7 +34,7 @@ const SCRATCH_BYTES = 32 + 3 * 8 + 24;
 /** @returns {Omit<SceneState, 'desc' | 'device'>} */
 export const noScene = ()=>({ inScene: false, kept: null, surface: 0, ownTarget: 0, ownDepth: 0 });
 
-/** @typedef {(args: number[]) => number | Promise<number>} LoadSurface */
+/** @typedef {(args: number[], thread?: any) => number | Promise<number>} LoadSurface */
 
 /**
  * @param {import('./device-object.js').DeviceObjectHost} host
