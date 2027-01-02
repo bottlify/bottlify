@@ -94,9 +94,9 @@ fn lane(swizzle: u32, i: usize) -> char {
 }
 fn arity(op: u32) -> Result<u8> {
     Ok(match op {
-        0 | 29 | 31 | 39 | 42..=44 | 47 | 48 | 65 | 81 | 87 => 0,
+        0 | 28 | 29 | 31 | 39 | 42..=44 | 47 | 48 | 65 | 81 | 87 => 0,
         1 | 6 | 7 | 14..=16 | 19 | 35 | 36 | 38 | 40 | 46 | 64 | 71 | 73 | 78 | 79 | 84..=86
-        | 91 | 92 | 96 => 1,
+        | 91 | 92 | 96 | 25 | 30 => 1,
         2
         | 3
         | 5
@@ -108,6 +108,7 @@ fn arity(op: u32) -> Result<u8> {
         | 13
         | 17
         | 20..=24
+        | 26
         | 27
         | 32
         | 33
@@ -138,21 +139,24 @@ fn rows(opcode: u32) -> usize {
         _ => 1,
     }
 }
+/// Where a varying lies between the two stages, by its semantic alone: each stage is translated
+/// without the other. The common ones have a place of their own. The rest share the few there are:
+/// two of one shader at one place are refused (`link`), where no shader has more than twelve.
 fn location(semantic: u32) -> Result<u32> {
     let n = semantic >> 8;
-    match semantic & 255 {
-        10 if n <= 1 => Ok(n),
-        5 if n < 8 => Ok(2 + n),
-        11 if n == 0 => Ok(10),
-        4 if n == 0 => Ok(11),
-        // Match the JS linker for SM3 declarations: reserve two locations
-        // per extra semantic while keeping the common ones below location 28.
-        usage => [1, 2, 3, 6, 7, 12, 13, 0, 8, 9]
-            .iter()
-            .position(|&x| x == usage)
-            .map(|i| 12 + i as u32 * 2 + n.min(1))
-            .ok_or(Error::Declaration),
-    }
+    Ok(match semantic & 255 {
+        10 if n <= 1 => n,
+        10 => 12 + (n - 2) % 14,
+        5 if n < 8 => 2 + n,
+        5 if n < 10 => 14 + n - 8,
+        5 => 22 + (n - 10) % 6,
+        11 if n == 0 => 10,
+        4 if n == 0 => 11,
+        usage => {
+            let at = [1, 2, 3, 6, 7, 12, 13, 0, 8, 9].iter().position(|&x| x == usage);
+            12 + at.ok_or(Error::Declaration)? as u32 * 2 + n.min(1)
+        }
+    })
 }
 const NONE: u32 = u32::MAX;
 const POSITION: u32 = 32;
@@ -162,6 +166,8 @@ struct Link {
     kind: usize,
     index: usize,
     location: u32,
+    // The register it is a part of: `index`, but for a second semantic of one (`Info::more`).
+    of: usize,
 }
 struct Info {
     version: Version,
@@ -171,6 +177,18 @@ struct Info {
     attributes: [[u32; 2]; 16],
     inputs: u32,
     out: [u32; 16],
+    // The further semantics of a register two or more share, of model 3: the register, the
+    // semantic and the lanes it names.
+    more: [(usize, u32, u32); 8],
+    shared: usize,
+    // Inputs or outputs of model 3 are named by an index that is known as the shader runs.
+    indexed_in: bool,
+    indexed_out: bool,
+    // Coordinates divided by their third or fourth, of ps_1_4.
+    divided: bool,
+    // The subroutines: a label's number, and where its first instruction is.
+    labels: [(usize, usize); 64],
+    labelled: usize,
     texcoords: u32,
     temp: u32,
     colors: u32,
@@ -212,6 +230,13 @@ impl Info {
             attributes: [[0, 255]; 16],
             inputs: 0,
             out: [NONE; 16],
+            more: [(0, 0, 0); 8],
+            shared: 0,
+            indexed_in: false,
+            indexed_out: false,
+            divided: false,
+            labels: [(0, 0); 64],
+            labelled: 0,
             texcoords: 0,
             temp: 0,
             colors: 0,
@@ -247,6 +272,8 @@ impl Info {
     fn registers(&self) -> usize {
         if self.version.pixel {
             224
+        } else if self.version.minor == 255 {
+            crate::stages::VS_LIMIT
         } else if self.version.major >= 2 {
             crate::stages::vertex_limit()
         } else {
@@ -267,6 +294,13 @@ impl Info {
             return Err(Error::Declaration);
         }
         match kind(d) {
+            1 | 6 if self.version.major == 3
+                && self.version.pixel == (kind(d) == 1)
+                && (if self.version.pixel { self.input[n] } else { self.out[n] }) != NONE =>
+            {
+                *self.more.get_mut(self.shared).ok_or(Error::Declaration)? = (n, value, d.register & 15);
+                self.shared += 1;
+            }
             1 if self.input[n] == NONE
                 && (!self.version.pixel || self.version.major == 3 || n < 2) =>
             {
@@ -312,7 +346,7 @@ impl Info {
         let ctl = (i.token >> 16) & 255;
         let one = matches!(opcode, 34 | 37) && self.version.major >= 3 && i.count == 1;
         if i.token & (1 << 28) != 0 {
-            if !i.has_dest || matches!(opcode, 31 | 47 | 48 | 65 | 81 | 87 | 94) {
+            if !i.has_dest || matches!(opcode, 31 | 47 | 48 | 81 | 87 | 94) {
                 return Err(Error::Opcode);
             }
             self.read_predicate(i.predicate)?;
@@ -383,8 +417,14 @@ impl Info {
             return Ok(());
         }
         if i.has_dest {
-            if relative(d) || d.register & 0xc0 != 0 || d.register & 15 == 0 {
+            if d.register & 0xc0 != 0 || d.register & 15 == 0 {
                 return Err(Error::Operand);
+            }
+            if relative(d) {
+                if p || self.version.major != 3 || kind(d) != 6 || !by_index(d, p) {
+                    return Err(Error::Operand);
+                }
+                self.indexed_out = true;
             }
             if (opcode == 65 && (!p || !matches!(kind(d), 0 | 3)))
                 || (opcode == 46 && (p || kind(d) != 3))
@@ -400,6 +440,11 @@ impl Info {
                 3 if !p && n == 0 && opcode == 46 => {}
                 3 if p && matches!(opcode, 65 | 71 | 73 | 84) && n < 8
                     && self.texcoords & (1 << n) != 0 => {}
+                6 if relative(d) => {
+                    for (at, &out) in self.out.iter().enumerate() {
+                        self.varyings |= u32::from(out != NONE) << at;
+                    }
+                }
                 4 if !p && self.version.major <= 2 && n < 3 => self.rasters |= 1 << n,
                 5 if !p && self.version.major <= 2 && n < 2 => self.colors |= 1 << n,
                 6 if !p && n < 16 => self.varyings |= 1 << n,
@@ -425,11 +470,18 @@ impl Info {
         {
             return Err(Error::Operand);
         }
-        if opcode == 96 || (opcode == 40 && kind(i.sources[0]) == 19) {
-            return self.read_predicate(i.sources[0]);
+        if matches!(opcode, 25 | 26 | 30) && (kind(i.sources[0]) != 18 || relative(i.sources[0])) {
+            return Err(Error::Operand);
         }
-        if opcode == 40 {
-            let b = i.sources[0];
+        if matches!(opcode, 25 | 30) {
+            return Ok(());
+        }
+        let asked = i.sources[usize::from(opcode == 26)];
+        if opcode == 96 || (matches!(opcode, 26 | 40) && kind(asked) == 19) {
+            return self.read_predicate(asked);
+        }
+        if matches!(opcode, 26 | 40) {
+            let b = asked;
             if relative(b)
                 || kind(b) != 14
                 || index(b) >= 16
@@ -455,15 +507,20 @@ impl Info {
             match (s.register >> 8) & 15 {
                 0 | 1 | 11 | 12 => {}
                 2..=8 if p && self.version.major == 1 => {}
+                9 | 10 if p && self.version.major == 1 && self.version.minor == 4
+                    && matches!(opcode, 64 | 66) => self.divided = true,
                 _ => return Err(Error::Operand),
             }
             if relative(s) {
-                let r = s.relative;
-                let addr = !p && r >> 27 == 3 && matches!(r & 255, 0 | 85 | 170 | 255);
-                let counter = r >> 27 == 15 && matches!(r & 255, 0 | 228);
-                if kind(s) != 2 || r & 0x07ff0f00 != 0 || !(addr || counter) {
+                if !by_index(s, p) || !(kind(s) == 2 || kind(s) == 1 && self.version.major == 3) {
                     return Err(Error::Operand);
                 }
+            }
+            if relative(s) && kind(s) == 1 {
+                self.indexed_in = true;
+                continue;
+            }
+            if relative(s) {
                 self.dynamic = true;
                 // Relative reads are legal in either mode and see zeros beyond the hardware bank
                 // until SWVP is enabled, and there past what was ever written (`loadC`).
@@ -498,7 +555,8 @@ impl Info {
                     && self.sampler[index] != 0
                     && j == 1
                     && samples_texture(opcode)
-                    && s.register & 4095 == 228 =>
+                    && (s.register & 4095 == 228
+                        || self.version.major >= 2 && s.register & 0xf00 == 0) =>
                 {
                     if opcode == 95 {
                         self.explicit_lod |= 1 << index;
@@ -522,6 +580,7 @@ impl Info {
             kind: k,
             index: n,
             location,
+            of: n,
         };
         self.linked += 1;
         Ok(())
@@ -566,6 +625,13 @@ impl Info {
                     self.link(6, n, loc)?;
                 }
             }
+            for at in 0..self.shared {
+                let (n, sem, _) = self.more[at];
+                if self.varyings & (1 << n) != 0 {
+                    self.link(6, 16 + at, if sem == 0 { POSITION } else { location(sem)? })?;
+                    self.links[self.linked - 1].of = n;
+                }
+            }
             if !self.links[..self.linked]
                 .iter()
                 .any(|l| l.location == POSITION)
@@ -575,6 +641,21 @@ impl Info {
         }
         Ok(())
     }
+}
+/// Whether an operand's index is one a program may add: a lane of a0, a vertex shader's, or aL.
+fn by_index(s: Operand, pixel: bool) -> bool {
+    let r = s.relative;
+    let addr = !pixel && r >> 27 == 3 && matches!(r & 255, 0 | 85 | 170 | 255);
+    let counter = r >> 27 == 15 && matches!(r & 255, 0 | 228);
+    r & 0x07ff0f00 == 0 && (addr || counter)
+}
+fn by(text: &mut Text, s: Operand) -> Result {
+    if s.relative >> 27 == 15 {
+        text.write_str("aL")?;
+    } else {
+        write!(text, "i32(addr.{})", lane(s.relative, 0))?;
+    }
+    Ok(())
 }
 fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
     let n = index(s) + plus;
@@ -589,6 +670,8 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
         6 => ("(vec4f(1.0)-", ")"),
         7 => ("(", "*2.0)"),
         8 => ("(", "*(-2.0))"),
+        9 => ("byThird(", ")"),
+        10 => ("byFourth(", ")"),
         11 => ("abs(", ")"),
         12 => ("(-abs(", "))"),
         _ => return Err(Error::Operand),
@@ -596,9 +679,17 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
     text.write_str(prefix)?;
     match kind(s) {
         0 => write!(text, "r{n}")?,
+        1 if relative(s) => {
+            write!(text, "ins[clamp({n}+")?;
+            by(text, s)?;
+            text.write_str(",0,15)]")?;
+        }
         1 => write!(text, "v{n}")?,
-        2 if relative(s) && s.relative >> 27 == 15 => write!(text, "loadC({n}+aL)")?,
-        2 if relative(s) => write!(text, "loadC({n}+i32(addr.{}))", lane(s.relative, 0))?,
+        2 if relative(s) => {
+            write!(text, "loadC({n}+")?;
+            by(text, s)?;
+            text.write_char(')')?;
+        }
         2 if info.version.pixel && info.version.major == 1 => {
             if info.definitions[n] {
                 write!(text, "clamp(def{n}(),vec4f(-1),vec4f(1))")?;
@@ -634,8 +725,17 @@ fn predicate(t: &mut Text, p: Operand, scalar: bool) -> Result {
     Ok(())
 }
 const COMPARISON: [&str; 7] = ["", ">", "==", ">=", "<", "!=", "<="];
-fn target(t: &mut Text, k: usize, n: usize) -> Result {
+fn target(t: &mut Text, info: &Info, d: Operand) -> Result {
+    let (k, n) = (kind(d), index(d));
     match k {
+        6 if info.indexed_out => {
+            write!(t, "outs[clamp({n}")?;
+            if relative(d) {
+                t.write_char('+')?;
+                by(t, d)?;
+            }
+            t.write_str(",0,15)]")?;
+        }
         0 => write!(t, "r{n}")?,
         3 => t.write_str("addr")?,
         19 => t.write_str("p0")?,
@@ -748,10 +848,14 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             binding + 1
         )?;
     }
+    if info.divided {
+        t.write_str("fn byThird(v:vec4f)->vec4f{return select(v/v.z,vec4f(0.0),v.z==0.0);}\n")?;
+        t.write_str("fn byFourth(v:vec4f)->vec4f{return select(v/v.w,vec4f(0.0),v.w==0.0);}\n")?;
+    }
     if info.beyond {
         // Zero past what the program ever wrote, and wherever the hardware processes vertices:
         // the draw says where they end (`vertex_constants`).
-        writeln!(t, "struct High {{ c:array<vec4f,{}>, }}", crate::stages::vertex_limit() - LOW)?;
+        writeln!(t, "struct High {{ c:array<vec4f,{}>, }}", info.registers().max(LOW + 1) - LOW)?;
         writeln!(t, "@group({}) @binding(1) var<uniform> high:High;", if post { 2 } else { 0 })?;
         writeln!(t, "fn highC(n:i32)->vec4f{{if(n<i32(bank.c[{}].w)){{return high.c[n-{LOW}];}}\nreturn vec4f(0.0);}}",
             info.highest + 1)?;
@@ -831,6 +935,16 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             writeln!(t, "@location({}) t{n}:vec4f,", n + 2)?;
         }
     }
+    if p {
+        for (at, &(_, sem, _)) in info.more[..info.shared].iter().enumerate() {
+            let loc = location(sem)?;
+            if locations & (1 << loc) != 0 {
+                return Err(Error::Declaration);
+            }
+            locations |= 1 << loc;
+            writeln!(t, "@location({loc}) w{at}:vec4f,")?;
+        }
+    }
     if !p && (locations == 0 || info.points != 0) {
         t.write_str("@builtin(vertex_index) vertex:u32,\n")?;
     }
@@ -890,6 +1004,18 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
                 255 => writeln!(t, "vec4f(0.0,0.0,0.0,1.0);")?,
                 _ => return Err(Error::Layout),
             }
+        } else if p && info.more[..info.shared].iter().any(|one| one.0 == n) {
+            // Each semantic gives the lanes its own declaration names.
+            t.write_str("vec4f(")?;
+            for (bit, lane) in LANES.iter().enumerate() {
+                let of = info.more[..info.shared].iter()
+                    .rposition(|one| one.0 == n && one.2 & (1 << bit) != 0);
+                match of {
+                    Some(at) => write!(t, "arg.w{at}.{lane},")?,
+                    None => write!(t, "arg.v{n}.{lane},")?,
+                }
+            }
+            t.write_str(");\n")?;
         } else if p || info.layout == 0 {
             writeln!(t, "arg.v{n};")?;
         } else {
@@ -901,7 +1027,21 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             }
         }
     }
-    for l in &info.links[..info.linked] {
+    if info.indexed_in {
+        t.write_str("var ins=array<vec4f,16>(")?;
+        for (n, &sem) in info.input.iter().enumerate() {
+            if sem == NONE {
+                t.write_str("vec4f(0.0),")?;
+            } else {
+                write!(t, "v{n},")?;
+            }
+        }
+        t.write_str(");\n")?;
+    }
+    if info.indexed_out {
+        t.write_str("var outs:array<vec4f,16>;\n")?;
+    }
+    for l in info.links[..info.linked].iter().filter(|l| l.of == l.index) {
         let init = if (l.kind == 5 || (l.kind == 31 && info.version.major < 3)) && l.index == 0 {
             "=vec4f(1.0)"
         } else {
@@ -912,8 +1052,13 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     Ok(())
 }
 fn footer(t: &mut Text, info: &Info) -> Result {
+    if info.indexed_out {
+        for l in info.links[..info.linked].iter().filter(|l| l.kind == 6 && l.of == l.index) {
+            writeln!(t, "o6_{0}=outs[{0}];", l.index)?;
+        }
+    }
     for l in &info.links[..info.linked] {
-        let (k, n) = (l.kind, l.index);
+        let (k, n) = (l.kind, l.of);
         match l.location {
             POSITION => {
                 writeln!(t, "/*clip let vertexPos = o{k}_{n}; */")?;
@@ -929,7 +1074,7 @@ fn footer(t: &mut Text, info: &Info) -> Result {
             }
             DEPTH => writeln!(t, "result.depth=o{k}_{n}.x;")?,
             _ if k == 5 => writeln!(t, "result.o{k}_{n}=saturate(o{k}_{n});")?,
-            _ => writeln!(t, "result.o{k}_{n}=o{k}_{n};")?,
+            _ => writeln!(t, "result.o{k}_{}=o{k}_{n};", l.index)?,
         }
     }
     if info.fog && !info.version.pixel {
@@ -1146,6 +1291,25 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
     }
     Ok(())
 }
+/// `if(...)` of a boolean register or of a lane of the predicate.
+fn condition(t: &mut Text, info: &Info, b: Operand) -> Result {
+    t.write_str("if(")?;
+    if kind(b) == 19 {
+        predicate(t, b, true)?;
+    } else {
+        let n = index(b);
+        if (b.register >> 8) & 15 == 13 {
+            t.write_char('!')?;
+        }
+        if info.bool_defs[n] {
+            write!(t, "bdef{n}")?;
+        } else {
+            write!(t, "(bank.bools[{}][{}]!=0u)", n / 4, n % 4)?;
+        }
+    }
+    t.write_char(')')?;
+    Ok(())
+}
 #[derive(Default)]
 struct Flow {
     // PAD rows retain both the instruction offset (unique WGSL name) and
@@ -1267,18 +1431,8 @@ impl Flow {
             }
             40 => {
                 self.open(40)?;
-                let b = i.sources[0];
-                let n = index(b);
-                t.write_str("if(")?;
-                if (b.register >> 8) & 15 == 13 {
-                    t.write_char('!')?;
-                }
-                if info.bool_defs[n] {
-                    write!(t, "bdef{n}")?;
-                } else {
-                    write!(t, "(bank.bools[{}][{}]!=0u)", n / 4, n % 4)?;
-                }
-                t.write_str("){\n")?;
+                condition(t, info, i.sources[0])?;
+                t.write_str("{\n")?;
             }
             41 | 45 => {
                 let compare = COMPARISON[((i.token >> 16) & 255) as usize];
@@ -1320,12 +1474,22 @@ impl Flow {
                 // TEXKILL reads xyz on SM1 and only the named lanes on SM2+.
                 // A scalar comparison already yields bool. Only vectors need any().
                 let tested = if info.version.major == 1 { 7 } else { mask };
+                if i.token & (1 << 28) != 0 {
+                    // Of the lanes named, those the predicate lets be tested.
+                    t.write_str("if(any((")?;
+                    target(t, info, d)?;
+                    t.write_str("<vec4f(0.0))&")?;
+                    predicate(t, i.predicate, false)?;
+                    writeln!(t, "&vec4<bool>({},{},{},{}))){{discard;}}", tested & 1 != 0,
+                        tested & 2 != 0, tested & 4 != 0, tested & 8 != 0)?;
+                    return Ok(());
+                }
                 let width = tested.count_ones();
                 t.write_str(if width == 1 { "if(" } else { "if(any(" })?;
                 if kind(d) == 3 {
                     write!(t, "arg.t{}", index(d))?;
                 } else {
-                    target(t, kind(d), index(d))?;
+                    target(t, info, d)?;
                 }
                 t.write_char('.')?;
                 for (bit, &lane) in LANES.iter().enumerate() {
@@ -1385,7 +1549,7 @@ impl Flow {
                 let predicated = i.token & (1 << 28) != 0;
                 if predicated {
                     t.write_str("let val=select(")?;
-                    target(t, kind(d), index(d))?;
+                    target(t, info, d)?;
                     t.write_char(',')?;
                 } else {
                     t.write_str("let val=")?;
@@ -1397,7 +1561,18 @@ impl Flow {
                 if scale.is_some() {
                     t.write_char('(')?;
                 }
+                let lanes = i.sources[1].register & 255;
+                let turned = samples_texture(op) && lanes != 228;
+                if turned {
+                    t.write_char('(')?;
+                }
                 expression(t, info, i)?;
+                if turned {
+                    t.write_str(").")?;
+                    for at in 0..4 {
+                        t.write_char(lane(lanes, at))?;
+                    }
+                }
                 if let Some(factor) = scale {
                     write!(t, ")*{factor}")?;
                 }
@@ -1413,12 +1588,12 @@ impl Flow {
                     t.write_char(')')?;
                 }
                 t.write_str("; ")?;
-                target(t, kind(d), index(d))?;
+                target(t, info, d)?;
                 if mask == 15 {
                     t.write_str("=val; }\n")?;
                 } else {
                     t.write_str("=select(")?;
-                    target(t, kind(d), index(d))?;
+                    target(t, info, d)?;
                     writeln!(
                         t,
                         ",val,vec4<bool>({},{},{},{})); }}",
@@ -1526,6 +1701,15 @@ o4_0=vec4f(screen.x-1.0,screen.y+1.0,v0.z,1.0)*clipW;"
     meta[0] = highest as u32;
     Ok(())
 }
+/// The kinds of texture a read takes beside the one declared, a bit each: a flat one and a volume
+/// stand in for one another, and a program of version 1, which declares none, takes a cube too.
+fn read_as(version: Version, declared: u32) -> u32 {
+    match declared {
+        _ if version.major == 1 => 0b11100 & !(1 << declared),
+        2 | 4 => 0b10100 & !(1 << declared),
+        _ => 0,
+    }
+}
 // Shader Model 1 has implicit color inputs and returns the last value of r0.
 // In pre-1.4 pixel shaders each t register changes from a coordinate to a
 // writable temporary. Lower it separately on each pass through the stream.
@@ -1538,12 +1722,8 @@ struct Legacy {
 const LOADED: [u32; 16] = [
     0, 1, 2, 3, 4, 10, 0x10a, 5, 0x105, 0x205, 0x305, 0x405, 0x505, 0x605, 0x705, 0x100,
 ];
-/// Whether the device is Direct3D 8's.
-static mut BY_REGISTER: bool = false;
-#[no_mangle]
-pub unsafe extern "C" fn legacy_inputs() {
-    BY_REGISTER = true;
-}
+/// Whether the device is Direct3D 8's, whose vertex shaders declare no inputs.
+pub static mut BY_REGISTER: bool = false;
 impl Legacy {
     fn lower(&mut self, i: &mut Instruction, info: &mut Info) -> Result {
         if i.token & 0x0f000000 != 0 {
@@ -1667,7 +1847,7 @@ impl Legacy {
                     self.written |= 1 << n;
                     i.dest.register = (i.dest.register & 4095) | ((16 + n as u32) << 16);
                 }
-                3 if n < 4 && v.minor < 4 && op == 65 => info.texcoords |= 1 << n,
+                3 if n < if v.minor < 4 { 4 } else { 6 } && op == 65 => info.texcoords |= 1 << n,
                 8 | 9 => return Err(Error::Register),
                 _ => {}
             }
@@ -1686,7 +1866,8 @@ fn translate(
 ) -> Result {
     let mut decoder = Decoder::new(words)?;
     let v = decoder.version;
-    if !(matches!((v.major, v.minor), (2, 0 | 1) | (3, 0))
+    // 255 is a version of software processing (vs_2_sw, ps_3_sw).
+    if !(matches!((v.major, v.minor), (2, 0 | 1 | 255) | (3, 0 | 255))
         || v.major == 1
             && v.minor <= if v.pixel { 4 } else { 1 })
     {
@@ -1739,6 +1920,10 @@ fn translate(
             legacy.lower(&mut i, &mut info)?;
         }
         info.inspect(&i)?;
+        if i.token & 65535 == 30 {
+            *info.labels.get_mut(info.labelled).ok_or(Error::Limit)? = (index(i.sources[0]), decoder.place());
+            info.labelled += 1;
+        }
         if matches!(i.token & 65535, 47 | 48 | 81) {
             declaration(t, &i)?;
         }
@@ -1763,10 +1948,7 @@ fn translate(
     for &slot in &info.sampler_list[..info.samples] {
         let kind = info.style[slot] >> 24;
         if kind != 0 {
-            // A program of version 1 names no kind: it reads what is bound.
-            if !(matches!((info.sampler[slot], kind), (2, 4) | (4, 2))
-                || v.major == 1 && kind == 3)
-            {
+            if kind > 4 || read_as(v, info.sampler[slot]) >> kind & 1 == 0 {
                 return Err(Error::Layout);
             }
             info.sampler[slot] = kind;
@@ -1830,14 +2012,48 @@ fn translate(
     let mut flow = Flow::default();
     let mut legacy = Legacy::default();
     let mut decoder = Decoder::new(words)?;
+    // A subroutine is written out at each of its calls, as none calls itself.
+    let mut callers = [decoder; 8];
+    let mut calls = 0;
     while let Some(i) = decoder.next()? {
         meta[0] = i.at as u32;
         meta[1] = i.token & 65535;
         let mut i = i;
+        match i.token & 65535 {
+            // The first past the program's own instructions is a subroutine's.
+            28 | 30 if calls == 0 => break,
+            28 | 30 => {
+                if flow.close()? != 25 {
+                    return Err(Error::Control);
+                }
+                t.write_str("}\n")?;
+                calls -= 1;
+                decoder = callers[calls];
+                continue;
+            }
+            25 | 26 => {
+                let label = index(i.sources[0]);
+                let place = info.labels[..info.labelled].iter().find(|one| one.0 == label)
+                    .ok_or(Error::Control)?.1;
+                if i.token & 65535 == 26 {
+                    condition(t, &info, i.sources[1])?;
+                }
+                t.write_str("{\n")?;
+                flow.open(25)?;
+                *callers.get_mut(calls).ok_or(Error::Limit)? = decoder;
+                calls += 1;
+                decoder.goes_to(place);
+                continue;
+            }
+            _ => {}
+        }
         if v.major == 1 {
             legacy.lower(&mut i, &mut info)?;
         }
         flow.next(t, &info, &i)?;
+    }
+    if calls != 0 {
+        return Err(Error::Control);
     }
     if flow.pad_count != 0 {
         return Err(Error::Opcode);
@@ -1863,7 +2079,8 @@ fn translate(
     };
     meta[4..8].copy_from_slice(&info.opcodes);
     for (j, &n) in info.sampler_list[..info.samples].iter().enumerate() {
-        meta[8 + j] = n as u32 | (info.sampler[n] << 8);
+        let declared = info.sampler[n];
+        meta[8 + j] = n as u32 | declared << 8 | read_as(info.version, declared) << 16;
     }
     for n in 0..16 {
         if info.input[n] != NONE {
