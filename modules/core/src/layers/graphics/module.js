@@ -664,6 +664,8 @@ export function createGraphicsModule(){
              * thread that shows the run's.
              */
             const workerEnd = drawing ? device?.worker ?? config?.worker ?? null : null;
+            // With no thread of its own to read them, a ring is the engine's alone, and no longer.
+            drawing && !workerEnd && readRings('copy');
             const remote = workerEnd
                 ? connectGraphicsWorker({
                     worker: workerEnd,

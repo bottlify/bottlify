@@ -6,6 +6,7 @@
 
 import { BufferUsage, ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { utf8 } from '../../../system/text.js';
+import { contentName } from '../../../system/hash.js';
 import { ownedBuffer } from '../../../system/buffers.js';
 import { relayed } from '../internal/relayed.js';
 import { KeptCommands } from './kept-commands.mjs';
@@ -64,16 +65,17 @@ function attributesOf(pairs, read){
 const spent = (/** @type {string} */ name)=>({ name, calls: 0, ms: new Float64Array(2) });
 const TAKEN = spent('textures taken for a fence');
 const TRANSLATED = spent('shaders translated'), PIPELINES = spent('pipelines asked for');
+const MODULES = spent('shader modules asked for');
+/** The last ten pipelines asked for: of which shaders, how many modules with it, at which frame.
+ * One in the midst of play is a hitch, the GPU's process having to build it. @type {string[]} */
+const LATELY = [];
 const BACK = spent('back buffers read back'), TARGETS = spent('other targets read back');
 /** @param {typeof TAKEN} on @param {number} from  when it began */
 function spend(on, from){
     const took = performance.now() - from;
     on.calls++;
     on.ms[0] += took;
-    if (took > on.ms[1])
-    {
-        on.ms[1] = took;
-    }
+    on.ms[1] = Math.max(on.ms[1], took);
 }
 /** What ended a pass before its frame did, how often: each costs a tiled GPU the load and the
  * store of its targets. @type {Map<string, number>} */
@@ -87,9 +89,10 @@ const tallied = of=>[...of].sort((a, b)=>b[1] - a[1])
 const HELD = new Set();
 /** Their line of a report. */
 export const spentLine = ()=>[
-    ...[TAKEN, TRANSLATED, PIPELINES, BACK, TARGETS].map(
+    ...[TAKEN, TRANSLATED, MODULES, PIPELINES, BACK, TARGETS].map(
         ({ name, calls, ms: [ms, worst] })=>`${name} ${calls} in ${Math.round(ms)} ms, `
             + `the longest ${worst.toFixed(1)}`),
+    `pipelines lately: ${LATELY.join(', ') || 'none'}`,
     `passes ended by: ${tallied(CUTS)}`, `submits for: ${tallied(SUBMITS)}`,
     ...[...HELD].map(held=>held())].join('; ');
 
@@ -123,13 +126,45 @@ export function createProbeSync(device, compiledModule, width, height,
         throw new RangeError('Bad D3D9 probe extent');
     }
     core.auto_depth(Number(options.autoDepth ?? true));
-    /** @param {number} words @param {number} how */
-    function compileShader(words, how){
-        const began = performance.now();
-        const length = core.compile_shader(words, how);
+    /** The bytecode of the program's shaders by its name, for a text to be made before a draw. */
+    const programs = new Map();
+    /**
+     * Translates a program's words, or a transformed vertex without any, in the one way a draw
+     * asks for: how long the text is, or why there is none.
+     *
+     * @param {any} tokens @param {number} decl
+     * @param {any[]} how  `[flags]` of a text for every draw, or `[flags, points, requested, fvf]`;
+     *     and the kinds of its reads
+     */
+    function translate(tokens, decl, [[flags, points, requested, fvf], styles]){
+        const began = performance.now(), count = tokens?.length;
+        tokens && new Uint32Array(core.memory.buffer, core.token_input(), count).set(tokens);
+        styles && new Uint32Array(core.memory.buffer, core.style_input(), 16).set(styles);
+        const length = !tokens ? core.compile_transformed(decl, requested)
+            : points === undefined ? core.compile_shader(count, flags)
+                : decl ? core.compile_vertex(count, decl, points, requested)
+                    : core.compile_fvf(count, fvf, points, requested);
         spend(TRANSLATED, began);
         return length;
     }
+    const textMade = (/** @type {number} */ length)=>
+        utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), checked(length)));
+    /** What a text is made from, as the next run or another build of ours finds it again. */
+    const sourceOf = (/** @type {any} */ program, /** @type {any} */ decl, /** @type {any} */ how)=>
+        JSON.stringify([program ?? 0, declarations.get(decl)?.name ?? 0, how]);
+    /** @param {string} source  one of `sourceOf`'s, and the uses its lines are marked for */
+    function textOf(source){
+        const [from, ...uses] = source.split('+');
+        const [program, layout, how] = JSON.parse(from);
+        const decl = layout && [...declarations].find(([, { name }])=>name === layout)?.[0];
+        if (program && !programs.has(program) || decl === undefined)
+        {
+            return null;
+        }
+        const length = translate(programs.get(program), decl, how);
+        return length > 0 ? uses.reduce(marked, { code: textMade(length), name: from }).code : null;
+    }
+    const sources = device.sources?.(options.translator ?? '', textOf);
     const start = core.input(), capacity = core.capacity();
     let input = new Uint8Array(core.memory.buffer, start, capacity);
     const com = options.comBindings ? core.com_changes() / 4 : 0;
@@ -275,16 +310,16 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         packed.set(new Uint8Array(core.memory.buffer, ptr, bytes), dest);
     }
-    const staged = new Uint32Array(4097), renamed = new Uint32Array(4097);
-    /** The submit whose kept draws read each buffer last. */
-    const consumed = new Uint32Array(4097);
+    const wordEach = ()=>new Uint32Array(core.buffer_slots() + 1);
+    // By buffer, the last is the submit whose kept draws read it last.
+    const staged = wordEach(), renamed = wordEach(), consumed = wordEach();
     let used = 0, baseOffset = 0, serial = 1;
     /** Where Rust reads which submit is being gathered. */
     const submitWord = core.submit_number() / 4;
     state[submitWord] = serial;
     /** @type {any} */
     const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
-        shaderRequests: 0, shaderCreates: 0, shaderHits: 0, liveShaders: 0,
+        shaderCreates: 0, shaderHits: 0, liveShaders: 0,
         pipelineCreates: 0, pipelineHits: 0, liveImages: 0, textureWrites: 0,
         mipsGenerated: 0, mipPasses: 0,
         stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
@@ -352,7 +387,7 @@ export function createProbeSync(device, compiledModule, width, height,
         refreshViews();
     }
     /** Each storage's, for the buffer it has once something is written or drawn from. */
-    const sizes = new Uint32Array(4097), usages = new Uint32Array(4097);
+    const sizes = wordEach(), usages = wordEach();
     /** Whether a storage had one before: written whole again, it takes what another left. */
     const idled = new Uint8Array(4097);
     /** @param {number} slot */
@@ -707,9 +742,13 @@ export function createProbeSync(device, compiledModule, width, height,
         const slope = key & 2 ? floats[at + 54] : 0;
         // A WebGPU depthBias step varies by backend and backing format.
         // Keep D3D9's normalized value in both the cache and the shader.
-        const bias = targets.z && (key & 2) ? floats[at + 104] : 0;
+        const exact = targets.z && (key & 2) ? floats[at + 104] : 0;
+        // In the pipeline, never by the shader: one that writes depth has the GPU test it late.
+        // In whole steps of the format, less than one being one, or each number is a pipeline.
+        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
+        const bias = exact && Math.sign(exact) * Math.max(1, Math.round(Math.abs(exact) * all));
         const clamp = bias !== 0 && slope === 0
-            && supportsDepthClamp(device, targets.z.gpu.format, bias);
+            && supportsDepthClamp(device, targets.z.gpu.format, exact);
         const separate = key >> 16 & 255 && state[at + 105] & 65536 ? state[at + 105] : 0;
         const ccw = stencil && state[at + 108] & 65536 ? state[at + 108] : stencil;
         const masks = targets.colors.length > 1 ? state[at + 106] : 0;
@@ -770,6 +809,7 @@ export function createProbeSync(device, compiledModule, width, height,
         prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
         bias, clamp, separate, ccw, masks, tested)
     {
+        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
         const screen = (key & 16) !== 0;
         const plain = (key & 0x1000000) !== 0;
         const factors = blendPart(key >> 16, operation);
@@ -839,12 +879,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const level = many ? 2 : Number((key & 0x40000000) !== 0);
         const entry = which || (ps ? 'ps_main' : !vs ? 'shade'
             : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
-        // In the pipeline, never by the shader: one that writes depth has the GPU test it late. A
-        // bias of less than a step of the format is one step, not none.
-        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
-        const steps = clamp ? clampSteps : Math.max(1, Math.round(Math.abs(bias) * all));
-        const counted = bias && Math.sign(bias) * steps;
-        const began = performance.now();
+        const began = performance.now(), before = MODULES.calls;
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
             state[at + 112]), flat, clip, tested);
         const built = device.createRenderPipeline({
@@ -865,13 +900,16 @@ export function createProbeSync(device, compiledModule, width, height,
             depthStencil: targets.z ? { format: targets.z.gpu.format,
                 depthWriteEnabled: Boolean(key & 2048),
                 depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: slope,
-                depthBias: counted,
-                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias)) : 0,
+                depthBias: clamp ? Math.sign(bias) * clampSteps : bias,
+                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias / all)) : 0,
                 stencilFront: stencilFace(ccw),
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
         });
         spend(PIPELINES, began);
+        const [by, and] = [vs, ps].map(one=>one?.name.split('"')[1]);
+        LATELY.push(`${by ?? entryPoint} with ${and ?? entry} and ${MODULES.calls - before
+        } modules at frame ${SUBMITS.get('a frame shown') ?? 0}`) > 10 && LATELY.shift();
         const shade = [entry, key & 0x40000000 && 'chain', pixels.late].filter(Boolean).join(' ');
         built.shade = shades[shade] ??= [0];
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
@@ -1826,8 +1864,6 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     // What waited for the submit: counts to read, objects its draws read.
     function settled(){
-        // Half a megabyte each in the GPU's process, and of no use once its pipelines are made.
-        performance.now() - modulesAsked > (options.modulesMs ?? 10_000) && letModulesGo();
         queries.submitted();
         images.submitted();
         renames.submitted();
@@ -1904,16 +1940,22 @@ export function createProbeSync(device, compiledModule, width, height,
     // needs a module, so unused variants never reach the browser compiler.
     const modules = new Map();
     const native = new Map();
+    // Those no shader is of now, the first to go first: a program that makes its shaders again, as
+    // it goes from level to level, finds the pipelines of each.
+    const retired = new Set();
     const capacityLimit = 64;
-    /** When a pipeline last asked for one. */
-    let modulesAsked = 0;
-    const letModulesGo = ()=>{
-        stats.moduleEvictions += native.size;
-        native.clear();
-        stats.liveShaders = 0;
+    // Every pipeline to come asks for one, in the midst of a frame: as many are kept as the
+    // owner gives room for, and past it the one asked for longest ago goes alone.
+    const moduleRoom = options.moduleBytes ?? 50 << 20;
+    let moduleBytes = 0;
+    /** What one takes in the GPU's process (Chrome 159, by modules of 1 to 10 KB of text). */
+    const costOf = (/** @type {any} */ shared)=>400_000 + 100 * shared.code.length;
+    const letModuleGo = (/** @type {any} */ shared, evicted = 0)=>{
+        moduleBytes -= native.delete(shared) ? costOf(shared) : 0;
+        stats.moduleEvictions += evicted;
+        stats.liveShaders = native.size;
     };
-    stats.moduleEvictions = 0;
-    stats.sourceCount = 0;
+    stats.moduleEvictions = stats.sourceCount = 0;
     /**
      * Rust marks just the inter-stage color fields in each source. Resolve
      * them lazily on pipeline misses, also for shaders registered before
@@ -1921,7 +1963,6 @@ export function createProbeSync(device, compiledModule, width, height,
      *
      * @param {any} code
      */
-    const flatCode = code=>code.replaceAll('/*flat*/', '@interpolate(flat) ');
     // Resolve the portable user-plane path only on clipped pipeline misses.
     // A disabled draw keeps the compact constant ABI and no extra varyings.
     let clipLibrary;
@@ -1947,65 +1988,63 @@ export function createProbeSync(device, compiledModule, width, height,
     /**
      * A source with the lines marked for a use it has, kept beside it.
      *
-     * @param {any} shared @param {string} use @param {string} [library]
+     * @param {any} shared @param {string} use
      */
-    const marked = (shared, use, library = '')=>shared[use] ??= { code:
-        shared.code.replaceAll(new RegExp(`/\\*${use}\\s(.*?)\\*/`, 'gs'), '$1') + library };
+    const marked = (shared, use)=>shared[use] ??= { name: shared.name && `${shared.name}+${use}`,
+        code: use === 'flat' ? shared.code.replaceAll('/*flat*/', '@interpolate(flat) ')
+            : shared.code.replaceAll(new RegExp(`/\\*${use}\\s(.*?)\\*/`, 'gs'), '$1')
+                + (use === 'clip' ? clipLibrary ??= utf8.decode(new Uint8Array(core.memory.buffer,
+                    core.clip_shader(), core.clip_shader_size())) : '') };
     /** @param {any} shared @param {boolean} flat @param {boolean} clip */
     function nativeShader(shared, flat, clip, tested = false){
-        if (tested)
-        {
-            shared = marked(shared, 'tested');
-        }
-        if (clip)
-        {
-            clipLibrary ??= utf8.decode(
-                new Uint8Array(core.memory.buffer, core.clip_shader(), core.clip_shader_size()));
-            shared = marked(shared, 'clip', clipLibrary);
-        }
-        if (flat && shared.code.includes('/*flat*/'))
-        {
-            shared = shared.flat ??= { code: flatCode(shared.code) };
-        }
-        modulesAsked = performance.now();
+        shared = tested ? marked(shared, 'tested') : shared;
+        shared = clip ? marked(shared, 'clip') : shared;
+        shared = flat && shared.code.includes('/*flat*/') ? marked(shared, 'flat') : shared;
         let shader = native.get(shared);
+        // Put back last: the order is the order of the asking.
+        native.delete(shared);
         if (!shader)
         {
-            native.size === (options.modules ?? 1024) && letModulesGo();
-            shader = device.createShaderModule({ code: shared.code });
+            moduleBytes += costOf(shared);
+            for (const one of native.keys())
+            {
+                moduleBytes > moduleRoom && letModuleGo(one, 1);
+            }
+            const began = performance.now();
+            shader = device.createShaderModule({ code: shared.code, source: shared.name });
+            spend(MODULES, began);
             // Either has the GPU test depth after it.
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
             shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
-            native.set(shared, shader);
-            stats.liveShaders = native.size;
         }
+        native.set(shared, shader);
+        stats.liveShaders = native.size;
         return shader;
     }
     /** @param {string} code */
-    function acquire(code, outputs = 1){
+    function acquire(code, outputs = 1, name = ''){
         let shared = modules.get(code);
-        stats.shaderRequests++;
         stats[shared ? 'shaderHits' : 'sourceCount']++;
-        shared ?? modules.set(code, shared = { refs: 0, code, outputs });
+        shared ?? modules.set(code, shared = { refs: 0, code, outputs, name });
         shared.refs++;
+        retired.delete(shared);
         return shared;
     }
     /** @param {any} shared */
     function dropNative(shared){
-        native.delete(shared);
-        for (const use of ['flat', 'tested', 'clip'])
-        {
-            shared[use] && dropNative(shared[use]);
-        }
+        letModuleGo(shared);
+        ['flat', 'tested', 'clip'].forEach(use=>shared[use] && dropNative(shared[use]));
     }
     /** @param {any} shared */
     function drop(shared){
-        if (!--shared.refs)
+        --shared.refs || retired.add(shared);
+        if (retired.size > 1024)
         {
-            modules.delete(shared.code);
-            dropNative(shared);
-            stats.liveShaders = native.size;
+            const [first] = retired;
+            retired.delete(first);
+            modules.delete(first.code);
+            dropNative(first);
         }
     }
     const dropOf = (/** @type {any} */ info)=>drop(info.shared);
@@ -2049,23 +2088,13 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return info;
         }
-        const tokens = entry.tokens;
-        if (tokens)
-        {
-            new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        }
-        if (sampled?.vertexStyle)
-        {
-            setStyles(entry, sampled.refs, sampled.refs.length - 2*entry.reads.length);
-            points |= 8;
-        }
-        const length = checked(!tokens ? core.compile_transformed(decl, requested)
-            : decl ? core.compile_vertex(tokens.length, decl, points, requested)
-                : core.compile_fvf(tokens.length, fvf, points, requested));
+        const styles = sampled?.vertexStyle
+            && stylesOf(entry, sampled.refs, sampled.refs.length - 2*entry.reads.length);
+        const how = [[0, styles ? points | 8 : points, requested, decl ? 0 : fvf], styles || null];
+        const code = textMade(translate(entry.tokens, decl, how));
         const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 72);
         const { attrs, streams } = attributesOf(meta.subarray(40, 72), meta.subarray(24, 40));
-        const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
-        const shared = acquire(code);
+        const shared = acquire(code, 1, sourceOf(entry.program, decl, how));
         const lastOffset =
             attrs[0].reduce((max, /** @type {any} */ attr)=>Math.max(max, attr.offset), 0);
         info = { shared, attrs, streams, shape, fog, lastOffset,
@@ -2075,9 +2104,8 @@ export function createProbeSync(device, compiledModule, width, height,
         return info;
     }
     /** @param {any} entry @param {any} refs @param {number} first */
-    function setStyles(entry, refs, first){
-        const styles = new Uint32Array(core.memory.buffer, core.style_input(), 16);
-        styles.fill(0);
+    function stylesOf(entry, refs, first){
+        const styles = Array(16).fill(0);
         for (let i = 0; i < entry.reads.length; i++)
         {
             const slot = entry.reads[i] & 255;
@@ -2086,6 +2114,7 @@ export function createProbeSync(device, compiledModule, width, height,
             styles[slot] = bits >>> 17 & 127 | (bits & 3 ? 0 : 4) | (bits & 12 ? 0 : 8)
                 | (bits & 48 ? 0 : 16) | bits >>> 30 << 12 | boundHere.lod << 7 | dimension << 24;
         }
+        return styles;
     }
     /** @param {any} entry @param {any} sampled @param {any} fog */
     function pixelVariant(entry, sampled, fog){
@@ -2096,39 +2125,12 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return cached.shared;
         }
-        const tokens = entry.tokens;
-        if (style)
-        {
-            setStyles(entry, sampled.refs, 0);
-        }
-        new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        const length = checked(compileShader(tokens.length,
-            (style ? 0x10000 : 0) | (fog ? 0x20000 : 0)));
-        const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
-        const shared = acquire(code, entry.shared.outputs);
+        const how = [[(style ? 0x10000 : 0) | (fog ? 0x20000 : 0)],
+            style ? stylesOf(entry, sampled.refs, 0) : null];
+        const shared = acquire(textMade(translate(entry.tokens, 0, how)), entry.shared.outputs,
+            sourceOf(entry.program, 0, how));
         entry.variants.set(signature, { shared });
         return shared;
-    }
-    /**
-     * @param {any} which @param {number} id @param {any} code @param {number} count
-     * @param {any} [meta] @param {any} [tokens]
-     */
-    function register(which, id, code, count, fvf = 0, meta, tokens){
-        if (typeof code !== 'string' || !code.length)
-        {
-            throw new TypeError('Expected compiled WGSL');
-        }
-        checked(core.register_shader(unsigned(id), Number(which === pixel), unsigned(count), fvf,
-            Number(Boolean(tokens)), meta?.[42] ?? 0));
-        const outputs = which === pixel ? meta?.[3] ?? 1 : 0;
-        const shared = which === vertex && tokens ? null : acquire(code, outputs);
-        const reads = meta?.slice(8, 8 + meta[1]);
-        const explicit = meta?.[41] ?? 0;
-        which.modules.set(id, { shared, explicit, locations: meta?.[40] ?? 0,
-            legacy: !!tokens && (tokens[0] >>> 8 & 255) < 3,
-            textured: Boolean(meta?.[1]),
-            reads, signature: reads?.join(',') + '/' + explicit, tokens,
-            variants: tokens ? new Map() : null });
     }
     /** @param {any} which @param {number} id */
     function release(which, id){
@@ -2137,6 +2139,7 @@ export function createProbeSync(device, compiledModule, width, height,
         which.modules.delete(id);
         entry.shared && drop(entry.shared);
         entry.variants?.forEach(dropOf);
+        programs.delete(entry.program);
     }
     /** @param {any} which @param {number} id @param {any} tokens @param {number} fvf */
     function create(which, id, tokens, fvf){
@@ -2145,8 +2148,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             throw new TypeError('Expected D3D9 shader DWORDs for the given stage');
         }
-        new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        const length = compileShader(tokens.length, unsigned(fvf));
+        const length = translate(tokens, 0, [[unsigned(fvf)]]);
         const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 43);
         // The live COM device already validated version, token structure and
         // register limits on Create. Keep unsupported bytecode bindable for
@@ -2166,10 +2168,21 @@ export function createProbeSync(device, compiledModule, width, height,
             throw new Error('D3D9 compiler error ' + length + ' at word ' + meta[0]
                 + ' (opcode ' + meta[1] + ')');
         }
-        const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
-        const needsVariant = (which === vertex && !fvf) || meta[1]
-            || (which === pixel && (tokens[0] >>> 8 & 255) < 3);
-        register(which, id, code, meta[0], fvf, meta, needsVariant ? tokens.slice() : null);
+        // The program's words may be another's by then.
+        const kept = tokens.slice(), program = contentName(kept);
+        const old = (tokens[0] >>> 8 & 255) < 3;
+        const varies = (which === vertex && !fvf) || meta[1] || (which === pixel && old);
+        checked(core.register_shader(unsigned(id), Number(which === pixel), meta[0], fvf,
+            Number(Boolean(varies)), meta[42]));
+        const shared = which === vertex && varies ? null : acquire(textMade(length),
+            which === pixel ? meta[3] : 0, sourceOf(program, 0, [[fvf], null]));
+        const reads = meta.slice(8, 8 + meta[1]), explicit = meta[41];
+        which.modules.set(id, { shared, explicit, locations: meta[40], program, reads,
+            legacy: Boolean(varies) && old, textured: meta[1] > 0,
+            signature: reads.join(',') + '/' + explicit, tokens: varies ? kept : null,
+            variants: varies ? new Map() : null });
+        programs.set(program, kept);
+        sources?.came();
     }
     return {
         /** @param {number} id @param {Uint32Array} tokens */
@@ -2179,10 +2192,6 @@ export function createProbeSync(device, compiledModule, width, height,
         /** @param {number} id @param {Uint32Array} tokens */
         createPixelShader(id, tokens){
             create(pixel, id, tokens, 0);
-        },
-        /** @param {number} id @param {string} code @param {number} floatRegisters */
-        registerPixelShader(id, code, floatRegisters){
-            register(pixel, id, code, floatRegisters);
         },
         boundDeclaration(){
             return core.bound_declaration() >>> 0;
@@ -2548,11 +2557,12 @@ export function createProbeSync(device, compiledModule, width, height,
             let shape = shapes.get(bytes);
             if (!shape)
             {
-                shape = { bytes, number: ++nextDeclaration, refs: 0 };
+                shape = { bytes, name: contentName(data), number: ++nextDeclaration, refs: 0 };
                 shapes.set(bytes, shape);
             }
             shape.refs++;
             declarations.set(id, shape);
+            sources?.came();
         },
         /** @param {number} id */
         releaseVertexDeclaration(id){
@@ -2565,17 +2575,10 @@ export function createProbeSync(device, compiledModule, width, height,
                 shape.pre?.variants.forEach(dropOf);
                 for (const program of vertex.modules.values())
                 {
-                    if (program.variants)
-                    {
-                        for (const [key, item] of program.variants)
-                        {
-                            if (item.shape === shape.number)
-                            {
-                                drop(item.shared);
-                                program.variants.delete(key);
-                            }
-                        }
-                    }
+                    program.variants?.forEach((/** @type {any} */ item, /** @type {any} */ key)=>{
+                        item.shape === shape.number && program.variants.delete(key)
+                            && drop(item.shared);
+                    });
                 }
             }
         },
@@ -2681,6 +2684,7 @@ export function createProbeSync(device, compiledModule, width, height,
             queries.dispose();
             renames.dispose();
             HELD.delete(held);
+            sources?.end();
             images.dispose();
             onScreen?.overwriting(texture);
             texture.destroy();

@@ -79,7 +79,9 @@ export const TEB = Object.freeze({
     SAME_TEB_FLAGS: 0xfca,
     /** Past the end of Windows' own: the C runtimes' words (`msvcrt/thread-words.js`). */
     RUNTIME_WORDS: 0x1000,
-    SIZE: 0x1240,
+    /** The two pieces of files the thread is copying out of (`file-guest.js`). */
+    FILE_READS: 0x1240,
+    SIZE: 0x1248,
 });
 
 /** SameTebFlags' HasFiberData: the thread runs fibers, FiberData is the current one. */
@@ -265,7 +267,8 @@ export const TEB64 = Object.freeze({
     SAME_TEB_FLAGS: 0x17ee,
     // Past TlsSlots (0x1480) and TlsLinks, the fields a program reads.
     RUNTIME_WORDS: 0x1840,
-    SIZE: 0x1a80,
+    FILE_READS: 0x1a80,
+    SIZE: 0x1a88,
 });
 
 export const PEB64 = Object.freeze({

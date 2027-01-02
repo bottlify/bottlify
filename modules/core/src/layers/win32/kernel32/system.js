@@ -26,6 +26,8 @@ import { struct, union } from '../../../system/layout.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { lstrcpyCode, lstrcpyLongCode, lstrlenCode, lstrlenLongCode } from './lstr.js';
 import { assemble } from '../msvcrt/guest-code.js';
+import { COMPILED as FILE_CODE } from './file-guest.calls.js';
+import { createCodeOverHandles } from './handle-table.js';
 import { createWin9xFunctions } from './win9x.js';
 import { askChild, isChildThread, threadArg } from './cross-process.js';
 import { accessibleSpan } from './process-memory.js';
@@ -330,6 +332,9 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  *           false where the run cannot reach it.
  * @property {import('./processor.js').Processors} processors  The process's
  *           processors, which every other interface that counts them shares.
+ * @property {() => number | null} [handleTable]  the handles' words (`handle-table.js`)
+ * @property {(bytes: number, faults?: import('./code-arena.js').Faults) => number} [allocateCode]
+ *           Room for the guest's own GetFileType; absent, it stays a host call.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose SYSTEM_INFO
  *           is laid out for it and names the x64 processor; absent, 4.
  * @property {boolean} [machine64]  The machine is a 64-bit Windows (`roadmap/x64.md`,
@@ -1075,6 +1080,11 @@ export function createSystemFunctions(host){
     /** Both time queries answer the same thing; see GetLocalTime. @param {number} address */
     const setNow = address=>setSystemTime(guest, address, Math.trunc(host.systemTimeMs()));
 
+    /** GetFileType's guest code, of a file the guest has a row of (`file-guest.js`). */
+    const inGuest = createCodeOverHandles(FILE_CODE, ()=>table, { guest,
+        pointerSize: host.pointerSize, allocateCode: host.allocateCode,
+        handleTable: host.handleTable });
+
     const table = {
         /**
          * A runtime picks its memcpy and its floating-point paths from these,
@@ -1438,6 +1448,7 @@ export function createSystemFunctions(host){
          */
         GetFileType: {
             sig: 'DWORD GetFileType(HANDLE hFile)',
+            ...inGuest('GetFileType'),
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const target = object(handle);
