@@ -669,6 +669,7 @@ export async function openRunCache(opened = {}){
     let toZero = 0;
     let zeroedAhead = 0;
     /** The pages a program gave back zeroed here, so it waits for no zeros where it asks again. */
+    // cold: made once a run.
     const zeroing = inParts(()=>{
         const done = pages?.zeroAhead(ZEROED_PART) ?? 0;
         toZero -= done;

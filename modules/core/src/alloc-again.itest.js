@@ -48,7 +48,8 @@ const program = ()=>buildExe({ codeSize: 0x400, data: { rounds: u32(ROUNDS) },
     } });
 
 test('64 MiB asked for a while after as many were given back are zeros, and ready', async t=>{
-    const app = await createApp({ executable: program(), memorySize: 256 * MIB, cpu: { cores: 1 } });
+    const app = await createApp({ executable: program(), memorySize: 256 * MIB,
+        cpu: { cores: 1 } });
     t.after(()=>app.dispose());
     assert.equal(await app.run({ timeoutMs: 60_000 }) >>> 0, 0);
     const { zeroedAhead } = app.runCache();
