@@ -2054,6 +2054,56 @@ test('a thread of higher priority woken by the running one takes the processor a
     assert.deepEqual(sched.diagnostics().recentWakes, ['worker by main (running) preempting']);
 });
 
+test('a ready thread put above the running one takes the processor at once', ()=>{
+    /** @type {Record<string, (sched: any, worker: any, main: any) => void>} */
+    const ways = {
+        raised: (sched, worker)=>sched.setPriority(worker, 15),
+        'resumed after it was raised': (sched, worker)=>{
+            sched.suspend(worker);
+            sched.setPriority(worker, 2);
+            sched.resume(worker);
+        },
+        'left above by the running one, lowered': (sched, worker, main)=>
+            sched.setPriority(main, -2),
+    };
+    for (const [way, act] of Object.entries(ways))
+    {
+        /** @type {any} */
+        let worker = null;
+        /** @type {any} */
+        let main = null;
+        /** @type {any} */
+        let sched = null;
+        const cpu = wakingCpu(()=>{
+            // Made inside main's turn, as CreateThread makes it: main was alone as it began.
+            worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+            assert.equal(cpu.stops, 0, 'an equal waits for the turn to end');
+            act(sched, worker, main);
+        });
+        sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+
+        assert.equal(sched.runOnce().instructions, 10, `${way}: the slice ended at the call`);
+        assert.equal(sched.runOnce().ran, worker, `${way}: and it has the next turn`);
+    }
+});
+
+test('a priority that puts nobody above the running thread ends no turn', ()=>{
+    /** @type {any} */
+    let sched = null;
+    const cpu = wakingCpu(()=>{
+        const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+        sched.setPriority(worker, -1);
+        sched.setPriority(worker, 0);
+        sched.setPriority(sched.current(), 2);
+        sched.setPriority(worker, 2);
+    });
+    sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    assert.equal(sched.runOnce().instructions, 50_000);
+    assert.equal(cpu.stops, 0);
+});
+
 test('a thread woken at the same priority or lower waits for the slice to end', ()=>{
     for (const priority of [0, -1])
     {
