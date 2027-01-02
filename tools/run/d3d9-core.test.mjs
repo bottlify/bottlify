@@ -379,8 +379,8 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
     const records = [...setup, bind, record('SetIndices', 18),
         record('SetVertexShader', 7), record('SetPixelShader', 8)];
     const indexed = record('DrawIndexedPrimitive', 4, 0, 0, 3, 0, 1);
-    // Fewer than 4096 draws, but enough constants to fill the 2 MiB upload twice.
-    for (let i = 1; i <= 620; i++)
+    // Fewer than 4096 draws, but enough constants to fill the 4 MiB upload twice.
+    for (let i = 1; i <= 1240; i++)
     {
         records.push(record('SetVertexShaderConstantF', 0, 1, 1, i, 0, 0, 0),
             record('SetPixelShaderConstantF', 0, 1, 1, 0, i, 0, 0), indexed);
@@ -395,7 +395,7 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
     assert.equal(core.memory.buffer.byteLength, before);
     assert.equal(core.bound_shader(0), 7);
     assert.equal(core.bound_shader(1), 8);
-    assert.equal(log.filter(row=>row[0] === 'draw').length, 620);
+    assert.equal(log.filter(row=>row[0] === 'draw').length, 1240);
     /** @type {any} */
     const uploads = log.filter(row=>row[0] === 'upload');
     assert.ok(uploads.length >= 3);
@@ -1761,6 +1761,17 @@ test('VS 1.1 supports implicit token lengths, declared inputs and masked positio
     assert.match(text, /result.pos=/);
     assert.equal(text.match(/dot\(s0,s1\)/g)?.length, 4);
     assert.ok(translate(core, [...words, 65535, 65535], 2).length < 0);
+});
+
+test('the second of a co-issued pair reads what the first writes as it was', ()=>{
+    const { core } = probe();
+    const { text, length } = translate(core, [0xffff0101,
+        1, 0x800f0000, 0x90e40000, // mov r0, v0
+        5, 0x80070000, 0x80e40000, 0x90e40000, // mul r0.rgb, r0, v0
+        0x40000001, 0x80080000, 0x80aa0000, // +mov r0.a, r0.b
+        65535]);
+    assert.ok(length > 0, 'compile_shader returned ' + length);
+    assert.match(text, /let held4=r0;[^]*let s0=held4\.zzzz;/);
 });
 
 test('PS 1.1 mul_x2 r0.rgb, t0, r0 preserves the previous alpha', ()=>{
