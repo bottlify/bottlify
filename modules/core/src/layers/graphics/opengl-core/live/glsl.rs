@@ -42,10 +42,10 @@ pub use kept::{bind_kept, kept, ready_kept, words, Kept, MOST};
 pub use reflection::glsl_choose_subroutines;
 pub use uniforms::{command, fill, glsl_write, lead, lose, refuse, state, Derived, Layout, WRITTEN};
 
-const TABLE: usize = 5845;
+pub(super) const TABLE: usize = 5845;
 pub const CURRENT: usize = 5846;
 /// The `Running` of the program in use.
-const RUNNING: usize = 5847;
+pub(super) const RUNNING: usize = 5847;
 pub(super) const OBJECTS: usize = 5848;
 
 const VERTEX: u32 = 0x8b31;
@@ -141,6 +141,9 @@ impl Running {
 
 pub struct Executable {
     serial: u32,
+    /// What it was linked from (`Made`), which every run knows it by; 0 for stages a pipeline put
+    /// together.
+    made_of: u64,
     /// Whether its fragment stage is passed a value flat.
     flat: bool,
     /// What the passes before the draw at hand made for it, in the order it has them.
@@ -167,6 +170,7 @@ impl Executable {
         }
         Box::new(Executable {
             serial,
+            made_of: 0,
             fog: linked.builtin_attributes.iter().any(|name| &**name == "gl_FogCoord"),
             values,
             blocks: linked.blocks.iter().map(|one| one.binding).collect(),
@@ -600,6 +604,72 @@ pub unsafe extern "C" fn glsl_feedback(
     program.feedback = input(at, bytes).split(|&b| b == 0).take(count).map(text).collect();
 }
 
+fn named(made: u64) -> String { format!("g{made:016x}") }
+
+/// The program in use by the name every run has for it (`named_text.rs`).
+pub fn name_of(s: &State) -> Option<String> {
+    current(s)?.exe().filter(|exe| exe.made_of != 0).map(|exe| named(exe.made_of))
+}
+
+fn choice(stage: Stage, location: u32) -> u32 { named_text::CHOICES + stage as u32 * 64 + location }
+
+/// What the text depends on of a program in use and no link says: each sampler's unit, and the
+/// function each subroutine uniform has, by stage and location.
+pub fn named_choices(s: &State, put: &mut impl FnMut(u32, u32)) {
+    let Some(exe) = active(s).filter(|_| running(s)) else { return };
+    for k in 0..exe.linked.samplers.len() { put(named_text::SAMPLERS + k as u32, exe.unit(k) as u32); }
+    for (stage, ..) in WRITTEN {
+        for one in &exe.linked.subroutines[stage as usize].uniforms {
+            put(choice(stage, one.location as u32), exe.chosen(stage, one).unwrap_or(0));
+        }
+    }
+}
+
+/// A program's values and choices before a name's were set in it.
+pub struct Was {
+    exe: *mut Executable,
+    values: Vec<(usize, u32)>,
+    choices: [Option<Vec<u32>>; 6],
+}
+
+impl Was {
+    pub unsafe fn back(self) {
+        for (at, value) in self.values { (&mut (*self.exe).values)[at] = value; }
+        (*self.exe).choices = self.choices;
+    }
+}
+
+/// Puts the program of a name in use, with what the name says of it.
+pub unsafe fn lend(s: &mut State, programs: &[&str], words: &[(u32, u32)]) -> Option<named_text::Lent> {
+    let [name] = programs else { return None };
+    let made = u64::from_str_radix(name.strip_prefix('g')?, 16).ok()?;
+    let running = objects(s)?.names.iter().flatten().filter_map(|one| one.running.as_ref())
+        .find(|one| one.exe().is_some_and(|exe| exe.made_of == made))?;
+    let (at, id) = (Rc::as_ptr(running) as u32, running.program);
+    let exe = running.exe()?;
+    if exe.layout.is_none() { exe.layout = Some(exe.laid().ok()?); }
+    let told = |number| words.iter().find(|one| one.0 == number).map_or(0, |one| one.1);
+    let mut was = Was { exe, values: Vec::new(), choices: Default::default() };
+    for k in 0..exe.linked.samplers.len() {
+        let one = &exe.linked.samplers[k];
+        let at = (exe.linked.uniforms[one.uniform].offset + one.element) as usize;
+        was.values.push((at, exe.values[at]));
+        // One of no context: its slots have sixteen units.
+        exe.values[at] = told(named_text::SAMPLERS + k as u32) & 15;
+    }
+    for (stage, ..) in WRITTEN {
+        let all = &exe.linked.subroutines[stage as usize].uniforms;
+        let count = all.iter().map(|one| one.location as usize + 1).max().unwrap_or(0);
+        let to = (count != 0).then(|| (0..count as u32).map(|k| told(choice(stage, k))).collect());
+        was.choices[stage as usize] = core::mem::replace(&mut exe.choices[stage as usize], to);
+    }
+    let serial = 0x8000_0000 | exe.serial;
+    let of = |stage| if exe.has(stage) { serial } else { 0 };
+    let set = [(CURRENT, id), (RUNNING, at), (TABLE, 0), (PROGRAM_V, of(Stage::Vertex)),
+        (PROGRAM_F, of(Stage::Fragment)), (assembly::SOURCES + 1, 0), (assembly::SOURCES + 3, 0)];
+    Some(named_text::Lent { program: Some(was), ..named_text::Lent::set(s, &set) })
+}
+
 unsafe fn serial_of(s: &State, made: Made) -> u32 {
     objects(s).map_or(0, |all| {
         let next = all.serials.len() as u32 + 1;
@@ -626,13 +696,16 @@ pub unsafe extern "C" fn glsl_link(s: &mut State, id: u32) -> bool {
             return false;
         }
     };
-    let exe = Executable::of(made, serial_of(s, program.made_of(s)));
+    let from = program.made_of(s).0;
+    let mut exe = Executable::of(made, serial_of(s, Made(from)));
+    exe.made_of = from;
     let running = program.running.get_or_insert_with(|| {
         Rc::new(Running { program: id, exe: UnsafeCell::new(None) })
     });
     *running.exe.get() = Some(exe);
     program.linked = true;
     program.log = String::new();
+    named_text::came(&named(from));
     true
 }
 
