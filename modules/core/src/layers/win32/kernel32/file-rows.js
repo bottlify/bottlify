@@ -36,6 +36,8 @@ const LONGEST = LARGE_BYTES / 2;
  * never does. One is kept by its address, its lowest bit said for a large one. */
 const LEFT_TO_READERS = 4;
 export const WINDOW_BYTES = 16384;
+/** How many pieces of files are remembered for the count of reads that come back (`again`). */
+const PIECES_KEPT = 32;
 /**
  * How many reads of an open one thread makes, and no other, before its seeks alone are the guest's.
  * Of an open that threads share they stay the host's as its reads are: between a seek that waits
@@ -104,9 +106,32 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
     let changes;
     /** Reads that had no window, by why. `large`: of more than one holds; `far`: one by itself;
      * `waits`: its bytes were not here; `beside`: another process of the run is there; `viewed`: a
-     * view of the program's writes the file. */
+     * view of the program's writes the file. Of the far: `first`, an open's first; `short`, of 4 KB
+     * and less; `again`, in a piece of the file that one of the last ones was in, by any open. */
     const counts = { given: 0, filled: 0, taken: 0, emptied: 0, large: 0, far: 0, waits: 0,
-        beside: 0, viewed: 0 };
+        beside: 0, viewed: 0, first: 0, short: 0, again: 0 };
+    /** The pieces of 64 KB the last reads by themselves were in, whatever open read them. */
+    const pieces = { keys: /** @type {string[]} */ (new Array(PIECES_KEPT).fill('')),
+        at: new Float64Array(PIECES_KEPT), next: 0 };
+    /** What a read by itself was. @param {Row} row @param {number} at @param {number} count
+     * @param {boolean} isFirst  of its open */
+    const countFar = (row, at, count, isFirst)=>{
+        counts.far++;
+        counts.first += isFirst ? 1 : 0;
+        counts.short += count <= LARGE_FROM ? 1 : 0;
+        const piece = Math.floor(at / LARGE_BYTES);
+        for (let k = 0; k < PIECES_KEPT; k++)
+        {
+            if (pieces.at[k] === piece && pieces.keys[k] === row.key)
+            {
+                counts.again++;
+                return;
+            }
+        }
+        pieces.keys[pieces.next] = row.key;
+        pieces.at[pieces.next] = piece;
+        pieces.next = (pieces.next + 1) % PIECES_KEPT;
+    };
     let target = guestTarget(guest);
     /** Whether the rows are given at all: for a diagnosis, and the gate's other arm. */
     let on = true;
@@ -367,12 +392,13 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             row.allowed = true;
             const held = row.length > 0 && stands(row) && at >= row.base
                 && at + count <= row.base + row.length;
+            const isFirst = row.near === -Infinity;
             const isNear = Math.abs(at - row.near) <= LARGE_BYTES;
             row.near = at;
             if (!held && (count > LONGEST || !isNear))
             {
                 // A read by itself: a window for it alone would cost more than it.
-                count > LONGEST ? counts.large++ : counts.far++;
+                count > LONGEST ? counts.large++ : countFar(row, at, count, isFirst);
                 row.length = 0;
                 row.follows = false;
                 return -1;
