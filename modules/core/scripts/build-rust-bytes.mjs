@@ -31,6 +31,10 @@ import { sourcesOfRoot } from '../../../tools/lib/wasm-atomics.mjs';
 const SRC = new URL('../src/', import.meta.url);
 /** The modules: the source and the bytes, from `src`, and what the two arrays are called. */
 export const PARTS = Object.freeze({
+    // Keep word offsets distinct and the calls' table out of shared memory.
+    bindings: { source: 'layers/graphics/d3d10/bindings-rust/lib.rs',
+        target: 'layers/graphics/d3d10/bindings-rust/bindings.bytes.js', name: 'BINDINGS',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     clock: { source: 'layers/kernel/internal/clock-rust/lib.rs',
         target: 'layers/kernel/internal/clock.bytes.js', name: 'CLOCK' },
     blocks: { source: 'layers/graphics/d3d10/blocks-rust/lib.rs',
