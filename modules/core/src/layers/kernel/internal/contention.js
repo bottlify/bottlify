@@ -35,6 +35,11 @@ export function createContention(now){
         /** `thread` queues on a mutex another holds. @param {any} mutex @param {any} thread */
         met(mutex, thread){
             const { owner } = mutex;
+            if (owner === null)
+            {
+                // Let go of on another executor since the caller looked.
+                return;
+            }
             if (mutex.meetings === undefined)
             {
                 if (mutexes.length === KEPT)

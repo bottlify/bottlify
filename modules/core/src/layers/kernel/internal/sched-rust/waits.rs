@@ -197,18 +197,36 @@ unsafe fn look_again(woken: u32, thread: u32) -> u32 {
     if count == 0 || get(get(thread + FLAGS)) & IS_SUSPENDED != 0 {
         return 0;
     }
-    let index = if get(thread + ALL) == 0 {
-        first_ready(thread, count)
-    } else if all_ready(thread, count) {
-        0
-    } else {
-        count
-    };
+    let index = ready_at(thread, count);
     if index == count {
         return 0;
     }
     hand(woken, thread, index);
     1
+}
+
+/// Which of the `count` it waits for it could be handed now, the first for all of them; `count`
+/// for none.
+unsafe fn ready_at(thread: u32, count: u32) -> u32 {
+    if get(thread + ALL) == 0 {
+        first_ready(thread, count)
+    } else if all_ready(thread, count) {
+        0
+    } else {
+        count
+    }
+}
+
+/// Whether what it has just queued for can be taken after all: another executor may have let go
+/// of it since the caller looked. Whoever lets go writes first and looks at the queue then, so of
+/// the two one sees the other.
+#[no_mangle]
+pub unsafe extern "C" fn wait_missed(woken: u32, thread: u32) -> u32 {
+    lock::take(woken);
+    let count = get(thread + WAITS);
+    let missed = ready_at(thread, count) != count;
+    lock::give(woken);
+    missed as u32
 }
 
 /// The next of the woken, off the list; 0 for none.

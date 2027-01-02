@@ -74,8 +74,9 @@ linked by each executor as a small module of its own, `cpu/internal/sleeps-rust`
    it leaves the queue, and the process is asked for what is left of the time.
 
 An executor never changes what an object is: a word the host keeps and that can be taken is the process's to
-answer. So nobody is let in between the process's look at an object and its joining the queue. A call that does
-change one, as a mutex let go is, wants the wait to look again once it has queued.
+answer. A call that does change one, as a mutex let go is, may do so between the process's look at it and its
+thread's joining the queue, so the rule is one for every object: who waits joins the queue and then looks again
+(`wait_missed`), who lets go writes the word and then looks at the queue. *Gate:* `kernel/let-go-meanwhile.test.js`.
 
 *Gates:* `kernel/sleeps.itest.js`, 1, 2 and 4 workers beside the process's own waits; `sleeps-elsewhere.itest.js`,
 whole programs, both ways. *In node*, a turn handed to and fro 400 times: the process asked 34 and 16 times (32 and

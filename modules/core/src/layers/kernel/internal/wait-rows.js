@@ -343,6 +343,17 @@ export function createWaitRows(run, left){
             sayWhether(thread, words);
             at.kernel.wait_begin(at.woken, wait.place, count, all ? 1 : 0);
         },
+        /** Whether what it has just begun to wait for came meanwhile: another executor lets go of
+         * an object by its word. @param {any} thread */
+        missed(thread){
+            const { place, rows: at, objects } = thread.wait;
+            for (let index = 0; index < objects.count; index++)
+            {
+                // A mutex's owner is told, not read where it lies.
+                told(objects.items[index]);
+            }
+            return at.kernel.wait_missed(at.woken, place) !== 0;
+        },
         /** It waits for nothing any more, whoever ended that. @param {any} thread */
         over(thread){
             const { wait } = thread;
