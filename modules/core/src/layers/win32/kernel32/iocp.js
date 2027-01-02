@@ -616,14 +616,14 @@ export function createIoCompletionPorts(host){
         {
             return STATUS.INVALID_PARAMETER;
         }
-        if (drain(port, entries >>> 0, count >>> 0, removed >>> 0) > 0)
+        if (drain(port, entries, count >>> 0, removed) > 0)
         {
             return STATUS.SUCCESS;
         }
         const wait = nativeWait(timeout);
         return wait === 0 ? STATUS.TIMEOUT
-            : parkOn(port, { form: 'entries', bytes: 0, key: 0, overlapped: entries >>> 0,
-                removed: removed >>> 0 }, true, wait, STATUS.TIMEOUT);
+            : parkOn(port, { form: 'entries', bytes: 0, key: 0, overlapped: entries,
+                removed }, true, wait, STATUS.TIMEOUT);
     };
 
     /**
@@ -642,7 +642,7 @@ export function createIoCompletionPorts(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        if (drain(port, entries >>> 0, count >>> 0, removed >>> 0) > 0)
+        if (drain(port, entries, count >>> 0, removed) > 0)
         {
             host.setLastError(ERROR_SUCCESS);
             return 1;
@@ -652,7 +652,7 @@ export function createIoCompletionPorts(host){
             return fail(WAIT_TIMEOUT);
         }
         return parkOn(port, { form: 'entries', bytes: 0, key: 0,
-            overlapped: entries >>> 0, removed: removed >>> 0 }, false, timeout >>> 0, 0,
+            overlapped: entries, removed }, false, timeout >>> 0, 0,
         thread=>host.setLastErrorFor(thread, WAIT_TIMEOUT));
     };
 
@@ -928,7 +928,7 @@ export function createIoCompletionPorts(host){
          *
          * @param {number} overlapped
          */
-        offsetOf: overlapped=>overlappedPosition(guest.u32, layout, overlapped >>> 0),
+        offsetOf: overlapped=>overlappedPosition(guest.u32, layout, overlapped),
 
         /**
          * Finishes an overlapped operation: the OVERLAPPED's own status fields,

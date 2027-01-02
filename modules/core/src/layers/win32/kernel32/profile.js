@@ -228,7 +228,7 @@ export function createProfileFunctions(host){
     /** text for the wide entry points. @param {number} pointer @param {number} limit */
     const wideText = (pointer, limit)=>((pointer >>> 0) === 0
         ? null
-        : guest.wstr(pointer >>> 0, limit) ?? null);
+        : guest.wstr(pointer, limit) ?? null);
 
     /**
      * Where the file named is. A bare name is in the Windows directory, a

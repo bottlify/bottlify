@@ -68,7 +68,7 @@ export function createUsKeyFunctions(host){
 
     /** @param {'A' | 'W'} width @param {number} address */
     const readName = (width, address)=>((address >>> 0) === 0 ? ''
-        : width === 'W' ? guest.wstr(address >>> 0, 0x10000) ?? ''
+        : width === 'W' ? guest.wstr(address, 0x10000) ?? ''
             : guest.cstr(address, 0x10000));
 
     /**

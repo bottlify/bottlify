@@ -1385,12 +1385,12 @@ export function createIphlpapiTables(host, model){
         },
 
         ConvertGuidToStringA: {
-            argBytes: 12,
+            sig: 'DWORD ConvertGuidToStringA(const GUID *Guid, PSTR String, DWORD Length)',
             /** @param {number[]} args */
             handler: ([guid, out, length])=>guidToString(guid, out, length, false),
         },
         ConvertGuidToStringW: {
-            argBytes: 12,
+            sig: 'DWORD ConvertGuidToStringW(const GUID *Guid, PWSTR String, DWORD Length)',
             /** @param {number[]} args */
             handler: ([guid, out, length])=>guidToString(guid, out, length, true),
         },

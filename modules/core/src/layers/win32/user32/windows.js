@@ -1475,8 +1475,8 @@ export function createWindowFunctions(host){
      *
      * @param {number} address
      */
-    const entryReads = address=>(wideEntries.has(address >>> 0) ? false
-        : ansiEntries.has(address >>> 0) ? true : undefined);
+    const entryReads = address=>(wideEntries.has(address) ? false
+        : ansiEntries.has(address) ? true : undefined);
     /**
      * A window's procedure as GetWindowLong of one encoding reads it: as
      * procAs answers, save that a class keeping its window's encoding answers
@@ -1510,7 +1510,7 @@ export function createWindowFunctions(host){
      * @param {any} record @param {number} address @param {number} message
      */
     const markReal = (record, address, message)=>{
-        const real = REAL_CLASSES[procedureClasses.get(address >>> 0) ?? ''];
+        const real = REAL_CLASSES[procedureClasses.get(address) ?? ''];
         if (record && real?.on.includes(message))
         {
             record.realClass = real.real;
@@ -4647,7 +4647,7 @@ export function createWindowFunctions(host){
         const bounds = boundsOf(area);
         if ((updateRect >>> 0) !== 0)
         {
-            guest.set32s(updateRect >>> 0, [bounds.left, bounds.top, bounds.right,
+            guest.set32s(updateRect, [bounds.left, bounds.top, bounds.right,
                 bounds.bottom]);
         }
         if ((region >>> 0) !== 0)

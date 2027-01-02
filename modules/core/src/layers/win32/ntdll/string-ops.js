@@ -161,7 +161,7 @@ export function createStringOperations(host){
         {
             guest.fill(to.buffer + length, 0, unit);
         }
-        writeDescriptor(destination >>> 0, { ...to, length });
+        writeDescriptor(destination, { ...to, length });
     };
 
     /**
@@ -190,7 +190,7 @@ export function createStringOperations(host){
         {
             guest.set16(to.buffer + length, 0);
         }
-        writeDescriptor(destination >>> 0, { ...to, length });
+        writeDescriptor(destination, { ...to, length });
         return STATUS.SUCCESS;
     };
 

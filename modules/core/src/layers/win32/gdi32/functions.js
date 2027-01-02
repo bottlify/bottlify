@@ -2060,8 +2060,8 @@ export function createGdiFunctions(host){
         const kind = (format >>> 0) & ~(GGO_GLYPH_INDEX | GGO_UNHINTED);
         if (kind === GGO_BITMAP || GGO_GRAY_LEVELS.has(kind))
         {
-            return glyphBitmap(dc, character.charCodeAt(0), kind, metrics >>> 0, size >>> 0,
-                buffer >>> 0, api);
+            return glyphBitmap(dc, character.charCodeAt(0), kind, metrics, size >>> 0,
+                buffer, api);
         }
         if (kind !== GGO_METRICS)
         {

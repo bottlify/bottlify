@@ -751,7 +751,7 @@ export function createRegistryFunctions(host){
             const made = found ? { key: found, created: false }
                 : hive.create(named.base, named.path);
             guest.setPtr(out, allocate(made.key));
-            writeDwordIf(disposition >>> 0,
+            writeDwordIf(disposition,
                 made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
             return STATUS.SUCCESS;
         };

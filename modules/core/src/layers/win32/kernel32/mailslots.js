@@ -471,7 +471,7 @@ export function createMailslots(host){
         if (native && io && slot.asynchronous)
         {
             /** @type {Reader} */
-            const reader = { thread: host.currentThread(), buffer: buffer >>> 0,
+            const reader = { thread: host.currentThread(), buffer,
                 length: length >>> 0, ...caller, async: io, handle: handle >>> 0 };
             slot.readers.push(reader);
             if (slot.timeout !== MAILSLOT_WAIT_FOREVER)
@@ -497,7 +497,7 @@ export function createMailslots(host){
             host.setLastError(ERROR_SEM_TIMEOUT);
         }
         const thread = host.currentThread();
-        slot.readers.push({ thread, buffer: buffer >>> 0, length: length >>> 0, ...caller });
+        slot.readers.push({ thread, buffer, length: length >>> 0, ...caller });
         kernel.block(thread, `mailslot ${slot.key}`, slot.timeout === MAILSLOT_WAIT_FOREVER
             ? undefined
             : { deadline: dueAfter(kernel.timeNow(), slot.timeout),

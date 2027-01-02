@@ -681,7 +681,7 @@ export function createStreams(host){
             return error === 0 ? STG_E_ACCESSDENIED : ((error & 0xffff) | 0x80070000) | 0;
         }
         // Read to its terminator: the caller's buffer may end at the top of its stack.
-        const name = (width === 'W' ? guest.wstr(path >>> 0, 0x8000)
+        const name = (width === 'W' ? guest.wstr(path, 0x8000)
             : guest.cstr(path, 0x8000)) ?? '';
         const stream = publishStream(fileBacking(handle, name), mode);
         if (!stream)

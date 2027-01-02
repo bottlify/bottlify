@@ -2147,8 +2147,8 @@ export function createNamedPipes(host){
         /** @type {Op} */
         const op = { kind: 'read', ctx: tell ? settling(tell) : ctx,
             thread: host.currentThread(), handle,
-            overlapped: waits ? 0 : overlapped >>> 0, buffer: buffer >>> 0,
-            length: length >>> 0, out: out >>> 0, native, end,
+            overlapped: waits ? 0 : overlapped, buffer,
+            length: length >>> 0, out, native, end,
             ...waits ? { statusAt: overlapped >>> 0 } : {}, ...async ? { async } : {},
             ...native && io && !async ? { io } : {},
             ...routine !== 0 ? { routine } : {} };
@@ -2349,8 +2349,8 @@ export function createNamedPipes(host){
                 && /** @type {any} */ (end).overlapped !== true;
             /** @type {Op} */
             const op = { kind: 'write', ctx, thread: host.currentThread(), handle,
-                overlapped: parks ? 0 : overlapped >>> 0, buffer: buffer >>> 0, length: count,
-                out: out >>> 0, native, end,
+                overlapped: parks ? 0 : overlapped, buffer, length: count,
+                out, native, end,
                 ...parks ? { statusAt: overlapped >>> 0 } : {}, ...async ? { async } : {},
                 ...native && io && !async ? { io } : {},
                 ...routine !== 0 ? { routine } : {} };
@@ -2611,11 +2611,11 @@ export function createNamedPipes(host){
         {
             // An answer or a park, never WAITING: that answers a read made with `tell`.
             return /** @type {number | ReturnType<PipeHost['park']>} */ (startRead(end,
-                handle >>> 0, buffer, length, out >>> 0, overlapped >>> 0, native, io,
-                routine >>> 0));
+                handle >>> 0, buffer, length, out, overlapped, native, io,
+                routine));
         }
         return readAcross(/** @type {StandIn} */ (standIn), handle >>> 0, buffer, length,
-            out >>> 0, overlapped >>> 0, native, routine >>> 0);
+            out, overlapped, native, routine);
     };
 
     /**
@@ -2643,11 +2643,11 @@ export function createNamedPipes(host){
         }
         if (end)
         {
-            return startWrite(end, handle >>> 0, buffer, length, out >>> 0, overlapped >>> 0,
-                native, routine >>> 0, { io });
+            return startWrite(end, handle >>> 0, buffer, length, out, overlapped,
+                native, routine, { io });
         }
         return writeAcross(/** @type {StandIn} */ (standIn), handle >>> 0, buffer, length,
-            out >>> 0, overlapped >>> 0, native, routine >>> 0);
+            out, overlapped, native, routine);
     };
 
     /**
@@ -2802,7 +2802,7 @@ export function createNamedPipes(host){
         }
         /** @type {Op} */
         const op = { kind: 'flush', ctx, thread: host.currentThread(), handle: handle >>> 0,
-            overlapped: 0, buffer: 0, length: 0, out: block >>> 0, end, native: true };
+            overlapped: 0, buffer: 0, length: 0, out: block, end, native: true };
         peer.drains.push(op);
         // Pending, it holds the end's handle down as any request does.
         if (end.signal)
@@ -3076,8 +3076,8 @@ export function createNamedPipes(host){
         {
             return 0;
         }
-        return startRead(end, handle >>> 0, output, outputSize, count >>> 0,
-            overlapped >>> 0, false, undefined, 0, tell);
+        return startRead(end, handle >>> 0, output, outputSize, count,
+            overlapped, false, undefined, 0, tell);
     };
 
     /**
@@ -3106,8 +3106,8 @@ export function createNamedPipes(host){
             return fail(status === STATUS_PIPE_CLOSING ? ERROR_NO_DATA : toDosError(status));
         }
         begin(overlapped);
-        const answer = transferAcross(standIn, handle, got, { out: count >>> 0,
-            overlapped: tell ? 0 : overlapped >>> 0, native: false, routine: 0,
+        const answer = transferAcross(standIn, handle, got, { out: count,
+            overlapped: tell ? 0 : overlapped, native: false, routine: 0,
             into: answered=>{
                 const bytes = answered.bytes ?? new Uint8Array(0);
                 if (bytes.length > 0)
@@ -4195,7 +4195,7 @@ export function createNamedPipes(host){
             }
             if ((code >>> 0) === FSCTL_PIPE_TRANSCEIVE)
             {
-                return transceive(end, handle >>> 0, input >>> 0, inLength >>> 0, output >>> 0,
+                return transceive(end, handle >>> 0, input, inLength >>> 0, output,
                     room >>> 0, block >>> 0, io);
             }
             if ((code >>> 0) !== FSCTL_PIPE_PEEK)

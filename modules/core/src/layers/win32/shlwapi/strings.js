@@ -339,7 +339,7 @@ export function createStringFunctions(host, { A, W }){
             const text = width.read(start);
             const wanted = searched(width, code);
             const at = text === null || wanted === null ? -1 : text.indexOf(wanted);
-            return at < 0 ? 0 : (start >>> 0) + at * width.unit;
+            return at < 0 ? 0 : start + at * width.unit;
         }),
 
         /** StrChr with case ignored. */
@@ -348,7 +348,7 @@ export function createStringFunctions(host, { A, W }){
             const wanted = searched(width, code);
             const at = text === null || wanted === null ? -1
                 : foldName(text).indexOf(foldName(wanted));
-            return at < 0 ? 0 : (start >>> 0) + at * width.unit;
+            return at < 0 ? 0 : start + at * width.unit;
         }),
 
         /**
@@ -364,9 +364,9 @@ export function createStringFunctions(host, { A, W }){
                     return 0;
                 }
                 const stop = (end >>> 0) === 0 ? text.length
-                    : Math.min(text.length, Math.floor(((end >>> 0) - (start >>> 0)) / width.unit));
+                    : Math.min(text.length, Math.floor((end - start) / width.unit));
                 const at = stop <= 0 ? -1 : text.lastIndexOf(wanted, stop - 1);
-                return at < 0 ? 0 : (start >>> 0) + at * width.unit;
+                return at < 0 ? 0 : start + at * width.unit;
             }),
 
         /**
@@ -435,7 +435,7 @@ export function createStringFunctions(host, { A, W }){
                 const tail = width.read(source);
                 if (head !== null && tail !== null && (size | 0) > head.length)
                 {
-                    writeCut(width, (destination >>> 0) + head.length * width.unit, tail,
+                    writeCut(width, destination + head.length * width.unit, tail,
                         (size | 0) - head.length);
                 }
                 return wholeAddress(destination);
@@ -472,7 +472,7 @@ export function createStringFunctions(host, { A, W }){
             const text = width.read(first);
             const wanted = width.read(second);
             const at = text === null || !wanted ? -1 : text.indexOf(wanted);
-            return at < 0 ? 0 : (first >>> 0) + at * width.unit;
+            return at < 0 ? 0 : first + at * width.unit;
         }),
 
         /**
@@ -484,7 +484,7 @@ export function createStringFunctions(host, { A, W }){
             const text = width.read(first);
             const wanted = width.read(second);
             const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
-            return at < 0 ? 0 : (first >>> 0) + at * width.unit;
+            return at < 0 ? 0 : first + at * width.unit;
         }),
 
         /**
@@ -502,9 +502,9 @@ export function createStringFunctions(host, { A, W }){
                 }
                 const stop = (last >>> 0) === 0 ? text.length
                     : Math.min(text.length,
-                        Math.floor(((last >>> 0) - (source >>> 0)) / width.unit));
+                        Math.floor((last - source) / width.unit));
                 const at = stop <= 0 ? -1 : foldName(text).lastIndexOf(foldName(wanted), stop - 1);
-                return at < 0 ? 0 : (source >>> 0) + at * width.unit;
+                return at < 0 ? 0 : source + at * width.unit;
             }),
 
         /** `timeInterval`'s text, cut to the buffer; the characters written. */
@@ -562,7 +562,7 @@ export function createStringFunctions(host, { A, W }){
                 const text = width.read(start)?.slice(0, count >>> 0) ?? null;
                 const wanted = searched(width, code);
                 const at = text === null || wanted === null ? -1 : text.indexOf(wanted);
-                return at < 0 ? 0 : (start >>> 0) + at * width.unit;
+                return at < 0 ? 0 : start + at * width.unit;
             }),
 
         /** The first character of the string that is in the set, or NULL. */
@@ -574,7 +574,7 @@ export function createStringFunctions(host, { A, W }){
                 return 0;
             }
             const at = [...string].findIndex(c=>stops.includes(c));
-            return at < 0 ? 0 : (text >>> 0) + at * width.unit;
+            return at < 0 ? 0 : text + at * width.unit;
         }),
 
         /**
@@ -587,14 +587,14 @@ export function createStringFunctions(host, { A, W }){
                 const text = width.read(first);
                 const wanted = width.read(second);
                 const at = text === null || !wanted ? -1 : text.indexOf(wanted);
-                return at < 0 || at >= (count >>> 0) ? 0 : (first >>> 0) + at * width.unit;
+                return at < 0 || at >= (count >>> 0) ? 0 : first + at * width.unit;
             }),
         StrStrNIW: one('LPWSTR StrStrNIW(LPCWSTR pszFirst, LPCWSTR pszSrch, UINT cchMax)',
             W, (width, [first, second, count])=>{
                 const text = width.read(first);
                 const wanted = width.read(second);
                 const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
-                return at < 0 || at >= (count >>> 0) ? 0 : (first >>> 0) + at * width.unit;
+                return at < 0 || at >= (count >>> 0) ? 0 : first + at * width.unit;
             }),
 
         /**
@@ -629,7 +629,7 @@ export function createStringFunctions(host, { A, W }){
                 }
                 const text = (width.read(source) ?? '').slice(0, (count | 0) - 1);
                 guest.setBytes(destination, width.sz(text));
-                return (destination >>> 0) + text.length * width.unit;
+                return destination + text.length * width.unit;
             }),
 
         /** A copy cut to the buffer; the characters written, terminator and all. */
@@ -799,12 +799,12 @@ export function createStringFunctions(host, { A, W }){
                 }
                 const wanted = foldName(width.char(code));
                 const stop = (end >>> 0) === 0 ? text.length
-                    : Math.min(text.length, Math.floor(((end >>> 0) - (start >>> 0)) / width.unit));
+                    : Math.min(text.length, Math.floor((end - start) / width.unit));
                 for (let at = stop - 1; at >= 0; at--)
                 {
                     if (foldName(text[at]) === wanted)
                     {
-                        return (start >>> 0) + at * width.unit;
+                        return start + at * width.unit;
                     }
                 }
                 return 0;

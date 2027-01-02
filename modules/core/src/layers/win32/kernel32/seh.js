@@ -525,7 +525,7 @@ export function createSeh(host){
         const probe = (/** @type {number} */ at)=>{
             try
             {
-                return host.isMapped(at >>> 0) ? guest.u32(wholeAddress(at)) : null;
+                return host.isMapped(wholeAddress(at)) ? guest.u32(wholeAddress(at)) : null;
             }
             catch {
                 return null;

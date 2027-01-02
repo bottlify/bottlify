@@ -2145,7 +2145,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest));
+                const image = readDib(wholeAddress(info), bits, usage >>> 0, dcOf(dest));
                 if (!image)
                 {
                     return 0;
@@ -2182,7 +2182,7 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 const dc = dcOf(dest);
-                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dc, lines >>> 0);
+                const image = readDib(wholeAddress(info), bits, usage >>> 0, dc, lines >>> 0);
                 if (!image)
                 {
                     return 0;
@@ -4939,7 +4939,7 @@ export function createDrawingFunctions(
         {
             return 0;
         }
-        if (host.canWrite && !host.canWrite(out >>> 0, shape.length))
+        if (host.canWrite && !host.canWrite(out, shape.length))
         {
             host.setLastError?.(ERROR_NOACCESS);
             return 0;

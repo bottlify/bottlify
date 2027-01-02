@@ -98,7 +98,7 @@ export function createAtomTableFunctions(host){
     const global = new Map();
 
     /** @param {number} pointer */
-    const tableAt = pointer=>tables.get(pointer >>> 0) ?? null;
+    const tableAt = pointer=>tables.get(pointer) ?? null;
 
     /** @param {number} at @param {number} atom */
     const putAtom = (at, atom)=>{

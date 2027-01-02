@@ -512,7 +512,8 @@ export function createPathFunctions(host, { A, W }){
     const environment = ()=>{
         const kernel32 = host.library?.('KERNEL32.dll');
         const block = kernel32
-            ? /** @type {number} */ (kernel32.GetEnvironmentStringsW?.handler([])) >>> 0 : 0;
+            ? wholeAddress(/** @type {number} */ (
+                kernel32.GetEnvironmentStringsW?.handler([]) ?? 0)) : 0;
         if (!block || !kernel32)
         {
             return null;
@@ -634,7 +635,7 @@ export function createPathFunctions(host, { A, W }){
             {
                 return 0;
             }
-            const end = (pointer >>> 0) + path.length * width.unit;
+            const end = pointer + path.length * width.unit;
             if (path === '' || path.endsWith('\\'))
             {
                 return end;
@@ -654,7 +655,7 @@ export function createPathFunctions(host, { A, W }){
             {
                 return 0;
             }
-            const last = (pointer >>> 0) + Math.max(path.length - 1, 0) * width.unit;
+            const last = pointer + Math.max(path.length - 1, 0) * width.unit;
             if (path.endsWith('\\') && !isRoot(path))
             {
                 guest.setBytes(last, width.sz(''));
@@ -804,8 +805,8 @@ export function createPathFunctions(host, { A, W }){
          */
         ...both('LPSTR PathGetArgs(LPCSTR pszPath)', (width, [pointer])=>{
             const path = width.read(pointer);
-            return path === null ? pointer >>> 0
-                : (pointer >>> 0) + argumentsAt(path) * width.unit;
+            return path === null ? pointer
+                : pointer + argumentsAt(path) * width.unit;
         }),
 
         /**
@@ -1075,7 +1076,7 @@ export function createPathFunctions(host, { A, W }){
         ...both('LPSTR PathSkipRoot(LPCSTR pszPath)', (width, [pointer])=>{
             const path = width.read(pointer);
             const past = path === null ? null : skipRoot(path);
-            return past === null ? 0 : (pointer >>> 0) + past * width.unit;
+            return past === null ? 0 : pointer + past * width.unit;
         }),
 
         /**
@@ -1157,7 +1158,7 @@ export function createPathFunctions(host, { A, W }){
                 return 0;
             }
             const cut = path.indexOf('\\');
-            return (pointer >>> 0) + (cut < 0 ? path.length : cut + 1) * width.unit;
+            return pointer + (cut < 0 ? path.length : cut + 1) * width.unit;
         }),
 
         /**

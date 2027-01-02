@@ -1751,10 +1751,10 @@ export function createFileFunctions(host){
             }
             if (native)
             {
-                statusBlock(out >>> 0, STATUS_END_OF_FILE, 0);
+                statusBlock(out, STATUS_END_OF_FILE, 0);
                 return STATUS_END_OF_FILE;
             }
-            writeDwordIf(out >>> 0, 0);
+            writeDwordIf(out, 0);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1767,10 +1767,10 @@ export function createFileFunctions(host){
             }
             if (native)
             {
-                statusBlock(out >>> 0, STATUS_SUCCESS, length >>> 0);
+                statusBlock(out, STATUS_SUCCESS, length >>> 0);
                 return STATUS_SUCCESS;
             }
-            writeDwordIf(out >>> 0, length >>> 0);
+            writeDwordIf(out, length >>> 0);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -2280,7 +2280,7 @@ export function createFileFunctions(host){
             files.close(node);
         }
 
-        text.write(out >>> 0, MAX_PATH, path.slice(0, MAX_PATH - 1));
+        text.write(out, MAX_PATH, path.slice(0, MAX_PATH - 1));
         host.setLastError(ERROR_SUCCESS);
         return number;
     });
@@ -2872,11 +2872,11 @@ export function createFileFunctions(host){
             {
                 continue;
             }
-            const written = text.write(buffer >>> 0, size, candidate);
+            const written = text.write(buffer, size, candidate);
             if (written === candidate.length)
             {
-                writePointerIf(filePart >>> 0,
-                    (buffer >>> 0) + (candidate.lastIndexOf(SEPARATOR) + 1) * text.unit);
+                writePointerIf(filePart,
+                    buffer + (candidate.lastIndexOf(SEPARATOR) + 1) * text.unit);
             }
             return written;
         }
@@ -3092,12 +3092,12 @@ export function createFileFunctions(host){
         // is handed back as written: that namespace turns all parsing off.
         if (asked.startsWith('\\\\?\\'))
         {
-            const result = text.write(buffer >>> 0, size, asked);
+            const result = text.write(buffer, size, asked);
             if (result === asked.length)
             {
                 const at = asked.lastIndexOf(SEPARATOR);
-                writePointerIf(filePart >>> 0, asked.endsWith(SEPARATOR)
-                    ? 0 : (buffer >>> 0) + (at + 1) * text.unit);
+                writePointerIf(filePart, asked.endsWith(SEPARATOR)
+                    ? 0 : buffer + (at + 1) * text.unit);
             }
             return result;
         }
@@ -3105,12 +3105,12 @@ export function createFileFunctions(host){
         // separator are the full path's own rules (`fullPathName`); the rest
         // is placed as every file call places it.
         const { path: written, filePart: at } = fullPathName(asked, fullPath);
-        const result = text.write(buffer >>> 0, size, written);
+        const result = text.write(buffer, size, written);
         if (result === written.length)
         {
             // Into the caller's own buffer, so the offset is in characters
             // scaled by however wide one is.
-            writePointerIf(filePart >>> 0, at === -1 ? 0 : (buffer >>> 0) + at * text.unit);
+            writePointerIf(filePart, at === -1 ? 0 : buffer + at * text.unit);
         }
         return result;
     });
@@ -3177,7 +3177,7 @@ export function createFileFunctions(host){
         {
             return fail(missing(path));
         }
-        return text.write(buffer >>> 0, size, long ? longCase(given) : given);
+        return text.write(buffer, size, long ? longCase(given) : given);
     });
     const getLongPathName = pathForm('DWORD GetLongPathName(LPCSTR lpszShortPath, '
         + 'LPSTR lpszLongPath, DWORD cchBuffer)', true);
@@ -3823,7 +3823,7 @@ export function createFileFunctions(host){
             guest.setPtr(wholeAddress(out), client.handle);
             if ((status >>> 0) !== 0)
             {
-                statusBlock(status >>> 0, STATUS_SUCCESS, FILE_OPENED);
+                statusBlock(status, STATUS_SUCCESS, FILE_OPENED);
             }
             return STATUS_SUCCESS;
         }
@@ -3867,7 +3867,7 @@ export function createFileFunctions(host){
             guest.setPtr(wholeAddress(out), handle);
             if ((status >>> 0) !== 0)
             {
-                statusBlock(status >>> 0, STATUS_SUCCESS, information);
+                statusBlock(status, STATUS_SUCCESS, information);
             }
             return STATUS_SUCCESS;
         };
@@ -4856,7 +4856,7 @@ export function createFileFunctions(host){
                 {
                     file.position = at + done;
                 }
-                statusBlock(block >>> 0, code, done);
+                statusBlock(block, code, done);
                 return status(code);
             };
             const count = length >>> 0;

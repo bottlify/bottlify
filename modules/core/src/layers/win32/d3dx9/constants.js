@@ -537,7 +537,7 @@ export function createConstantTableObjects(host){
         guest.setBytes(data, bytes);
         const slot = SETTERS[constant.set][table.pixel ? 1 : 0];
         return { call: { entry: guest.u32(guest.u32(device) + slot * POINTER),
-            args: [device >>> 0, constant.index, data, count] }, data };
+            args: [device, constant.index, data, count] }, data };
     };
 
     /**
@@ -693,7 +693,7 @@ export function createConstantTableObjects(host){
         const slot = SETTERS[constant.set][table.pixel ? 1 : 0];
         const entry = guest.u32(guest.u32(device) + slot * POINTER);
         const free = ()=>host.heap?.free(data);
-        return host.callGuest({ entry, args: [device >>> 0, constant.index, data, count],
+        return host.callGuest({ entry, args: [device, constant.index, data, count],
             ...(thread === undefined ? {} : { thread }) })
             .then(answer=>{
                 free();

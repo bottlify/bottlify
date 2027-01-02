@@ -2910,7 +2910,7 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                clipboard.formats.set(format >>> 0, memory >>> 0);
+                clipboard.formats.set(format >>> 0, memory);
                 clipboard.changed = true;
                 ownership.changes++;
                 return wholeAddress(memory);

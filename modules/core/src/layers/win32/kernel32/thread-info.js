@@ -288,7 +288,7 @@ export function createThreadInfoFunctions(host){
             const child = !allows(granted, right) ? null : host.onChildThread?.(handle,
                 'NtQueryInformationThread', [infoClass >>> 0, { out: length >>> 0 },
                     length >>> 0, (returned >>> 0) === 0 ? 0 : { out: 4 }],
-                [null, at >>> 0, null, (returned >>> 0) === 0 ? null : returned >>> 0]);
+                [null, at, null, (returned >>> 0) === 0 ? null : returned]);
             return child ?? (granted !== null && !allows(granted, right)
                 ? STATUS_ACCESS_DENIED : STATUS_INVALID_HANDLE);
         }
@@ -298,7 +298,7 @@ export function createThreadInfoFunctions(host){
         }
         if ((infoClass >>> 0) === THREAD_INFO.NAME)
         {
-            return queryName(thread, at >>> 0, length >>> 0, returned >>> 0);
+            return queryName(thread, at, length >>> 0, returned);
         }
         const size = sizes.get(infoClass >>> 0);
         if (size === undefined)

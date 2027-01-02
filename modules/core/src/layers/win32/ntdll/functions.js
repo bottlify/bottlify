@@ -1159,7 +1159,7 @@ export function createNtdllFunctions(host){
                 {
                     guest.set32(size, length);
                     const ok = kernel32.GetLogicalProcessorInformationEx.handler(
-                        [relation, buffer >>> 0, size]) !== 0;
+                        [relation, buffer, size]) !== 0;
                     const needed = guest.u32(size);
                     if ((returnLength >>> 0) !== 0)
                     {
