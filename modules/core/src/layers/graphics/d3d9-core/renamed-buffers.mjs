@@ -29,6 +29,8 @@ export class RenamedBuffers {
         this.old = [];
         /** @type {any[]} */
         this.spent = [];
+        // How many each list holds: a list cut short gives its room back, and takes it again.
+        this.oldCount = this.spentCount = this.freeCount = 0;
         /** Free, the longest so first, and at which submit each was freed. @type {any[]} */
         this.free = [];
         /** @type {number[]} */
@@ -63,14 +65,14 @@ export class RenamedBuffers {
         }
         this.copied += rest;
         this.stats.renamed++;
-        this.old.push(buffer);
+        this.old[this.oldCount++] = buffer;
         return next;
     }
 
     /** @param {number} size @param {number} usage */
     taken(size, usage){
         // The last freed: the ones past what is in use then grow old.
-        let at = this.free.length - 1;
+        let at = this.freeCount - 1;
         while (at >= 0 && (this.free[at].size !== size || this.free[at].usage !== usage))
         {
             at--;
@@ -79,54 +81,66 @@ export class RenamedBuffers {
         {
             return null;
         }
-        this.freeBytes -= size;
-        this.freedAt.splice(at, 1);
-        return this.free.splice(at, 1)[0];
+        return this.out(at);
+    }
+
+    /** The free one at a place, and those after it a place sooner. @param {number} at */
+    out(at){
+        const { free, freedAt } = this;
+        const buffer = free[at];
+        const last = --this.freeCount;
+        for (let k = at; k < last; k++)
+        {
+            free[k] = free[k + 1];
+            freedAt[k] = freedAt[k + 1];
+        }
+        free[last] = null;
+        this.freeBytes -= buffer.size;
+        return buffer;
     }
 
     /** A buffer the program let go of while kept draws read it. @param {any} buffer */
     retire(buffer){
-        this.old.push(buffer);
+        this.old[this.oldCount++] = buffer;
     }
 
     /** One no kept draw reads, free at once. @param {any} buffer */
     release(buffer){
-        this.free.push(buffer);
-        this.freedAt.push(this.submits);
+        this.free[this.freeCount] = buffer;
+        this.freedAt[this.freeCount++] = this.submits;
         this.freeBytes += buffer.size;
     }
 
     /** One of a single use, by a kept copy. @param {any} buffer */
     spend(buffer){
-        this.spent.push(buffer);
+        this.spent[this.spentCount++] = buffer;
     }
 
     submitted(){
-        while (this.spent.length > 0)
+        while (this.spentCount > 0)
         {
-            this.spent.pop().destroy();
+            this.spent[--this.spentCount].destroy();
+            this.spent[this.spentCount] = null;
         }
         this.submits++;
-        for (let k = 0; k < this.old.length; k++)
+        for (let k = 0; k < this.oldCount; k++)
         {
             this.release(this.old[k]);
+            this.old[k] = null;
         }
-        this.old.length = this.copied = 0;
-        while (this.freeBytes > KEPT || this.freedAt[0] < this.submits - ASKED_WITHIN)
+        this.oldCount = this.copied = 0;
+        while (this.freeBytes > KEPT
+            || (this.freeCount > 0 && this.freedAt[0] < this.submits - ASKED_WITHIN))
         {
-            const buffer = this.free.shift();
-            this.freedAt.shift();
-            this.freeBytes -= buffer.size;
-            buffer.destroy();
+            this.out(0).destroy();
         }
     }
 
     dispose(){
         this.submitted();
-        for (const buffer of this.free)
+        while (this.freeCount > 0)
         {
-            buffer.destroy();
+            this.out(this.freeCount - 1).destroy();
         }
-        this.free.length = this.freedAt.length = this.freeBytes = 0;
     }
 }

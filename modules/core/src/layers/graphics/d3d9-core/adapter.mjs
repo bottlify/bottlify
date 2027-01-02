@@ -2407,11 +2407,11 @@ export function createProbeSync(device, compiledModule, width, height,
             {
                 finishPass('an occlusion query');
             }
-            queries.change(pass, ()=>queries.api.beginOcclusion(query));
+            queries.change(pass, query, true);
         },
         /** @param {any} query */
         endOcclusion(query){
-            queries.change(pass, ()=>queries.api.endOcclusion(query));
+            queries.change(pass, query, false);
         },
         /** @param {any} query @param {boolean} flush */
         occlusionResult(query, flush){
