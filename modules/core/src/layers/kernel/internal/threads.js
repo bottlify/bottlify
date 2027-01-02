@@ -1232,6 +1232,20 @@ export function createScheduler(options){
     const ranksAbove = (thread, other)=>other !== null
         && absolutePriority(thread.priority) > absolutePriority(other.priority);
 
+    /** Whether an executor with nothing to run may have `thread`, this one among them while it
+     * answers another's call. @param {any} thread */
+    const anyIdleFor = thread=>{
+        const remotes = cpu.executors();
+        for (let at = 0; at < remotes.length; at++)
+        {
+            if (!remotes[at].busy() && allowedOn(thread, remotes[at].index))
+            {
+                return true;
+            }
+        }
+        return !heldProcessor.inSlice && allowedOn(thread, 0);
+    };
+
     /**
      * A thread made ready during a long turn here that one of the other
      * executors is free to run ends the turn, so it starts there now rather
@@ -1251,8 +1265,14 @@ export function createScheduler(options){
         if (inSlice && answering)
         {
             // Made ready by another executor's call answered inside this one's
-            // slice: weighed once the answers are given (`answerExecutors`).
+            // slice: weighed once the answers are given (`answerExecutors`). But the one that made
+            // the call is out of its slice by then: it is weighed here.
             readiedInAnswer = true;
+            if (thread !== current && thread.state === ThreadState.READY
+                && !(thread.suspendCount > 0) && ranksAbove(thread, current) && !anyIdleFor(thread))
+            {
+                cpu.stop();
+            }
             return;
         }
         if (!inSlice || thread === current
@@ -3584,11 +3604,15 @@ export function createScheduler(options){
                 }
                 return;
             }
-            const above = threads.find(one=>one.state === ThreadState.READY
-                && !(one.suspendCount > 0) && !placedElsewhere(one) && ranksAbove(one, thread));
-            if (above)
+            for (let at = 0; at < threads.length; at++)
             {
-                noteReady(above);
+                const one = threads[at];
+                if (one.state === ThreadState.READY && !(one.suspendCount > 0)
+                    && !placedElsewhere(one) && ranksAbove(one, thread))
+                {
+                    noteReady(one);
+                    return;
+                }
             }
         },
 
