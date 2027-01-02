@@ -105,8 +105,8 @@ export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7 });
 /** An area's, in the order of `merge_dirty`'s. */
 const SIDES = ['left', 'top', 'right', 'bottom', 'front', 'back'];
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
-/** The most arenas a submit fills, 2 MB each, and the submits one is kept unused. */
-const ARENAS = 16, SPARE_SUBMITS = 120;
+/** The most arenas a submit fills, 4 MB each, and the submits one is kept unused. */
+const ARENAS = 8, SPARE_SUBMITS = 120;
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
 

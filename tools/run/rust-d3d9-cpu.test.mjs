@@ -249,7 +249,7 @@ for (const [name, make] of [['CPU', fixture], ['Recorder', recorded]])
 
     test(name+' ProcessVertices preserves aliased input across the arena boundary', t=>{
         const { js, rust, services: { guest } } = /** @type {any} */ (make)(t);
-        const n = 70000;
+        const n = 140000;
         const bytes = generate(0x42, n, 97);
         let chunks = 0;
         if (make===fixture)

@@ -118,7 +118,7 @@ test('live replay accounts for widened strips when splitting the upload arena', 
     const indices = Array(16384).fill(1);
     indices[8191] = 65535;
     const { send, log, draws } = fixture(indices);
-    const records = Array(36).fill(draw(5, 0, 0, indices.length - 2));
+    const records = Array(72).fill(draw(5, 0, 0, indices.length - 2));
     assert.equal(send([...records, [0xffffffff, 8]], true), -2);
     assert.deepEqual(log, []);
     assert.equal(send(records, true), records.length);

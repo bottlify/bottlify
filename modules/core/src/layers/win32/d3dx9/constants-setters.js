@@ -86,6 +86,40 @@ const SET_VS_F = 94;
 const SET_PS_F = 109;
 
 /**
+ * A matrix's registers: `count` of them, each of `lanes` floats `across` bytes apart and zeros
+ * past them, the next register's `down` bytes on. A program sets thousands of matrices a frame,
+ * so the whole register has a way of its own.
+ *
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32' | 'setU32'>} guest @param {ptr} out @param {ptr} m
+ * @param {u32} count @param {u32} lanes @param {u32} across @param {u32} down
+ */
+export function LayRegisters({ u32, setU32 }, out, m, count, lanes, across, down){
+    const end = out + count * 16;
+    while (out < end)
+    {
+        const second = m + across;
+        const third = second + across;
+        if (lanes === 4)
+        {
+            setU32(out, u32(m));
+            setU32(out + 4, u32(second));
+            setU32(out + 8, u32(third));
+            setU32(out + 12, u32(third + across));
+        }
+        else
+        {
+            setU32(out, u32(m));
+            setU32(out + 4, lanes > 1 ? u32(second) : 0);
+            setU32(out + 8, lanes > 2 ? u32(third) : 0);
+            setU32(out + 12, 0);
+        }
+        out += 16;
+        m += down;
+    }
+}
+
+/**
  * HRESULT SetMatrix(LPDIRECT3DDEVICE9, D3DXHANDLE, const D3DXMATRIX *pMatrix):
  * a register a row, or a column where the shader packs the matrix by columns,
  * lanes past its shape zero, as many registers as it has up to its rows or columns.
@@ -121,22 +155,13 @@ export function SetMatrix({ u32, setU32, callStd, host, pointerBytes }, self, de
         return host();
     }
     const out = (block + BLOCK_SCRATCH) >>> 0;
-    for (let r = 0; r < (count | 0); r++)
+    if (cls === PC_MATRIX_ROWS)
     {
-        for (let lane = 0; lane < 4; lane++)
-        {
-            const row = cls === PC_MATRIX_ROWS ? r : lane;
-            const column = cls === PC_MATRIX_ROWS ? lane : r;
-            const at = (out + r * 16 + lane * 4) >>> 0;
-            if (row < (rows | 0) && column < (columns | 0))
-            {
-                setU32(at, u32(m + row * 16 + column * 4));
-            }
-            else
-            {
-                setU32(at, 0);
-            }
-        }
+        LayRegisters({ u32, setU32 }, out, m, count, columns, 4, 16);
+    }
+    else
+    {
+        LayRegisters({ u32, setU32 }, out, m, count, rows, 16, 4);
     }
     const slot = u32(block + BLOCK_PIXEL) !== 0 ? SET_PS_F : SET_VS_F;
     return callStd(u32(u32(device) + slot * pointerBytes), device, u32(h + INDEX), out,
@@ -180,22 +205,13 @@ export function SetMatrixTranspose({ u32, setU32, callStd, host, pointerBytes },
         return host();
     }
     const out = (block + BLOCK_SCRATCH) >>> 0;
-    for (let r = 0; r < (count | 0); r++)
+    if (cls === PC_MATRIX_ROWS)
     {
-        for (let lane = 0; lane < 4; lane++)
-        {
-            const row = cls === PC_MATRIX_ROWS ? r : lane;
-            const column = cls === PC_MATRIX_ROWS ? lane : r;
-            const at = (out + r * 16 + lane * 4) >>> 0;
-            if (row < (rows | 0) && column < (columns | 0))
-            {
-                setU32(at, u32(m + column * 16 + row * 4));
-            }
-            else
-            {
-                setU32(at, 0);
-            }
-        }
+        LayRegisters({ u32, setU32 }, out, m, count, columns, 16, 4);
+    }
+    else
+    {
+        LayRegisters({ u32, setU32 }, out, m, count, rows, 4, 16);
     }
     const slot = u32(block + BLOCK_PIXEL) !== 0 ? SET_PS_F : SET_VS_F;
     return callStd(u32(u32(device) + slot * pointerBytes), device, u32(h + INDEX), out,
@@ -352,10 +368,19 @@ export function GetConstantDesc({ u32, setU32, host, pointerBytes }, self, h, ou
         }
         else
         {
-            for (let i = 0; i < 12; i++)
-            {
-                setU32(out + i * 4, u32(h + HANDLE_DESC + i * 4));
-            }
+            // Asked before almost every set, so written out rather than looped over.
+            setU32(out, u32(h + HANDLE_DESC));
+            setU32(out + 4, u32(h + HANDLE_DESC + 4));
+            setU32(out + 8, u32(h + HANDLE_DESC + 8));
+            setU32(out + 12, u32(h + HANDLE_DESC + 12));
+            setU32(out + 16, u32(h + HANDLE_DESC + 16));
+            setU32(out + 20, u32(h + HANDLE_DESC + 20));
+            setU32(out + 24, u32(h + HANDLE_DESC + 24));
+            setU32(out + 28, u32(h + HANDLE_DESC + 28));
+            setU32(out + 32, u32(h + HANDLE_DESC + 32));
+            setU32(out + 36, u32(h + HANDLE_DESC + 36));
+            setU32(out + 40, u32(h + HANDLE_DESC + 40));
+            setU32(out + 44, u32(h + HANDLE_DESC + 44));
         }
     }
     if (countAt !== 0)

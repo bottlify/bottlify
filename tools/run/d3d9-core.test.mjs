@@ -379,8 +379,8 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
     const records = [...setup, bind, record('SetIndices', 18),
         record('SetVertexShader', 7), record('SetPixelShader', 8)];
     const indexed = record('DrawIndexedPrimitive', 4, 0, 0, 3, 0, 1);
-    // Fewer than 4096 draws, but enough constants to fill the 2 MiB upload twice.
-    for (let i = 1; i <= 620; i++)
+    // Fewer than 4096 draws, but enough constants to fill the 4 MiB upload twice.
+    for (let i = 1; i <= 1240; i++)
     {
         records.push(record('SetVertexShaderConstantF', 0, 1, 1, i, 0, 0, 0),
             record('SetPixelShaderConstantF', 0, 1, 1, 0, i, 0, 0), indexed);
@@ -395,7 +395,7 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
     assert.equal(core.memory.buffer.byteLength, before);
     assert.equal(core.bound_shader(0), 7);
     assert.equal(core.bound_shader(1), 8);
-    assert.equal(log.filter(row=>row[0] === 'draw').length, 620);
+    assert.equal(log.filter(row=>row[0] === 'draw').length, 1240);
     /** @type {any} */
     const uploads = log.filter(row=>row[0] === 'upload');
     assert.ok(uploads.length >= 3);
