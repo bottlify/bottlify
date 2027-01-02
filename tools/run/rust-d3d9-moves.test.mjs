@@ -16,9 +16,10 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 import { surfacePitch,
     surfaceBytes } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { coreAlone } from './d3d9-core-alone.mjs';
 const fresh = ()=>{
     const imports = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
-    return /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu: imports }).exports);
+    return /** @type {any} */ (coreAlone(wasm, imports).exports);
 };
 const clear = [0, 0, 0, 0];
 /** @param {any} core @param {number} id @param {any} layout @param {number[][]} copies */

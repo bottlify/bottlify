@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { record, word } from './d3d9-scenes.mjs';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -41,7 +42,7 @@ function run(...calls){
     };
     gpu.clear = (/** @type {any[]} */ ...a)=>clears.push(a.slice(1, 5).map(x=>Math.round(x * 255)));
     gpu.clear_rect = (/** @type {any[]} */ ...a)=>partials.push(a.slice(2, 6));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(64, 64), 0);
     assert.equal(core.default_surfaces(1, 2), 0);
     assert.equal(core.register_shader(20, 1, 0, 0, 0, 0), 0);
