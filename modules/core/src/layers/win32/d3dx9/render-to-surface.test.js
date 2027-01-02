@@ -18,7 +18,8 @@ function setup(options = {}){
     const r = deviceRig();
     /** @type {number[][]} */
     const copies = [];
-    const rts = createRenderToSurface(r.host, { loadSurface: args=>{
+    const rts = createRenderToSurface(r.host, { loadSurface: (args, thread)=>{
+        assert.equal(thread, r.caller, 'past an await: the thread is named');
         copies.push(args);
         return 0;
     } });
