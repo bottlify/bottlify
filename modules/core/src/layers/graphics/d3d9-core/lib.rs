@@ -114,6 +114,27 @@ pub extern "C" fn blit() -> *const u8 {
 pub extern "C" fn blit_size() -> usize {
     BLIT.len()
 }
+// The states set to what no draw does (`unread-states.js`), a bit each: those not yet told of, and
+// those that were.
+static mut UNREAD: [[u32; 8]; 2] = [[0; 8]; 2];
+fn unread(rs: u32, value: u32) {
+    if UNREAD_RS.iter().any(|&(state, still)| state == rs && still != value) {
+        let (i, bit) = ((rs >> 5) as usize, 1 << (rs & 31));
+        let [new, told] = unsafe { &mut *addr_of_mut!(UNREAD) };
+        new[i] |= bit & !told[i];
+        told[i] |= bit;
+    }
+}
+// One of them, 0 when all are told.
+#[no_mangle]
+pub extern "C" fn unread_state() -> u32 {
+    let [new, _] = unsafe { &mut *addr_of_mut!(UNREAD) };
+    new.iter_mut().enumerate().find(|(_, bits)| **bits != 0).map_or(0, |(i, bits)| {
+        let bit = bits.trailing_zeros();
+        *bits &= *bits - 1;
+        i as u32 * 32 + bit
+    })
+}
 // What a stage calls of a use its text is marked for: clip planes 0, blended vertices 1.
 const LIBRARIES: [&[u8]; 2] = [include_bytes!("clip.wgsl"), include_bytes!("blend.wgsl")];
 #[no_mangle]
@@ -2352,6 +2373,7 @@ impl Batch<'_> {
                 if VALID_RS.get(*rs as usize) != Some(&true) {
                     return Err(INVALID);
                 }
+                unread(*rs, *v);
                 self.numeric.render[*rs as usize] = *v;
                 s.set(*rs, *v);
                 if matches!(

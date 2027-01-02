@@ -2660,6 +2660,10 @@ export function createProbeSync(device, compiledModule, width, height,
                 stats.undrawn = (stats.undrawn ?? 0) + undrawn;
                 options.undrawn?.();
             }
+            for (let one = core.unread_state(); one !== 0; one = core.unread_state())
+            {
+                options.unread?.(one);
+            }
             if (result & 0x40000000)
             {
                 // IDs recorded at the first refusal, before later commands

@@ -10,6 +10,7 @@ import { D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DUSAGE,
 import { createDirect3D9 } from '../../d3d9/device.js';
 import { playedDirect3D } from '../../remote/direct3d.js';
 import { after, endsWithRoot, refusedShader, resources } from './resources.mjs';
+import { unreadState } from '../unread-states.js';
 import { storageReads } from './memory.mjs';
 import { processOnCpu } from './process-vertices.mjs';
 import { stateBlocks } from './state-blocks.mjs';
@@ -45,6 +46,8 @@ export function rustFactory(services, create, notify, replayed = false){
                     vertexProcessing: flags & 0xa0,
                     deferShaderErrors: true,
                     recordedPackets: replayed,
+                    unread: (/** @type {number} */ state)=>
+                        rest.divergence?.('Direct3D', unreadState(state)),
                     undrawn: ()=>
                         rest.divergence?.('Direct3D', 'a draw was not made: no vertex or index'
                     + ' buffer bound, a range past the end of one, or a stride short of its'

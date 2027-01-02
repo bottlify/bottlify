@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { unreadState } from './unread-states.js';
 import { sendFrame } from './live/shown.mjs';
 import { stampOf } from '../internal/command-table.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
@@ -56,6 +57,8 @@ export function attach(services, create, device, p, seven){
         readBuffer: memory.readBuffer,
         readTexture: (/** @type {number} */ id, /** @type {number} */ level, face = 0,
             x = 0, y = 0, w = 0, h = 0)=>store.readTexture(id, level, face, x, y, w, h, true),
+        unread: (/** @type {number} */ state)=>
+            services.divergence?.('Direct3D ' + api, unreadState(state)),
         undrawn: ()=>services.divergence?.('Direct3D ' + api, 'Rust skipped a draw', 'loss'),
         shaderRefused: (/** @type {any} */ why)=>
             services.divergence?.('Direct3D ' + api, refusedShader(why), 'loss'),

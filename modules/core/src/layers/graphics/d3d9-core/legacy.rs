@@ -172,6 +172,7 @@ impl Batch<'_> {
                 if api == 7 && *rs == 41 {
                     self.uniform = None;
                 }
+                crate::unread(*rs, a[1]);
                 self.numeric.render[*rs as usize] = a[1];
                 Ok(())
             }
