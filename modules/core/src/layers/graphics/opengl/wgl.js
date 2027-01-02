@@ -863,7 +863,9 @@ export function createWgl(options){
             {
                 return true;
             }
-            if (destination.shareGroup.used)
+            // A bitmap's context is the generic renderer's, and no driver's shares with it.
+            if (live.get(source)?.size === null !== (live.get(destination)?.size === null)
+                || destination.shareGroup.used)
             {
                 return false;
             }

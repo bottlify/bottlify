@@ -11,8 +11,10 @@ use super::*;
 use core::ops::{Index, IndexMut};
 
 pub const NEAR: usize = 8192;
-/// The names from here on are the core's own, for its scratch stores (`device.mjs` SCRATCH).
-pub const OWN: usize = 0xffff_ff00;
+/// 256 names are the core's own from here on, for its scratch stores (`device.mjs` SCRATCH): far
+/// from the first and from the last, which a program gives as -1.
+pub const OWN: usize = 0xd5c0_5a00;
+pub fn own(name: usize) -> bool { name.wrapping_sub(OWN) < 256 }
 
 pub trait Kept: Copy + PartialEq + 'static {
     /// What is kept of a name nothing was said of.

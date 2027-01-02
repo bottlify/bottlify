@@ -220,6 +220,53 @@ export const TAKEN = [
         + '#define X 0.\n'
         + '#endif\n'
         + 'void main(){ gl_FragColor=vec4(X); }'],
+    ['its own transpose', '#version 120\n'
+        + 'uniform mat3 m; mat3 transpose(mat3 a){ return mat3(a[0].x,a[1].x,a[2].x,'
+        + 'a[0].y,a[1].y,a[2].y,a[0].z,a[1].z,a[2].z); } void main(){ gl_FragColor = '
+        + 'vec4(transpose(m)[0],1.); }'],
+    ['its own max beside the built-in ones', '#version 330\n'
+        + 'uniform vec3 a; out vec4 c; float max(vec3 v){ return max(v.x, max(v.y, v.z)); } '
+        + 'void main(){ c = vec4(max(a)); }',
+    '#version 330\n'
+        + 'in vec4 p; void main(){ gl_Position = p; }'],
+    ['an array returned in 120', '#version 120\n'
+        + 'float[2] f(){ return float[2](1.,2.); } void main(){ gl_FragColor = vec4(f()[1]); }'],
+    ['gl_MaxTextureImageUnits in 330', '#version 330\n'
+        + 'out vec4 c; void main(){ c = vec4(float(gl_MaxTextureImageUnits)); }',
+    '#version 330\n'
+        + 'in vec4 p; void main(){ gl_Position = p; }'],
+    ['#if of no macro', '#if SHADOWS\n'
+        + '#error no\n'
+        + '#endif\n'
+        + '#if defined(GL_ES) && GL_ES == 1\n'
+        + '#error no\n'
+        + '#endif\n'
+        + 'void main(){ gl_FragColor=vec4(1.); }'],
+    ['##', '#version 130\n'
+        + '#define JOIN(a, b) a##b\n'
+        + 'uniform vec4 light3; void main(){ gl_FragColor=JOIN(light, 3) * JOIN(1, .5); }'],
+    ['an argument of nothing', '#define OPTIONAL(a) a 1.\n'
+        + 'void main(){ gl_FragColor=vec4(OPTIONAL()); }'],
+    ['#ifdef of an extension', '#version 330\n'
+        + '#ifndef GL_ARB_gpu_shader5\n'
+        + '#error no\n'
+        + '#endif\n'
+        + 'out vec4 c; void main(){ c=vec4(1.); }',
+    '#version 330\n'
+        + 'in vec4 p; void main(){ gl_Position = p; }'],
+    ['lines that end with CR', '#version 120\r'
+        + '// a comment\r'
+        + 'void main(){ gl_FragColor=vec4(1.); }\r'],
+    ['a comment continued in 420', '#version 420\n'
+        + '// a comment \\\n'
+        + 'that goes on\n'
+        + 'out vec4 c; void main(){ c=vec4(1.); }',
+    '#version 420\n'
+        + 'in vec4 p; void main(){ gl_Position = p; }'],
+    ['array of arrays', '#version 430\n'
+        + 'uniform vec4 a[2][3]; uniform int i; out vec4 c; void main(){ c=a[1][i]; }',
+    '#version 430\n'
+        + 'in vec4 p; void main(){ gl_Position = p; }'],
     ['NUL/utf8 comment', '// \u00e9\u00fc\n'
         + 'void main(){ gl_FragColor=vec4(1.); }'],
 ];

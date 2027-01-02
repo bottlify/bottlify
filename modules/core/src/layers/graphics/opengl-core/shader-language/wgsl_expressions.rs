@@ -220,6 +220,28 @@ impl Writer<'_> {
         }
     }
 
+    /// What a swizzle written is of, and its lanes there: one of a swizzle is one swizzle.
+    fn taken<'e>(object: &'e Expr, lanes: &[u8]) -> (&'e Expr, Vec<u8>) {
+        match &object.kind {
+            ExprKind::Swizzle(inner, outer) => {
+                let lanes: Vec<u8> = lanes.iter().map(|&k| outer.lanes()[k as usize]).collect();
+                Self::taken(inner, &lanes)
+            }
+            _ => (object, lanes.to_vec()),
+        }
+    }
+
+    /// A value written component by component, under a name of its own where a component written
+    /// first may be read after: `v.xy = v.yx`.
+    fn apart(&mut self, out: &mut Lines, code: String, ty: &Type, parts: usize) -> String {
+        let named = code.strip_prefix('t').is_some_and(|k| k.bytes().all(|b| b.is_ascii_digit()));
+        if parts < 2 || named {
+            return code;
+        }
+        let ty = self.type_of(ty);
+        self.temp(out, &code, &ty)
+    }
+
     /// The reference of what is written.
     pub fn reference(&mut self, node: &Expr, out: &mut Lines) -> Written<String> {
         match &node.kind {
@@ -228,11 +250,19 @@ impl Writer<'_> {
                 Ok(format!("{}.m_{name}", self.reference(object, out)?))
             }
             ExprKind::Index(object, index) => {
+                if let ExprKind::Swizzle(inner, swizzle) = &object.kind {
+                    let (object, lanes) = Self::taken(inner, swizzle.lanes());
+                    let lanes: Vec<String> = lanes.iter().map(|k| format!("{k}u")).collect();
+                    let object = self.reference(object, out)?;
+                    let index = self.expr(index, out)?;
+                    return Ok(format!("{object}[array({})[{index}]]", joined(&lanes)));
+                }
                 let object = self.reference(object, out)?;
                 Ok(format!("{object}[{}]", self.expr(index, out)?))
             }
             ExprKind::Swizzle(object, swizzle) => {
-                let [lane] = *swizzle.lanes() else {
+                let (object, lanes) = Self::taken(object, swizzle.lanes());
+                let [lane] = *lanes else {
                     return Err("a swizzle of several components has no reference".into());
                 };
                 let scalar = matches!(object.ty, Type::Scalar(_));
@@ -247,13 +277,17 @@ impl Writer<'_> {
     /// Writes a value, a swizzle of several components one at a time.
     pub fn store(&mut self, target: &Expr, value: String, out: &mut Lines) -> Written<()> {
         let (object, swizzle) = match &target.kind {
-            ExprKind::Swizzle(object, swizzle) => (&**object, Some(swizzle)),
+            ExprKind::Swizzle(object, swizzle) => {
+                let (object, lanes) = Self::taken(object, swizzle.lanes());
+                (object, Some(lanes))
+            }
             _ => (target, None),
         };
         if let Some(spot) = self.storage_spot(object, out)? {
             let Some(swizzle) = swizzle else { return self.write_block(&spot, value, out) };
             let from = self.once(out, value, &target.ty);
-            let taken = swizzle.lanes();
+            let taken = swizzle;
+            let from = self.apart(out, from, &target.ty, taken.len());
             for (k, &lane) in taken.iter().enumerate() {
                 let part = if taken.len() == 1 {
                     from.clone()
@@ -270,8 +304,9 @@ impl Writer<'_> {
             out.push(format!("atomicStore(&{target}, {value});"));
             return Ok(());
         }
-        if let Some(taken) = swizzle.map(|one| one.lanes()).filter(|taken| taken.len() > 1) {
+        if let Some(taken) = swizzle.filter(|taken| taken.len() > 1) {
             let from = self.once(out, value, &target.ty);
+            let from = self.apart(out, from, &target.ty, taken.len());
             let object = self.reference(object, out)?;
             for (k, &lane) in taken.iter().enumerate() {
                 out.push(format!("{object}.{} = {from}.{};", LANES[lane as usize], LANES[k]));
@@ -357,6 +392,8 @@ impl Writer<'_> {
                     b
                 } else if size == 1 {
                     format!("u32({b})")
+                } else if is_scalar(bt) && base_of(bt) != Base::Uint {
+                    format!("vec{size}u(u32({b}))")
                 } else {
                     format!("vec{size}u({b})")
                 };
