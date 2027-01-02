@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { commandSlot } from '../d3d9/commands.js';
 import { createHere } from './live/twin.fixture.mjs';
@@ -71,4 +72,40 @@ test('the last of thousands of buffers, textures, shaders and declarations is dr
     assert.ok(written, 'its bytes reached the GPU');
     assert.deepEqual(gpu.errors, []);
     probe.destroy();
+});
+
+test('a run moves buffers and draws by them however often its records do', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64, {});
+    for (const id of [1, 2])
+    {
+        probe.createVertexBuffer(id, 64, 520, 0, 0);
+        probe.addStorage(id, 4096, true);
+        probe.addStorage(id, 8192);
+    }
+    // Each name is the next of a list beside the records, as a recorded run has it.
+    /** @type {number[]} */
+    const names = [];
+    const named = (/** @type {number} */ id)=>names.push(id) - 1;
+    const calls = [record('BeginScene'), record('SetFVF', 0x102),
+        ...Array.from({ length: 12_000 }, (_, k)=>[
+            record('Buffer.Rename', named(1 + (k & 1)), k & 2 ? 4096 : 8192),
+            ...k % 2 ? [] : [record('SetStreamSource', 0, named(1), 0, 20),
+                record('DrawPrimitive', 4, 0, 1)]]).flat(), record('EndScene')];
+    const words = Uint32Array.from(calls.flat());
+    probe.input.set(new Uint8Array(words.buffer));
+    assert.equal(probe.replay(words.byteLength, names), calls.length);
+    probe.flush();
+    assert.equal(gpu.count('draw'), 6000);
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});
+
+test('the module\'s file holds no table of nothing', ()=>{
+    // One number in a table is enough for all of it to be written out, and sent to everyone.
+    const file = readFileSync(new URL('./d3d9.wasm', import.meta.url));
+    const nothing = Buffer.alloc(4096);
+    assert.equal(file.indexOf(nothing), -1);
+    // A table whose every entry begins with a number is as long and has no such run.
+    assert.ok(file.length < 400_000, `${file.length} bytes`);
 });

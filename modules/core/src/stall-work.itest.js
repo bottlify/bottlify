@@ -37,6 +37,25 @@ const parent = ()=>buildExe({
 
 /** @typedef {'works on' | 'sleeps' | 'is over'} Does */
 
+/** What a process ran by now: 0 while it only starts, null where there is none.
+ * @param {any} app @param {string} name @returns {Promise<number | null>} */
+const ranOf = async(app, name)=>{
+    const { processes } = await app.debug.work();
+    const found = processes.find((/** @type {any} */ one)=>one.image.endsWith(name));
+    return found === undefined ? null : found.instructions ?? 0;
+};
+/** Till `come` answers so, however busy the machine is.
+ * @param {() => Promise<boolean>} come @param {string} what */
+const until = async(come, what)=>{
+    for (const from = performance.now(); !await come();)
+    {
+        assert.ok(performance.now() - from < 40_000, what);
+        await new Promise(done=>setTimeout(done, 50));
+    }
+};
+/** More than the parent runs before its child is made. */
+const PAST_MAKING = 1e6;
+
 /** @param {Does} does */
 const child = does=>buildExe({
     imports: { 'KERNEL32.dll': ['ExitProcess', 'Sleep'] },
@@ -50,7 +69,7 @@ for (const concurrency of /** @type {const} */ ([1, 2]))
     for (const does of /** @type {const} */ (['works on', 'sleeps', 'is over']))
     {
         test(`a stop tells what the program did beside a child that ${does}, ${
-            concurrency} at once`, { timeout: 60_000 }, async()=>{
+            concurrency} at once`, { timeout: 120_000 }, async()=>{
             const app = await createApp({ host: 'thread', executable: parent(), concurrency,
                 imagePath: 'C:\\parent.exe',
                 files: [{ path: 'C:\\child.exe', bytes: child(does) }] });
@@ -78,10 +97,17 @@ for (const concurrency of /** @type {const} */ ([1, 2]))
             const running = app.run().catch(()=>{});
             try
             {
-                await real(3000);
+                await until(async()=>(await ranOf(app, 'parent.exe') ?? 0) > PAST_MAKING,
+                    'the child is made');
+                await until(async()=>{
+                    const ran = await ranOf(app, 'child.exe');
+                    return does === 'is over' ? ran === null : (ran ?? 0) > 0;
+                }, `the child ${does}`);
                 pass(2000, true);
                 pass(500);
-                await real(500);
+                // Nobody else asks meanwhile: an executor tells where its time went since the last
+                // asking, whoever's it was.
+                await real(1000);
                 pass(25, true);
                 for (let waited = 0; said.length < 2 && waited < 10_000; waited += 50)
                 {

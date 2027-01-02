@@ -1000,6 +1000,27 @@ every read had its bytes in the capture
 
 From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), node 24 on a 4-core Linux VM, 2026-12-24`. The first line names the engine captured. A line a rep: the played side's time a frame, calls and replay, and what the device was given. The last says whether every read had its bytes in the capture: a checkout that reads more than the one captured reads zeros there, the tool fails, and its times are not of the program's frames.
 
+### How many of the render pipelines a program asked for could be made before its draws ask, and by which rule?
+
+[`read/pipeline-recipes.mjs`](read/pipeline-recipes.mjs): `node tools/read/pipeline-recipes.mjs <body> [<part 1> ...] (what a run keeps under pipelines/<bottle> in its cache)`
+
+```
+recipes 113, of them only the run before asked for 0
+vertex shaders 7, pixel shaders 27, pairs 27 of 189 there could be, sets of targets 3
+vertex shaders with one layout of vertices 7 (100 %), two 0, more 0 (the most 1)
+pixel shaders a vertex shader goes with: one 1, two 1, more 5 (the most 6)
+states 63; a pair has one 5 (19 %), two 5, more 17 (the most 12)
+as it was asked for, both its modules were there 86 (76 %), its pair 86 (76 %)
+a pair made with the 1 commonest state: 5 (4 %) ready, 27 made
+a pair made with the 2 commonest states: 9 (8 %) ready, 54 made
+a pair made with the 3 commonest states: 13 (12 %) ready, 81 made
+a pair made with the 5 commonest states: 21 (19 %) ready, 135 made
+a pair made with the 8 commonest states: 31 (27 %) ready, 216 made
+a pair made with the 12 commonest states: 43 (38 %) ready, 324 made
+```
+
+From `what the core in Rust asked for over three seeded scenes of 40 draws (modules/core/src/layers/graphics/d3d9-core/born-once.test.js, seeds 1 to 3), node 24.24.0, the fake GPU, 2027-01-02`. Numbers alone: no text, name or hash of a shader is printed, so what it says of a game may be passed on. A rule's line says how many recipes it would have had ready and how many pipelines it makes for that, the pair of shaders and the layout being known. Both modules there and the pair not is what making modules ahead leaves to the draw.
+
 ### Does our HLSL compiler agree with Microsoft's on a title's own shaders?
 
 [`read/shader-diff.mjs`](read/shader-diff.mjs): `node tools/read/shader-diff.mjs <game-*-shaders dir> (from a game.mjs run; Windows for D3DCompiler)`
