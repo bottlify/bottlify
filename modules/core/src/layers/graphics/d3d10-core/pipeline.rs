@@ -99,6 +99,7 @@ pub struct Asked<'a> {
     pub clips: bool,
     pub blends_floats: bool,
     pub unclips: bool,
+    pub numbers: bool,
 }
 
 pub struct Stepped {
@@ -409,10 +410,15 @@ pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, load: Option<&Load>, asked
         early,
         dual_source,
         clips: asked.clips,
+        numbers: asked.numbers,
     }, load);
     if !linked.unsupported.is_empty() {
         return Err(Refused::Shaders(format!("the shaders cannot be translated: {}",
             linked.unsupported.join("; "))));
+    }
+    for one in &linked.unwritten {
+        said.push(format!("the pixel shader reads {one}, which no stage before it writes: it is \
+            zero"));
     }
     let buffers = fetched(&placed, &asked.strides, &linked.attributes, &slots)
         .map_err(Refused::Other)?;

@@ -187,6 +187,7 @@ fn function(func: Func) -> &'static str {
         Func::CutStrip => "gsCut",
         Func::MultiplyHigh => "umulhi",
         Func::MultiplyHighSigned => "imulhi",
+        Func::MaskedDifference => "msad",
         Func::CubeFaceSlope => "cubeFaceSlope",
         Func::SamplePosition => "samplePosition",
         Func::DoubleAdd => "dblAdd",

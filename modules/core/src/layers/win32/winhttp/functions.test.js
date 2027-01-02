@@ -179,3 +179,123 @@ test('past 4 GiB WinHTTP writes its pointer outs and URL_COMPONENTS whole', ()=>
     assert.equal(guest.u32(components + 32), 11);
     assert.equal(guest.u16(components + 36), 80, 'nPort');
 });
+
+/** @param {ReturnType<typeof setup>} at @returns {{ session: number, connect: number,
+ *     request: number }} */
+const opened = ({ fns, wide })=>{
+    const session = fns.WinHttpOpen.handler();
+    const connect = fns.WinHttpConnect.handler([session, wide(0x300, 'example.test'), 80, 0]);
+    const request = fns.WinHttpOpenRequest.handler([connect, 0, 0, 0, 0, 0, 0]);
+    return { session, connect, request };
+};
+const [VALUE, SIZE] = [0x400, 0x410];
+/** WINHTTP_OPTION_*. */
+const [CONNECT_TIMEOUT, HANDLE_TYPE, PARENT_HANDLE, CONTEXT_VALUE, DISABLE_FEATURE, REDIRECT_POLICY]
+    = [3, 9, 21, 45, 63, 88];
+
+test('an option of a handle is the one set on it, its parent\'s, or WinHTTP\'s own', ()=>{
+    const at = setup();
+    const { fns, view, errors } = at;
+    const { session, connect, request } = opened(at);
+    const asked = (/** @type {number} */ handle, /** @type {number} */ option)=>{
+        view.setUint32(SIZE, 5, true);
+        return fns.WinHttpQueryOption.handler([handle, option, VALUE, SIZE]) === 1
+            ? view.getUint32(VALUE, true) : -/** @type {number} */ (errors.at(-1));
+    };
+    /** @param {number} handle @param {number} option @param {number} value */
+    const set = (handle, option, value)=>{
+        view.setUint32(VALUE, value, true);
+        return fns.WinHttpSetOption.handler([handle, option, VALUE, 4]);
+    };
+    assert.deepEqual([CONNECT_TIMEOUT, REDIRECT_POLICY].map(option=>asked(request, option)),
+        [60000, 1]);
+    assert.equal(view.getUint32(SIZE, true), 4, 'the size is the answer\'s');
+    assert.equal(fns.WinHttpSetTimeouts.handler([session, 1, 2, 3, 4]), 1);
+    assert.deepEqual([2, 3, 5, 6].map(option=>asked(request, option)), [1, 2, 3, 4]);
+    assert.equal(set(connect, CONNECT_TIMEOUT, 7), 1);
+    assert.deepEqual([session, connect, request].map(handle=>asked(handle, CONNECT_TIMEOUT)),
+        [2, 7, 7]);
+    assert.deepEqual([session, connect, request].map(handle=>asked(handle, HANDLE_TYPE)),
+        [1, 2, 3]);
+    assert.equal(asked(request, PARENT_HANDLE), connect);
+    assert.equal(set(request, CONTEXT_VALUE, 0x1234), 1);
+    assert.equal(asked(request, CONTEXT_VALUE), 0x1234);
+
+    assert.equal(asked(request, DISABLE_FEATURE), -87, 'set, and not to be read');
+    assert.equal(set(session, DISABLE_FEATURE, 1), 0);
+    assert.equal(errors.at(-1), 12018, 'a request\'s alone');
+    assert.equal(set(request, DISABLE_FEATURE, 1), 1);
+    assert.equal(asked(session, 0x7777), -12009, 'no such option');
+    assert.equal(asked(0x1234, CONNECT_TIMEOUT), -6);
+});
+
+test('an option asked for with no room says how much, and set with the wrong size is refused', ()=>{
+    const at = setup();
+    const { fns, view, errors } = at;
+    const { session } = opened(at);
+    for (const [buffer, room] of [[0, 0xdead], [VALUE, 3]])
+    {
+        view.setUint32(SIZE, room, true);
+        assert.equal(fns.WinHttpQueryOption.handler([session, REDIRECT_POLICY, buffer, SIZE]), 0);
+        assert.deepEqual([errors.at(-1), view.getUint32(SIZE, true)], [122, 4]);
+    }
+    assert.equal(fns.WinHttpQueryOption.handler([session, REDIRECT_POLICY, 0, 0]), 0);
+    assert.equal(errors.at(-1), 87);
+    for (const [buffer, size, error] of [[0, 4, 87], [VALUE, 3, 122], [VALUE, 5, 122]])
+    {
+        assert.equal(fns.WinHttpSetOption.handler([session, REDIRECT_POLICY, buffer, size]), 0);
+        assert.equal(errors.at(-1), error);
+    }
+});
+
+test('WinHttpCreateUrl puts back together what WinHttpCrackUrl takes apart', ()=>{
+    const { view, errors, fns, wide, readWide } = setup();
+    const [parts, out] = [0x2000, 0x3000];
+    /** @param {Record<number, string | null>} said  Each string by where its pointer stands.
+     * @param {number} port @param {number} [flags] @param {number} [room] */
+    const made = (said, port, flags = 0, room = 256)=>{
+        for (let word = 0; word < 60; word += 4)
+        {
+            view.setUint32(parts + word, 0, true);
+        }
+        view.setUint32(parts, 60, true);
+        view.setUint16(parts + 24, port, true);
+        Object.entries(said).forEach(([where, text], index)=>{
+            if (text !== null)
+            {
+                view.setUint32(parts + Number(where), wide(0x1000 + index * 0x80, text), true);
+                view.setUint32(parts + Number(where) + 4, text.length, true);
+            }
+        });
+        view.setUint32(SIZE, room, true);
+        return fns.WinHttpCreateUrl.handler([parts, flags, out, SIZE]) === 1
+            ? readWide(out, view.getUint32(SIZE, true)) : -/** @type {number} */ (errors.at(-1));
+    };
+    const [scheme, host, user, password, path, extra] = [4, 16, 28, 36, 44, 52];
+    const whole = { [scheme]: 'http', [host]: 'example.test', [user]: 'me', [password]: 'pw',
+        [path]: '/a', [extra]: '?b' };
+    assert.equal(made(whole, 80), 'http://me:pw@example.test/a?b');
+    assert.equal(made({ ...whole, [scheme]: null }, 0), 'http://me:pw@example.test:0/a?b');
+    assert.equal(made({ ...whole, [scheme]: 'ftp' }, 80), 'ftp://me:pw@example.test:80/a?b');
+    assert.equal(made({ ...whole, [user]: null, [password]: null }, 42),
+        'http://example.test:42/a?b');
+    assert.equal(made({ ...whole, [user]: null }, 80), -87, 'a password of nobody');
+    assert.equal(made({ [path]: '\r ~', [extra]: ' !"#$%<=>[\\]^`{|}' }, 0, 0x80000000),
+        'http://%0D%20%7E%20!%22%23$%25%3C=%3E%5B%5C%5D%5E%60%7B%7C%7D');
+    assert.equal(made({ [path]: '/\ufb00' }, 0, 0x80000000), -87);
+    assert.equal(made({ [path]: '/\ufb00' }, 0), 'http:///\ufb00');
+    assert.equal(made(whole, 80, 0, 2), -122);
+    assert.equal(view.getUint32(SIZE, true), 30, 'the end counted');
+});
+
+test('WinHttpTimeToSystemTime reads what WinHttpTimeFromSystemTime writes', ()=>{
+    const { view, errors, fns, wide } = setup();
+    for (const text of ['Mon, 28 Jul 2008 10:05:52 GMT\n', ' mon 28 jul 2008 10 05 52\n'])
+    {
+        assert.equal(fns.WinHttpTimeToSystemTime.handler([wide(0x1000, text), 0x2000]), 1);
+        assert.deepEqual(Array.from({ length: 8 }, (_, i)=>view.getUint16(0x2000 + i * 2, true)),
+            [2008, 7, 1, 28, 10, 5, 52, 0]);
+    }
+    assert.equal(fns.WinHttpTimeToSystemTime.handler([0, 0x2000]), 0);
+    assert.equal(errors.at(-1), 87);
+});

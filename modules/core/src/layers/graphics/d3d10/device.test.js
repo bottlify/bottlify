@@ -2495,11 +2495,11 @@ test('an A8 texture is drawn into, as test_render_a8 draws (d3d10core.c:18552), 
     assert.ok(support(DXGI_FORMAT.A8_UNORM) & 0x4000, 'RENDER_TARGET');
     createTexture2D(device, { Format: DXGI_FORMAT.A8_UNORM }).release();
     for (const format of [DXGI_FORMAT.R8G8B8A8_UNORM, DXGI_FORMAT.R16G16B16A16_FLOAT,
-        DXGI_FORMAT.R10G10B10A2_UNORM, DXGI_FORMAT.R8_UNORM])
+        DXGI_FORMAT.R10G10B10A2_UNORM, DXGI_FORMAT.R8_UNORM, DXGI_FORMAT.R32G32B32A32_FLOAT])
     {
         assert.ok(support(format) & 0x2000, `MIP_AUTOGEN for ${format}`);
     }
-    assert.ok(!(support(DXGI_FORMAT.R32G32B32A32_FLOAT) & 0x2000), 'not a 32-bit float');
+    assert.ok(!(support(DXGI_FORMAT.R32G32B32A32_UINT) & 0x2000), 'whole numbers have no mean');
     assertFullyReleased(device);
 });
 
