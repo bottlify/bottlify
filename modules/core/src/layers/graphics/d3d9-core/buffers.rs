@@ -39,7 +39,12 @@ extern "C" {
     ) -> i32;
 }
 
-const SLOTS: usize = 4096;
+/// Buffers and the storages they were moved to at once; who keeps a word of each asks how many.
+const SLOTS: usize = 16384;
+#[no_mangle]
+pub extern "C" fn buffer_slots() -> usize {
+    SLOTS
+}
 const PAGE: usize = 65536;
 const LIMIT: usize = 256 << 20;
 const READONLY: u32 = 0x10;

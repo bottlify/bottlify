@@ -1499,6 +1499,16 @@ export function createFilesystemModule(){
                 /** Which of those words an open file's changes raise. @param {any} handle */
                 changeKind: handle=>changeKindOf(handle.tree.stat(handle.components)?.identity
                     ?? handle.path),
+                /**
+                 * What tells the file an open's name is of from another that had the name before:
+                 * where it is kept, its length and when it was written. Empty where there is none.
+                 *
+                 * @param {any} handle
+                 */
+                versionOf(handle){
+                    const found = handle.tree.stat(handle.components);
+                    return found ? `${found.identity} ${found.size} ${found.modified}` : '';
+                },
 
                 /**
                  * Opens a file.

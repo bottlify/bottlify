@@ -110,7 +110,8 @@ test('POSITIONT without VS forwards PS 3.0 blend and depth semantics or defaults
         .map((/** @type {any} */ attr)=>attr.offset)), [[0, 16], [0, 32], [0]]);
     batch(record('SetFVF', 0x42));
     p.releaseVertexDeclaration(81);
-    assert.equal(p.stats.liveShaders, 3);
+    // Kept for whoever makes them again (`born-once.test.js`).
+    assert.equal(p.stats.liveShaders, 6);
 });
 
 test('MRT attachments without a color output have zero write masks', t=>{

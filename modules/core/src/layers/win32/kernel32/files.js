@@ -661,6 +661,7 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(node: any) => number | null} [standInSize]
  * @property {(node: any) => number | undefined} [sizeOf]  an open file's size now, by its node
  * @property {(node: any) => number} [changeKind]  which change word of the volume's it has
+ * @property {(node: any) => string} [versionOf]  what tells its file from another of its name
  *           rather than its name; undefined where the volume has none
  * @property {(path: string) => boolean} remove
  * @property {(path: string, modified: number) => boolean} [setModified]
@@ -1089,6 +1090,8 @@ export function withSystemLibraries(real, libraries, where = {}){
         } : {},
         /** Nothing changes a stand-in: any word says so. @param {any} node */
         changeKind: node=>(opened.has(node) ? 0 : real.changeKind?.(node) ?? 0),
+        /** @param {any} node */
+        versionOf: node=>(opened.has(node) ? '' : real.versionOf?.(node) ?? ''),
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
             const held = opened.get(node);
@@ -3507,12 +3510,15 @@ export function createFileFunctions(host){
         const writeAttributes = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_ATTRIBUTES)) !== 0;
         // FILE_FLAG_DELETE_ON_CLOSE asks for DELETE with it, as CreateFile does.
-        const handle = host.handles.open('file', {
+        const file = {
             path, node, read, write, writeAttributes, position: 0, terms,
             mode: kept ?? modeOfFlags(flags), deleteOnClose, overlapped, window: null,
             sharesPointer: false,
-        }, mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
+        };
+        const handle = host.handles.open('file', file, mappedAccess('file',
+            rights | implied | (deleteOnClose ? DELETE : 0)));
         write && host.fileReads?.writer(node, 1);
+        host.fileRows?.opened(handle, file);
         return openedAs(handle, exists);
     };
 

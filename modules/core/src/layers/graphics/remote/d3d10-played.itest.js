@@ -37,7 +37,7 @@ import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { GuestSpan } from '../internal/guest-span.js';
-import { COMMAND_RING_BYTES } from '../seam/block.js';
+import { D3D10_RING_BYTES } from '../seam/block.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import {
@@ -45,7 +45,7 @@ import {
 } from './played-fixtures.js';
 
 test('a refused allocation leaves the next address for the same request on both devices', async()=>{
-    const guest = await guestMemory();
+    const guest = await guestMemory(32, undefined, true);
     /** @type {number[]} */
     const seen = [];
     /** @param {import('../d3d10/device.js').DeviceOptions} options */
@@ -66,9 +66,9 @@ test('a refused allocation leaves the next address for the same request on both 
 test('a ring\'s run is played from a copy, a whole ring\'s too, where an update as long is read in'
     + ' place', async()=>{
     // The ring is cleared as soon as the run was sent, and the played side may read it after: a run
-    // of exactly the ring's 64 KB was lent, found cleared, and ended the drawing.
-    const guest = await guestMemory();
-    const at = guest.storage.allocate(COMMAND_RING_BYTES);
+    // of exactly the ring's length was lent, found cleared, and ended the drawing.
+    const guest = await guestMemory(32, 4 << 20, true);
+    const at = guest.storage.allocate(D3D10_RING_BYTES);
     const { setBytes } = guest.shared.raw;
     /** @type {string[]} */
     const read = [];
@@ -91,20 +91,20 @@ test('a ring\'s run is played from a copy, a whole ring\'s too, where an update 
         writeBack: setBytes });
     const root = recordedDirect3D10(factory, { ...deviceRooms(), guest: guest.storage,
         holdPages: guest.shared.holdPages }, playedAtOnce(played, guest.shared));
-    for (const bytes of [COMMAND_RING_BYTES - 4, COMMAND_RING_BYTES])
+    for (const bytes of [D3D10_RING_BYTES - 4, D3D10_RING_BYTES])
     {
         setBytes(at, new Uint8Array(16).fill(7));
         root.commands(new GuestSpan(guest.storage.memory, at, bytes), []);
     }
     setBytes(at, new Uint8Array(16).fill(7));
-    root.Update(new GuestSpan(guest.storage.memory, at, COMMAND_RING_BYTES));
-    assert.deepEqual(read, [`run ${COMMAND_RING_BYTES - 4} 7`, `run ${COMMAND_RING_BYTES} 7`,
-        `update ${COMMAND_RING_BYTES} 0`]);
+    root.Update(new GuestSpan(guest.storage.memory, at, D3D10_RING_BYTES));
+    assert.deepEqual(read, [`run ${D3D10_RING_BYTES - 4} 7`, `run ${D3D10_RING_BYTES} 7`,
+        `update ${D3D10_RING_BYTES} 0`]);
 });
 
 test('a block a call reads and lets go of is read before the heap has it, whatever records it',
     async()=>{
-        const guest = await guestMemory();
+        const guest = await guestMemory(32, undefined, true);
         const { memory } = guest.storage;
         /** @type {string[]} */
         const seen = [];
@@ -159,7 +159,7 @@ async function run(seed, steps, recorded, bits, shaders, live){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const guest = await guestMemory(bits);
+    const guest = await guestMemory(bits, undefined, true);
     /** @type {string[]} */
     const divergences = [];
     const drawing = {

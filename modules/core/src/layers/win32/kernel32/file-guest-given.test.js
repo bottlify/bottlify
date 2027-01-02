@@ -12,30 +12,35 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, GetFileSize, GetFileSizeEx,
-    HANDLE_WORDS, LENGTH, PLACE, ReadFile, SetFilePointer, SetFilePointerEx, SIZE_HIGH, SIZE_LOW,
-    WINDOW,
+    BASE, CHANGE_AT, CHANGE_WAS, FILE, GENERATION, GetFileSize, GetFileSizeEx, GetFileType,
+    HANDLE_WORDS, LENGTH, LIES, NUMBER, OWNER, PIECES, PLACE, ReadFile, SetFilePointer,
+    SetFilePointerEx, SIZE_HIGH, SIZE_LOW, placesOf,
 } from './file-guest.js';
 
-const [TABLE, ROW, WINDOW_AT, BUFFER, OUT, TEB] = [0x100, 0x400, 0x800, 0x1000, 0x1800, 0x1c00];
+const [TABLE, ROW, HELD, BUFFER, OUT, TEB, HOLDS] = [0x100, 0x400, 0x800, 0x1000, 0x1800, 0x1c00,
+    0x3000];
 const HANDLE = 8;
 const HOSTED = -1;
 
 /** A row of a file of `size` bytes, its pointer at `place`, and the guest over it. */
 function machine(){
-    const memory = new DataView(new ArrayBuffer(0x2000));
+    const memory = new DataView(new ArrayBuffer(0x4000));
     const u32 = (/** @type {number} */ at)=>memory.getUint32(at, true);
     const setU32 = (/** @type {number} */ at, /** @type {number} */ value)=>
         memory.setUint32(at, value, true);
-    const holds = (/** @type {number} */ size, /** @type {number} */ place)=>{
-        [[PLACE, place], [BASE_LOW, 0], [BASE_HIGH, 0], [LENGTH, 512], [WINDOW, WINDOW_AT],
+    /** @param {number} size @param {number} place @param {number} file  its number */
+    const holds = (size, place, file)=>{
+        [[PLACE, place], [BASE, 0], [FILE, file], [PIECES, HOLDS],
             [SIZE_LOW, size], [SIZE_HIGH, 0], [CHANGE_AT, ROW + CHANGE_WAS], [CHANGE_WAS, 0]]
             .forEach(([field, value])=>setU32(ROW + field, value));
+        const piece = HOLDS + placesOf(file, 0);
+        [[OWNER, file], [NUMBER, 0], [LENGTH, 512], [LIES, HELD]]
+            .forEach(([field, value])=>setU32(piece + field, value));
         setU32(ROW + GENERATION, u32(ROW + GENERATION) + 2);
     };
     HANDLE_WORDS[0] = TABLE;
     setU32(TABLE + HANDLE, ROW);
-    holds(1000, 16);
+    holds(1000, 16, 1);
     /** What happens as the row's generation is first looked at. */
     let then = ()=>{};
     const guest = /** @type {any} */ ({
@@ -69,7 +74,7 @@ function machine(){
     return { guest, u32, given(){
         then = ()=>{
             setU32(TABLE + HANDLE, 0);
-            holds(77, 40);
+            holds(77, 40, 2);
         };
     } };
 }
@@ -81,6 +86,7 @@ const CALLS = /** @type {const} */ ({
         SetFilePointerEx(guest, HANDLE, /** @type {any} */ (100n), OUT, 0),
     GetFileSize: (/** @type {any} */ guest)=>GetFileSize(guest, HANDLE, 0),
     GetFileSizeEx: (/** @type {any} */ guest)=>GetFileSizeEx(guest, HANDLE, OUT),
+    GetFileType: (/** @type {any} */ guest)=>GetFileType(guest, HANDLE),
 });
 
 for (const [name, call] of Object.entries(CALLS))

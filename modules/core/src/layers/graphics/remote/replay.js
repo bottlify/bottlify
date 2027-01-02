@@ -41,6 +41,7 @@ import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { GivenLocks } from './given-locks.js';
+import { createPromised } from './promised.js';
 import { LOCKED_TO } from '../seam/structs.js';
 import { createPort } from '../../../system/port.js';
 import { liesIn } from '../../../system/buffer-now.js';
@@ -60,6 +61,7 @@ const PACED = new Set(['Present']);
  * stays recorded, for the reference it takes on the played side too.
  */
 const PURE_GETTERS = new Set([
+    'GetStorageUnread',
     'GetRenderState', 'GetTransform', 'GetTextureStageState', 'GetSamplerState',
     'GetViewport', 'GetMaterial', 'GetLight', 'GetLightEnable', 'GetClipPlane',
     'GetClipStatus', 'GetScissorRect', 'GetNPatchMode', 'GetFVF',
@@ -654,8 +656,10 @@ const ORIGIN = performance.timeOrigin;
  * @param {import('./counted.js').Counting} [options.counting]  how the API's queries are
  *     counted, Direct3D 9's by default
  * @param {(name: string) => string} [options.readsAs]  what a call reads the program's memory
- *     for (`texels`, `buffers`, ...), which the bytes it read are counted under; a read
- *     outside any call is `outside`
+ *     for (`texels`, `buffers`, ...), which the bytes it read are counted under, the call's
+ *     own name by default; a read outside any call is `outside`
+ * @param {boolean} [options.readsAlone]  the played side reads nothing beside what it is lent
+ *     (`fence.js`, `alone`)
  * @param {boolean | (() => number)} [options.checkDraws]  a diagnostic: each draw from a buffer
  *     compares what it reads in guest memory with what the played side was sent of it
  *     (`draw-check.js`); a function is a switch, read at every send and draw: how many
@@ -675,6 +679,8 @@ const ORIGIN = performance.timeOrigin;
  *     redirtied: (texture: any, base: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => boolean,
  *     sentFrom: (buffer: any, at: number) => { low: number, high: number } | null,
+ *     readPromised: (of: object, address: number, length: number,
+ *         noOverwrite: boolean) => void,
  *     playedFirst: () => void, unplaced: (address: number) => void,
  *     moved: (buffer: any) => void,
  *     claimAtEnd: (address: number, length: number) => void,
@@ -701,7 +707,7 @@ export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
         applyMoves = null, watchWrites = null, readsAs = null,
         holdPages = null, counting = D3D_COUNTS, readInto,
-        touches = null, isTarget = ()=>false } = options;
+        touches = null, isTarget = ()=>false, readsAlone = false } = options;
     const givenLocks = touches && readInto
         ? new GivenLocks(touches, { given: transport.lockGiven, touched: transport.lockTouched })
         : null;
@@ -710,7 +716,8 @@ export function createRecording(options){
         throw new Error('remote: a recording lends what its calls hand over where it lies:'
             + ' it needs a transport that lends and the hold of pages of the memory layer');
     }
-    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages } });
+    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages },
+        alone: readsAlone });
     /**
      * Lend by address. Only the optional draw checker needs to materialize
      * the bytes of a range that may span discontiguous pages.
@@ -881,6 +888,10 @@ export function createRecording(options){
     };
     const { writer } = transport;
     const lender = transport.lender;
+    const promised = createPromised({ lender, guest, checked: ()=>checking() !== null,
+        broken: detail=>transport.lost?.(detail) });
+    /** @param {number} address @param {number} length */
+    const lendUnpromised = (address, length)=>void lendRange(address, length, callLent, 'promised');
     /**
      * The answers asked for and not yet come: the played side writes what it
      * read back into guest memory ahead of each, at addresses the recorded
@@ -2588,7 +2599,7 @@ export function createRecording(options){
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
         /** What it reads the program's memory for, asked by its name once. */
-        const reading = readsAs?.(name) ?? 'other';
+        const reading = readsAs?.(name) ?? String(name);
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
         /**
@@ -2942,6 +2953,11 @@ export function createRecording(options){
                 if (reads.length)
                 {
                     lendHeld(reads, lent, reading);
+                }
+                if (promised.any())
+                {
+                    const bytes = promised.lend(lent, lendUnpromised);
+                    transport.lent?.('promised', bytes);
                 }
                 if (placed.length)
                 {
@@ -3860,6 +3876,25 @@ export function createRecording(options){
             {
                 pendBlock(namedKey(keyOf(texture)), base);
             }
+        },
+        /**
+         * The same of bytes the program promised not to write again (`promised.js`).
+         *
+         * @param {object} of @param {number} address @param {number} length
+         * @param {boolean} noOverwrite  into a storage that may have more unread
+         */
+        readPromised(of, address, length, noOverwrite){
+            if (noOverwrite && lender.reader.reads(address, length) >= 0)
+            {
+                // The watch may tell more than was written: a count, and no proof.
+                transport.lent?.('promised, where some is unread', length);
+            }
+            if (depth === 0 || !promised.read(of, address, length))
+            {
+                this.read(address, length);
+                return;
+            }
+            checking()?.sent(address, length);
         },
         read(address, length){
             // Written into the record when the call is finished, before the

@@ -664,6 +664,8 @@ export function createGraphicsModule(){
              * thread that shows the run's.
              */
             const workerEnd = drawing ? device?.worker ?? config?.worker ?? null : null;
+            // With no thread of its own to read them, a ring is the engine's alone, and no longer.
+            drawing && !workerEnd && readRings('copy');
             const remote = workerEnd
                 ? connectGraphicsWorker({
                     worker: workerEnd,
@@ -692,8 +694,9 @@ export function createGraphicsModule(){
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                        memory.holdPages(address, length, reader, anyway) ?? null,
+                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                        /** @type {boolean | undefined} */ short)=>
+                        memory.holdPages(address, length, reader, anyway, short) ?? null,
                     touches: config?.givenLocks === false ? undefined
                         : { followed: what=>(kernel.onSliceHere(bridge.callerThread())
                             ? memory.followed(what) : null),
@@ -764,8 +767,9 @@ export function createGraphicsModule(){
                     base: memory.ramStart(), entryBytes: config?.run.entryBytes },
                 pointerSize: /** @type {4 | 8} */ (config?.pointerSize === 8 ? 8 : 4),
                 holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                    memory.holdPages(address, length, reader, anyway) ?? null });
+                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                    /** @type {boolean | undefined} */ short)=>
+                    memory.holdPages(address, length, reader, anyway, short) ?? null });
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
                 const { openglHere } = apiCode.get('openglHere');
                 state.glHere = openglHere(answering(factory), rootServices, processHere());
@@ -2261,7 +2265,7 @@ export function createGraphicsModule(){
                 opengl: guarded('opengl', ()=>state.seam.opengl),
 
                 /**
-                 * The Direct3D 8 and 9 and OpenGL command rings played where they hold
+                 * The command rings of Direct3D 8 to 11 and OpenGL played where they hold
                  * `RING_DRAIN_BYTES` or more: called between the engine's turns.
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),

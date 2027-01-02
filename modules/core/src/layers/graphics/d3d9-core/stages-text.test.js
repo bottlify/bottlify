@@ -116,23 +116,77 @@ test('a level bias under a pixel shader is a number of the draw\'s, and a read a
     probe.destroy();
 });
 
-test('a shader\'s module goes once no pipeline asks for one, and the next is made anew', ()=>{
+/**
+ * A device whose commands are played as a program's, and what its pipelines ask for counted.
+ *
+ * @param {object} [options]
+ */
+function playing(options){
     const gpu = createFakeDevice();
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, modulesMs: -1 });
-    const play = (/** @type {number[][]} */ ...calls)=>{
+        { recordedPackets: true, ...options });
+    return { gpu, probe, play: (/** @type {number[][]} */ ...calls)=>{
         const words = Uint32Array.from(calls.flat());
         probe.input.set(new Uint8Array(words.buffer));
-        assert.equal(probe.replay(words.byteLength, []), calls.length);
+        const objects = calls.filter(one=>one[0] === commandSlot('SetTexture')).map(()=>7);
+        assert.equal(probe.replay(words.byteLength, objects), calls.length);
         probe.flush();
-    };
+    } };
+}
+const CULL = 22;
+
+test('a shader\'s module is there for the next pipeline of it, however long after', t=>{
+    t.mock.timers.enable({ apis: ['Date'] });
+    const now = t.mock.method(performance, 'now', ()=>Date.now());
+    const { gpu, probe, play } = playing();
     play(record('SetFVF', XYZ_TEX1), quad);
-    assert.equal(probe.stats.liveShaders, 0);
     const made = gpu.count('createShaderModule');
+    t.mock.timers.tick(3_600_000);
     play(quad);
-    assert.equal(gpu.count('createShaderModule'), made, 'its pipeline is there');
-    play(record('SetRenderState', 22, 1), quad);
-    assert.ok(gpu.count('createShaderModule') > made);
+    play(record('SetRenderState', CULL, 1), quad);
+    assert.equal(gpu.count('createRenderPipeline'), 2);
+    assert.equal(gpu.count('createShaderModule'), made, 'an hour later');
+    assert.equal(probe.stats.moduleEvictions, 0);
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+    now.mock.restore();
+});
+
+/** D3DTOP_MODULATE and the three after. */
+const [A, B, C, D] = [4, 5, 6, 7];
+/** The text of the vertices of the same draws. */
+const verticesText = ()=>{
+    const { gpu, probe, play } = playing();
+    probe.createTexture(7, 4, 4, 1, 0, 21, 1);
+    play(...begin, quad);
+    probe.destroy();
+    return gpu.of('createRenderPipeline')[0].descriptor.vertex.module.descriptor.code;
+};
+
+test('past the room for modules the one asked for longest ago goes, and no other', ()=>{
+    // Room for the vertices' and three of the pixels', by what the first of each are.
+    const sizes = [A, B, C].map(op=>texts([...begin, stage(0, COLOROP, op), quad])[0].length);
+    const { gpu, probe, play } = playing({ moduleBytes: 4 * 400_000 + 1000
+        + 100 * (verticesText().length + sizes.reduce((sum, one)=>sum + one, 0)) });
+    probe.createTexture(7, 4, 4, 1, 0, 21, 1);
+    play(record('SetFVF', XYZ_TEX1));
+    let made = gpu.count('createShaderModule');
+    /** The modules made for a pipeline of an operation. @param {number} op @param {number} cull */
+    const madeFor = (op, cull)=>{
+        play(record('SetTexture', 0, 0), stage(0, COLOROP, op),
+            record('SetRenderState', CULL, cull), quad);
+        const before = made;
+        made = gpu.count('createShaderModule');
+        return made - before;
+    };
+    assert.equal(madeFor(A, 1), 2, 'the vertices\' and the pixels\'');
+    assert.deepEqual([madeFor(B, 1), madeFor(C, 1)], [1, 1]);
+    assert.equal(madeFor(A, 2), 0, 'asked for again');
+    assert.equal(probe.stats.moduleEvictions, 0);
+    assert.equal(madeFor(D, 1), 1);
+    assert.equal(probe.stats.moduleEvictions, 1);
+    assert.deepEqual([madeFor(A, 3), madeFor(C, 2), madeFor(D, 2)], [0, 0, 0], 'all but one');
+    assert.equal(madeFor(B, 2), 1, 'which went');
     assert.deepEqual(gpu.errors, []);
     probe.destroy();
 });

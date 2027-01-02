@@ -838,6 +838,9 @@ impl Device {
             laid = (pulled > 0 || pipeline.based).then(|| indirect::tell(counts, &words[..all],
                 &pipeline.instanced, pipeline.based, &mut self.frame));
         }
+        if draw.indexed || made.is_some() {
+            self.frame.no_longer(self.now.stencil);
+        }
         // What is drawn into may be as large as the depth image, and only their overlap a target's.
         let (standing, back);
         let (colours, over) = match &depth {

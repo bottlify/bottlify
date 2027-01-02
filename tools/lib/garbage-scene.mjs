@@ -101,7 +101,8 @@ export async function startScene(scene){
         if (high && ended === '')
         {
             // A scene of high addresses whose device lay at 64 MB read a third of what it is for.
-            const at = metricsOf('graphics')?.shadow?.at ?? 0;
+            const graphics = metricsOf('graphics');
+            const at = graphics?.shadow?.at || graphics?.seam?.openglBlockAt || 0;
             ended = at >= HIGH ? '' : `its device's block lies at ${at}, not past 1 GiB`;
         }
         return { steps: count(metricsOf(layer)) / (step.each ?? 1), waits,
