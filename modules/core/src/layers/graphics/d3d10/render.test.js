@@ -36,7 +36,7 @@ import {
 import { D3D10_ASYNC_GETDATA_DONOTFLUSH } from './queries.js';
 import { D3D10CreateDeviceAndSwapChain, D3D11CreateDevice } from './device.js';
 import { defaultSwapChainDesc } from './dxgi.js';
-import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
+import { OPCODE, RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from './dxbc.js';
 import {
     assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
@@ -1164,10 +1164,9 @@ test('a texture with initial data is uploaded, and a draw binds its view and sam
         device.Draw(3, 0);
         await h.present();
 
-        // The vertex shader writes no TEXCOORD, which the link reports; the
-        // draw is refused rather than fed zeros.
-        assert.equal(h.gpu.count('draw'), 0);
-        assert.ok(h.divergences.some(line=>line.includes('TEXCOORD0 has no vertex output')));
+        // The vertex shader writes no TEXCOORD: it reads zero, and that is said.
+        assert.equal(h.gpu.count('draw'), 1);
+        assert.ok(h.divergences.some(line=>line.includes('reads TEXCOORD0, which no stage')));
     });
 
 test('a sampled draw binds the texture view and a sampler built from the state', async()=>{
@@ -1218,7 +1217,9 @@ test('a sampled draw binds the texture view and a sampler built from the state',
     const fragmentLayout = h.gpu.of('createBindGroupLayout').find((/** @type {any} */ call)=>
         call.descriptor.label === 'd3d10:ps');
     assert.deepEqual(fragmentLayout.descriptor.entries, [
-        { binding: 16, visibility: 2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        // It loads, and samples nothing: what is bound may be of floats the GPU does not filter.
+        { binding: 16, visibility: 2, texture: { sampleType: 'unfilterable-float',
+            viewDimension: '2d' } },
         { binding: 144, visibility: 2, sampler: { type: 'filtering' } },
     ]);
     const group = h.gpu.of('createBindGroup').find((/** @type {any} */ call)=>
@@ -2123,7 +2124,8 @@ test('a buffer view in a format with no decoding reads zeros and says so', async
     /** @type {{ view?: any }} */
     const view = {};
     assert.equal(device.CreateShaderResourceView(data.resource, {
-        Format: DXGI_FORMAT.R11G11B10_FLOAT, ViewDimension: 1, ElementOffset: 0, ElementWidth: 4,
+        Format: DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, ViewDimension: 1, ElementOffset: 0,
+        ElementWidth: 4,
     }, view), S_OK);
     /** @type {{ shader?: any }} */
     const ps = {};
@@ -3365,7 +3367,7 @@ test('a shader with an instruction that has no translation refuses its draws by 
                 dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT),
                 dclSampler(0),
                 dclOutput(o(0)),
-                { opcode: 213, operands: [o(0), r(0), r(1), r(2)] },
+                { opcode: OPCODE.ABORT, operands: [] },
                 ret(),
             ],
         }), ps), S_OK, 'the create accepts it: the refusal is the draw\'s');
@@ -3376,7 +3378,7 @@ test('a shader with an instruction that has no translation refuses its draws by 
         assert.deepEqual([h.device.diagnostics().skipped.untranslatable,
             h.device.diagnostics().skipped.pipeline], [1, 0],
         'counted as untranslatable, apart from a pipeline the GPU refused');
-        assert.ok(h.divergences.some(line=>line.includes('msad')), h.divergences.join('\n'));
+        assert.ok(h.divergences.some(line=>line.includes('abort')), h.divergences.join('\n'));
         assert.ok(h.divergences.some(line=>line.includes('lost: a draw was skipped')),
             'a draw not made is a loss, not a warning');
     });
@@ -4116,7 +4118,7 @@ test('a shader reads a multisampled texture by sample only where one is bound, a
     const layouts = h.gpu.of('createBindGroupLayout').filter((/** @type {any} */ call)=>
         call.descriptor.label === 'd3d10:ps');
     assert.deepEqual(layouts.map((/** @type {any} */ call)=>call.descriptor.entries[0].texture),
-        [{ sampleType: 'float', viewDimension: '2d' },
+        [{ sampleType: 'unfilterable-float', viewDimension: '2d' },
             { sampleType: 'unfilterable-float', viewDimension: '2d', multisampled: true }]);
 });
 

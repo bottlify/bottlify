@@ -36,11 +36,13 @@
   draws, clears, buffer maps and small buffer updates of a 32- and a 64-bit process; every other
   device and context call, and all of a deferred context's, traps to the host. OpenGL's ring is i386 code: a 64-bit process traps
   every OpenGL call.
+- A pixel shader that reads `SV_PrimitiveID` with no geometry or domain shader before it draws only
+  where the GPU has WebGPU's `primitive-index`; elsewhere its draws are refused, and said. A pixel
+  shader's input no stage before it writes is zero. `gather4` of an integer texture makes its sampler
+  a point one for the whole shader: WebGPU reads integers through no other.
 - Shader model 5's doubles are exact (rounded to nearest, denormals kept) but worked out in
   integers, so much slower than floats. A shader's interfaces are translated for the class
   instances bound with it, but none can be made yet: `CreateClassInstance` answers `E_NOTIMPL`.
-  Direct3D 11.1's `msad` (masked sum of absolute differences) is not translated: a shader with it
-  is not drawn, and said.
 - `D3DX10CompileFromMemory` and `D3DX11CompileFromMemory` (and `...FromFile`) compile through
   the program's own `d3dcompiler_43.dll`; without one they answer `E_FAIL` with an error blob
   saying so. A program that ships its shaders compiled asks only for what its cache lacks.
@@ -81,6 +83,10 @@
   4.6's minimums: 8192 texels a side (2048 for 3D, 256 layers), 16 texture units, 4 draw
   buffers, 32 varying components, 4 image uniforms a stage, 6 clip planes and distances (8
   since 3.1), WebGPU's compute limits.
+- A fragment shader's `gl_PrimitiveID` with no geometry shader before it is the GPU's count, where
+  the device has WebGPU's `primitive-index`; elsewhere, and in a draw of wide points or of
+  outlines, it is 0, which the journal says. An array of uniform or storage blocks is read by a
+  variable index; written by one, the program is refused.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the

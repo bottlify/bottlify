@@ -3992,3 +3992,10 @@ own the look is that executor's, made only while a thread waits for one. Left as
 calls, as a call writes the stack, and a thread inside a routine of ours that runs unbroken. **A known
 limit:** one that reads the time as it looks (`rdtsc`) comes round changed, so nothing is proved, and it
 holds the thread below it for the four seconds still. *2027-01-02.*
+
+**A393. On a GPU that filters no 32-bit floats, normalised textures of sixteen bits are kept in half
+floats.** Direct3D 10 has every card sample R16_UNORM and its like through a filter. Such a GPU samples
+its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what was kept in either read
+as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back
+there is the nearest half's, not the program's own code. Where 32-bit floats are filtered, as on a
+desktop, each code is whole. *2027-01-02.*

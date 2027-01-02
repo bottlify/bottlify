@@ -29,6 +29,7 @@ pub mod system {
     pub const VIEWPORT: u32 = 5;
     pub const VERTEX_ID: u32 = 6;
     pub const INSTANCE_ID: u32 = 8;
+    pub const PRIMITIVE_ID: u32 = 7;
     pub const FRONT_FACE: u32 = 9;
     pub const SAMPLE_INDEX: u32 = 10;
     pub const QUAD_EDGE: u32 = 11;

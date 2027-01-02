@@ -23,13 +23,16 @@ const TOLERANCE = 1e-5;
 const GIVEN = 'uniform float f; uniform vec2 v2; uniform vec3 v3; uniform vec4 v4; uniform int i;'
     + ' uniform ivec4 iv4; ';
 
+/** @typedef {[number, string, string, string]} Shown */
+
 /** @param {number} version @param {string} body  leaves a colour in r @param {string} [declared]
- * @returns {[number, string, string]} */
-const of = (version, body, declared = '')=>[version, body, declared];
+ * @param {string} [vertex]  what the vertex shader does besides its place
+ * @returns {Shown} */
+const of = (version, body, declared = '', vertex = '')=>[version, body, declared, vertex];
 
 /** By name: a version, what main does and what is declared; and the pixel. v4 is .75 .25 .5 1.5,
  * iv4 1 2 3 0, and the pixel the fourth of its row and the sixth from the bottom, of eight.
- * @type {[string, [number, string, string], number[]][]} */
+ * @type {[string, Shown, number[]][]} */
 const CASES = [
     // 5.5: the right side is a value, whatever the left one overwrites of it.
     ['v.xy = v.yx', of(110, 'r = v4; r.xy = r.yx;'), [0.25, 0.75, 0.5, 1.5]],
@@ -60,15 +63,33 @@ const CASES = [
     ['an array of arrays', of(430, 'r = q[1][i] + q[0][2];', 'uniform vec4 q[2][3];'),
         [1.5, 0.5, 1, 3]],
     // 4.3.5: the value a uniform has before it is set is its initializer's.
+    ['first values of an array', of(120, 'r = vec4(kept[0], kept[1], kept[i], 1.);',
+        'uniform float kept[3] = float[3](4., 5., 6.);'), [4, 5, 5, 1]],
+    ['first values of a structure', of(330, 'r = kept.b.xyxy + kept.a;',
+        'struct S { float a; vec2 b; }; uniform S kept = S(1., vec2(2., 3.));'), [3, 4, 3, 4]],
+    // 4.3.7: an array of blocks by what is the same for the draw.
+    ['a block of an array', of(420, 'r = b[i].a + b[i + 1].c[i].wzyx;',
+        'layout(std140, binding = 0) uniform B { vec4 a; vec4 c[3]; } b[3];'), [41, 41, 41, 41]],
+    ['a block picked by a block', of(420, 'r = b[int(b[i - 1].a.y)].c[int(b[i - 1].a.y)];',
+        'layout(std140, binding = 0) uniform B { vec4 a; vec4 c[3]; } b[3];'), [18, 19, 20, 21]],
+    // 7.1: what the vertex shader gave, and the samples of a pixel.
+    ['gl_ClipDistance read', of(130, 'r = vec4(gl_ClipDistance[0], gl_ClipDistance[1], 0., 1.);',
+        '', 'gl_ClipDistance[0] = p.x; gl_ClipDistance[1] = p.y * 4.;'), [-0.125, 1.5, 0, 1]],
+    ['gl_NumSamples', of(450, 'r = vec4(gl_NumSamples);'), [1, 1, 1, 1]],
+    // 8.9: a layer is the nearest whole one.
+    ['a layer between two', of(130, 'r = texture(q, vec3(.5, .5, v4.w + .4));',
+        'uniform sampler2DArray q;'), [0.2, 0, 0, 1]],
+    ['a layer past the last', of(130, 'r = textureLod(q, vec3(.5, .5, 9.), 0.);',
+        'uniform sampler2DArray q;'), [0.3, 0, 0, 1]],
     ['a shader\'s own built-in', of(120, 'r = vec4(max(f, 1.));',
         'float max(float a, float b) { return a + b; }'), [1.75, 1.75, 1.75, 1.75]],
 ];
 
-/** @param {[string, [number, string, string], number[]]} one */
-function programOf([name, [version, body, declared]]){
+/** @param {[string, Shown, number[]]} one */
+function programOf([name, [version, body, declared, given]]){
     const late = version >= 130;
     return { name, vertex: `#version ${version}\n${late ? 'in' : 'attribute'} vec4 p;
-        void main() { gl_Position = p; }`,
+        void main() { gl_Position = p; ${given} }`,
     fragment: `#version ${version}\n${GIVEN}${declared}\n${late ? 'out vec4 colour;' : ''}
         void main() { vec4 r; ${body} ${late ? 'colour' : 'gl_FragColor'} = r; }` };
 }

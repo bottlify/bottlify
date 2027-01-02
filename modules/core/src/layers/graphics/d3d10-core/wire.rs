@@ -217,6 +217,7 @@ impl Request {
             clips: self.flag(),
             blends_floats: self.flag(),
             unclips: self.flag(),
+            numbers: self.flag(),
         }
     }
     pub fn linking(&mut self) -> Linking<'static> {
@@ -248,6 +249,7 @@ impl Request {
             early: self.option(Self::early),
             dual_source: self.flag(),
             clips: self.flag(),
+            numbers: self.flag(),
         }
     }
 }
@@ -396,7 +398,7 @@ impl Reply {
         self.list(&shader.textures, |reply, one| {
             for word in [one.slot, one.dimension, one.returned, one.comparison as u32
                 | (one.multisampled as u32) << 1 | (one.depth as u32) << 2
-                | (one.stencil as u32) << 3, one.structure as u32, one.stride]
+                | (one.stencil as u32) << 3 | (one.sampled as u32) << 4, one.structure as u32, one.stride]
             {
                 reply.word(word);
             }

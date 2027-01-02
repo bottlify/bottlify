@@ -45,7 +45,7 @@ import {
  * @typedef {{ rasterizer: any, depthStencil: any,
  *     blend: { alphaToCoverage: boolean, targets: readonly any[] },
  *     device: { dualSource: boolean, clips: boolean, float32Blending: boolean,
- *         unclips: boolean } }} StatesAsked
+ *         unclips: boolean, numbers?: boolean } }} StatesAsked
  * @typedef {GeometryAsked & TargetsAsked & StatesAsked} PipelineAsked
  */
 /**
@@ -374,7 +374,7 @@ function linkingOf(asked, pulling, dualSource){
                 : /sint$/.test(formats[index] ?? '') ? 'i32' : 'f32'])),
         sampleCount: asked.sampleCount,
         alphaCoverage: !!asked.blend.alphaToCoverage && asked.sampleCount === 1,
-        clipDistances: device.clips,
+        clipDistances: device.clips, primitiveIndex: device.numbers,
         ...(asked.layerPass ? { layerPass: passOf(asked.layerPass) } : {}),
         ...(asked.viewportPass ? { viewportPass: passOf(asked.viewportPass) } : {}),
         ...(pulling ? { vertexPull: pulling.pull } : {}),
@@ -413,6 +413,8 @@ export function describePipeline(asked, link){
         return { said, untranslatable: true, refused: 'the shaders cannot be translated:'
             + ` ${program.unsupported.join('; ')}` };
     }
+    program.unwritten.forEach(one=>diverge(`the pixel shader reads ${one}, which no stage before it`
+        + ' writes: it is zero'));
     // A domain or geometry shader's vertices come from storage, not from buffers.
     const layout = !asked.fetches ? { buffers: [], slots: [] }
         : vertexLayouts(asked.inputLayout, program, asked.strides, pulling?.slots ?? [], diverge);
