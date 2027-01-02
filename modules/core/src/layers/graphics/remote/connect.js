@@ -233,13 +233,17 @@ const phasesOf = senders=>{
 };
 
 /** What the worker compared with the rings where they lie, every root's as it said it last.
- * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string }
- *     | null }[]} senders */
+ * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string,
+ *     placed: number } | null }[]} senders */
 const ringChecks = senders=>{
     let said = '';
     for (const sender of senders)
     {
         const one = sender.ringCheck();
+        if (one !== null && one.placed > 0)
+        {
+            said += `${said && '; '}${one.placed} bytes played where they lie`;
+        }
         if (one !== null && one.runs > 0)
         {
             said += `${said && '; '}${one.runs} runs of ${one.bytes} bytes compared,`

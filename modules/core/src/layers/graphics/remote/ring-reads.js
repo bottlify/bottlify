@@ -10,7 +10,8 @@
  * program writes the next round meanwhile, as far as the worker is in the one before; where that is
  * not far enough its call is the host's, as with any full ring, and nobody waits.
  *
- * `compare`: the runs go as copies as ever, and the worker compares each with the ring.
+ * `compare`: the runs go as copies as ever, and the worker compares each with the ring. `place`: no
+ * copy goes, and the worker plays the ring.
  */
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
@@ -29,7 +30,9 @@ export const RING = Object.freeze({ LIES: 0, THROUGH: 1 });
 
 /** The switch of this thread's devices, looked at as one is made, and what its rings came to. */
 export const ringReads = {
-    compare: false,
+    on: false,
+    /** No copy is sent. */
+    place: false,
     runs: 0,
     bytes: 0,
     /** Runs this side said read itself: no worker was given them. */
@@ -52,7 +55,7 @@ export const ringReads = {
     },
     /** @param {number | undefined} lent  what this side had to lend of dynamic buffers, in bytes */
     line(lent){
-        return this.compare ? `${this.runs} runs of ${this.bytes} bytes told of by where they lie, `
+        return this.on ? `${this.runs} runs of ${this.bytes} bytes told of by where they lie, `
             + `${this.own} read here; ${this.full} takes with the worker a round behind; `
             + `dynamic buffers locked ${this.locks} times, ${this.lockedBytes} bytes, `
             + `${this.wholeLocks} of them whole; draws were lent ${lent ?? 'none'} bytes of them`
@@ -61,7 +64,8 @@ export const ringReads = {
 };
 /** @param {string | undefined} asked  `graphics.ringReads` of the run's options */
 export const readRings = asked=>{
-    ringReads.compare = asked === 'compare' && mayWait();
+    ringReads.on = (asked === 'compare' || asked === 'place') && mayWait();
+    ringReads.place = asked === 'place' && ringReads.on;
 };
 
 /**
@@ -159,7 +163,9 @@ export function createRingHand(memory, tape, at, marks){
  * @param {object | null} run  this thread's part of the run's memory
  */
 export function createRingCheck(run){
-    const figures = { runs: 0, bytes: 0, others: 0, first: '' };
+    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0 };
+    /** @type {any[]} */
+    const args = [null, null, 0, 0];
     const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (run ?? {});
     let view = new Uint8Array(0);
     let length = 0;
@@ -181,6 +187,21 @@ export function createRingCheck(run){
                 return;
             }
             check.lies(at, last);
+        },
+        /**
+         * The arguments of a run sent as its place alone: the run's memory, its objects, and from
+         * where to where it lies there.
+         *
+         * @param {any} objects
+         */
+        played(objects){
+            args[0] = view;
+            args[1] = objects;
+            args[2] = check.next;
+            args[3] = check.next + length;
+            check.next = -1;
+            figures.placed += length;
+            return args;
         },
         /** Where the next run lies. @param {number} place @param {number} bytes */
         lies(place, bytes){

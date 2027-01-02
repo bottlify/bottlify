@@ -31,7 +31,7 @@ import {
     SENT, WRITTEN_SPANS, pagesAsked, sentFrom, unsentOf, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
-import { RING } from './ring-reads.js';
+import { RING, ringReads } from './ring-reads.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -2835,6 +2835,11 @@ export function createRecording(options){
             for (let index = 0; index < count; index++)
             {
                 const arg = args[index];
+                if (ring !== null && index === 0 && ringReads.place)
+                {
+                    writer.value(null, refOf);
+                    continue;
+                }
                 if (running && index === RUN_LIST && Array.isArray(arg))
                 {
                     writer.list(arg, refOf);

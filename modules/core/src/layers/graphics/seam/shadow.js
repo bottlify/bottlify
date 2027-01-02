@@ -1804,7 +1804,7 @@ export function createShadow(deps){
             }
             guest.fill(block + BUFFER.FROM, 0, 12);
             settled.sent++;
-            ringReads.compare && ringReads.locked(entry.buffer, to - from);
+            ringReads.on && ringReads.locked(entry.buffer, to - from);
         }
         if (entry.hostLocked && !locked)
         {
@@ -2105,7 +2105,7 @@ export function createShadow(deps){
         const { on } = bufferRules;
         // The ring full, which a routine on another thread looks at as it takes its place there.
         // One the worker reads too has its limit moved by it.
-        ringReads.compare || guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
+        ringReads.on || guest.set32(address + SHADOW.COMMAND_BYTES, on ? 0 : ringBytes);
         let left = false;
         // cold: as a debugging switch is turned.
         for (const block of blocks.keys())
@@ -2210,7 +2210,7 @@ export function createShadow(deps){
                         plays: SHADOW.PLAYS,
                         guest, shared: deps.shared, placedRun: deps.placedRun,
                         unpinRun: deps.unpinRun, ringMemory: deps.ringMemory,
-                        marks: SHADOW.READER, farRead: ringReads.compare,
+                        marks: SHADOW.READER, farRead: ringReads.on,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });
