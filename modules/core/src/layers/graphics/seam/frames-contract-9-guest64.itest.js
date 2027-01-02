@@ -18,7 +18,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3D9, HWND, SOFTWARE_VERTEXPROCESSING, machine } from './guest-machine.itest.js';
+import { D3D9, HWND, HARDWARE_VERTEXPROCESSING, machine } from './guest-machine.itest.js';
 import { frameGate } from './frames-contract.itest.js';
 
 frameGate(D3D9, 'guest', { bits: 64, wide: ['GetRenderState'] });
@@ -52,7 +52,7 @@ test('Direct3D 9 in a 64-bit process: what a wide routine leaves reaches the hos
     const run = guestCode=>{
         const m = machine(D3D9, guestCode, { bits: 64 });
         m.run({ on: '#0', kind: 'root', method: 'CreateDevice', args: [0, 1, HWND,
-            SOFTWARE_VERTEXPROCESSING, { words: D3D9.presentParameters }, 'out'] });
+            HARDWARE_VERTEXPROCESSING, { words: D3D9.presentParameters }, 'out'] });
         return CASES.map(({ call })=>{
             const answer = m.run(call);
             return { line: `${call.method}(${call.args.join(',')}) ${answer.eax.toString(16)} `

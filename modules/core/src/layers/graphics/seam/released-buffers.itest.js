@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    D3D8, D3D9, D3DFMT_A8R8G8B8, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun,
+    D3D8, D3D9, D3DFMT_A8R8G8B8, HWND, OUT, HARDWARE_VERTEXPROCESSING, machine, random, workerRun,
 } from './guest-machine.itest.js';
 import { gpuReads, idle } from './frames-contract.itest.js';
 import { bytesDrawn, rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
@@ -99,7 +99,7 @@ async function played(version, steps, { is: kind, usage, pool, flags },
     };
     /** @param {string} method @param {Call['args']} [args] */
     const on = (method, args)=>ok(DEVICE, 'device', method, args);
-    ok('#0', 'root', 'CreateDevice', [0, 1, HWND, SOFTWARE_VERTEXPROCESSING,
+    ok('#0', 'root', 'CreateDevice', [0, 1, HWND, HARDWARE_VERTEXPROCESSING,
         { words: version.presentParameters }, 'out']);
     on(nine ? 'SetFVF' : 'SetVertexShader', [textured ? TEXTURED : FVF]);
     on('BeginScene');

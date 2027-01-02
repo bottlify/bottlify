@@ -74,7 +74,8 @@ export const D3DFMT_INDEX16 = 101;
 export const D3DPOOL_MANAGED = 1;
 export const D3DSBT_ALL = 1;
 export const FVF_XYZ_DIFFUSE = 0x042;
-export const SOFTWARE_VERTEXPROCESSING = 0x20;
+// Of one that has the card process its vertices: no buffer of another moves at a DISCARD.
+export const HARDWARE_VERTEXPROCESSING = 0x40;
 
 /** @param {readonly [string, number, string?][]} slots @param {string} name */
 export const slotIn = (slots, name)=>{

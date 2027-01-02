@@ -17,7 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    D3D8, D3D9, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine,
+    D3D8, D3D9, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, HWND, OUT, HARDWARE_VERTEXPROCESSING, machine,
     random, workerRun,
 } from './guest-machine.itest.js';
 import { rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
@@ -64,7 +64,7 @@ async function program(version, seed, worker, plays){
     };
     /** @param {string} method @param {Call['args']} args */
     const made = (method, args)=>ok(DEVICE, 'device', method, [...args, 'out', ...nine ? [0] : []]);
-    ok('#0', 'root', 'CreateDevice', [0, 1, HWND, SOFTWARE_VERTEXPROCESSING,
+    ok('#0', 'root', 'CreateDevice', [0, 1, HWND, HARDWARE_VERTEXPROCESSING,
         { words: version.presentParameters }, 'out']);
     /** The device's own target, the program's reference to it taken anew after a Reset. */
     let back = '';
