@@ -38,21 +38,14 @@ const LEFT_TO_READERS = 4;
 export const WINDOW_BYTES = 16384;
 /** How many pieces of files are remembered for the count of reads that come back (`again`). */
 const PIECES_KEPT = 32;
-/**
- * How many reads of an open one thread makes, and no other, before its seeks alone are the guest's.
- * Of an open that threads share they stay the host's as its reads are: between a seek that waits
- * for nothing and a read that does, another thread's seek fits nearly always, and on Windows
- * hardly ever.
- */
-export const READS_BY_ONE = 16;
 /** FILE_NO_INTERMEDIATE_BUFFERING, of a handle's mode. */
 const UNBUFFERED = 0x8;
 
 /** @typedef {{ key?: string, path?: string }} Node  the volume's record of an open file */
 /** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
  *     mode?: number, terms?: { shareWrite?: boolean }, sharesPointer?: boolean,
- *     window?: { leave: (file: any) => void } | null, reader?: number, readsByOne?: number }} File
- *     `reader`: the thread that last read it, and how many reads it made, no other having read */
+ *     window?: { leave: (file: any) => void } | null, reader?: number, isShared?: boolean }} File
+ *     `reader`: the thread that first read it; `isShared`: another has too */
 /** @typedef {{ at: number, window: number, room: number, left: number[], file: File | null,
  *     key: string, base: number,
  *     length: number, given: boolean, allowed: boolean, follows: boolean, used: number,
@@ -357,10 +350,8 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
                 row.allowed = false;
             }
             const by = reader();
-            // Once another thread has read it, it is not one's again.
-            file.readsByOne = file.reader === undefined || file.reader === by
-                ? (file.readsByOne ?? 0) + 1 : -Infinity;
-            file.reader = by;
+            file.reader ??= by;
+            file.isShared ||= file.reader !== by;
             if (count === 0)
             {
                 return -1;
@@ -419,7 +410,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         },
         /**
          * The open's next reads are the guest's, from its file pointer on, where a window has it;
-         * where none has, its seeks alone, unless threads share it (`READS_BY_ONE`).
+         * where none has, its seeks alone, unless threads share it.
          *
          * @param {number} handle @param {File} file
          */
@@ -432,7 +423,9 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             }
             if (row.length === 0 || position < row.base || position > row.base + row.length)
             {
-                if ((file.readsByOne ?? 0) < READS_BY_ONE)
+                // Between a seek that waits for nothing and a read that does, another thread's
+                // seek fits nearly always, and on Windows hardly ever.
+                if (file.isShared)
                 {
                     return;
                 }

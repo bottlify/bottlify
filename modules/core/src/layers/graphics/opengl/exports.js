@@ -823,6 +823,7 @@ export function createOpengl(services){
      *     pointers: Int32Array, reader: CommandReader, parameters: number, stamp: number }>}
      */
     const rings = new WeakMap();
+    let blockAt = 0;
     /** The context whose own thread is having its ring played, by a call into the host. */
     let settling = /** @type {any} */ (null);
     /**
@@ -941,6 +942,7 @@ export function createOpengl(services){
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         guest.set32(block + GL_REPEATS.STAMP, GL_REPEATS.NONE);
         rings.set(context, entry);
+        blockAt = block;
         return entry;
     };
     /** Those of the contexts' rings there are. */
@@ -3344,6 +3346,9 @@ export function createOpengl(services){
 
         diagnostics: ()=>({
             contexts: contexts.size,
+            // Where the last context's block lies: past 1 GiB each address in it is an object in
+            // Chrome.
+            blockAt,
             commandCalls: ringCalls,
             ringIndices: { ...ringIndices },
             ringLeft,

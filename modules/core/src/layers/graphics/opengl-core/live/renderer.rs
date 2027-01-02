@@ -166,6 +166,7 @@ use immediate::eval;
 mod client;
 mod read_state;
 mod raster;
+mod reads;
 mod server;
 mod polygon;
 mod fog;
@@ -1192,12 +1193,11 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
         s.copy_within(MINZ..MAXZ+1,at+6);
     }
     s.copy_within(RECT..RECT+8,at+8);
-    if source!=0 && source!=NON_INDEXED { mark_buffer(s,source&8191); }
+    reads::draw(s,source,first,count);
     let mut out = at+16;
     for i in 0..16 {
         let a = ATTR+i*8;
         if s[a+3] != 0 && s[a+6] == i as u32 {
-            mark_buffer(s,s[a]);
             s[out] = s[a];
             s[out+1] = s[a+1];
             out += 2;
@@ -2251,7 +2251,8 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             if id>=8192 { return false; }
             if !buffer::validate(s,id,p,op==glBufferSubDataARB){return true;}
             s[UNIT_TEX]=id as u32;
-            if s[BUFFER_READS+(id/32) as usize] & (1<<(id%32)) != 0 { drain(s); }
+            // A part may lie past all they read: `given` asks.
+            if op==glBufferDataARB && s[BUFFER_READS+(id/32) as usize] & (1<<(id%32)) != 0 { drain(s); }
             return encoder::given(s, if op == glBufferDataARB { 3 } else { 4 }, p.as_ptr(), p.len());
         }
         glBindProgramARB => return assembly::bind(s,a,b),

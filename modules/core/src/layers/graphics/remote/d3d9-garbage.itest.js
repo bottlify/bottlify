@@ -91,3 +91,14 @@ test('a frame of fixed-function and half-shaded draws fills its blocks with noth
         assert.ok(kb <= mostOf(side, site), `${side} ${site}: ${kb} KB a frame`);
     }
 });
+
+test('a frame of buffers filled between its draws is sent in no more parts than JavaScript\'s',
+    { skip: REALTIME ? false : ALONE }, ()=>{
+        const args = ['--runs', '1', '--warm', '10', '--frames', '30', '--stream', 'appended',
+            '--batch', '4'];
+        const [core, reference] = [['--rust', ...args], args].map(one=>garbageOf(BENCH, one));
+        assert.ok((core.submits ?? NaN) <= (reference.submits ?? NaN)
+            && (core.passes ?? NaN) <= (reference.passes ?? NaN),
+        `${core.submits} submits and ${core.passes} passes a frame, ${reference.submits} and ${
+            reference.passes} by JavaScript`);
+    });

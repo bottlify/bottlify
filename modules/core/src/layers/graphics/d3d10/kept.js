@@ -224,6 +224,8 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             lent: place !== null && writtenAlone(desc),
             /** Whether its bytes lie in the program's memory and nowhere else. */
             inGuest: place !== null && (recorded || writtenAlone(desc)),
+            /** Whether the GPU's own are on their way there, till the program has mapped it. */
+            due: false,
             /** Whether they are the other side's alone. */
             unkept: recorded && !(isBuffer(resource) ? keptBuffer : mappable)(resource),
             /** Whether the bytes here are newer than the program's. */
@@ -404,11 +406,16 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         backing.inGuest = false;
         putBytes(backing.bytes, 0, all);
     };
-    /** What a copy out of bytes that are the program's alone reads there, for the side that makes
-     * it. @param {any} source @param {number} subresource @param {Box | null} box */
+    /** Whether a staging resource's bytes lie with the program alone. @param {any} resource
+     * @param {any} backing */
+    const stagedHere = (resource, backing)=>backing.inGuest && backing.guest !== null
+        && resource.desc.Usage === D3D10_USAGE.STAGING;
+    /** What a copy out of a staging resource reads where the program wrote it, for the side that
+     * makes it: by then the program may have written there again, or let go of it.
+     * @param {any} source @param {number} subresource @param {Box | null} box */
     const noteCopied = (source, subresource, box)=>{
         const backing = backingOf(source);
-        if (!backing.lent || !recorded)
+        if (!recorded || !(backing.lent || (stagedHere(source, backing) && !backing.due)))
         {
             return;
         }
@@ -442,6 +449,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             return false;
         }
         destination.playedHolds = true;
+        to.due = recorded;
         to.hostNewer &&= !recorded;
         return recorded;
     };
@@ -521,9 +529,10 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
     };
 
     /** Whether a copy not made yet reads a part of a resource where the program writes it.
-     * @param {any} backing @param {number} address @param {number} length */
-    const stillRead = (backing, address, length)=>backing.lent
-        && guest?.reading?.(address, length) === true;
+     * @param {any} resource @param {any} backing @param {number} address @param {number} length */
+    const stillRead = (resource, backing, address, length)=>
+        (backing.lent || stagedHere(resource, backing))
+            && guest?.reading?.(address, length) === true;
     /** What a map answers, read before the next. */
     const MAPPED = { data: /** @type {Uint8Array | null} */ (null), rowPitch: 0, depthPitch: 0,
         address: /** @type {number | undefined} */ (0), bytes: 0 };
@@ -540,7 +549,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         draw: nothing, drawAuto: nothing, dispatch: nothing, resolve: nothing, dispose: nothing,
         clearRenderTargetView: nothing, clearDepthStencilView: nothing, streamTargets: nothing,
         streamStatistics: ()=>null, beginOcclusion: ()=>null, endOcclusion: nothing,
-        gpuArguments: ()=>false, readBack: ()=>null,
+        gpuArguments: ()=>false,
         recorded: ()=>0, submitted: ()=>0, idle: ()=>done, flush: ()=>done,
         present(){
             frames++;
@@ -648,7 +657,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
                 const address = backing.guest.base + startOf(resource, subresource);
                 MAPPED.address = address;
                 // As on Windows, a map waits until a copy out of it was made.
-                stillRead(backing, address, MAPPED.bytes) && guest?.playedFirst?.();
+                stillRead(resource, backing, address, MAPPED.bytes) && guest?.playedFirst?.();
                 return MAPPED;
             }
             if (!hasBytes(resource, 'Map'))
@@ -685,6 +694,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
                 hasBytes(resource, 'Unmap') && takeWritten(backing, at, length);
                 return;
             }
+            backing.due = false;
             // Read alone, so that the side that draws is lent it.
             const count = guestSpans(backing, at, length);
             for (let index = 0; index < count; index += 2)
@@ -866,7 +876,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
          * @param {any} resource @param {number} subresource */
         stillRead(resource, subresource){
             const backing = backings.get(resource);
-            return backing?.lent === true && stillRead(backing,
+            return !!backing?.guest && stillRead(resource, backing,
                 backing.guest.base + startOf(resource, subresource),
                 lengthOf(resource, subresource));
         },

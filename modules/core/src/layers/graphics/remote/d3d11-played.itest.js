@@ -60,7 +60,7 @@ async function run(seed, steps, recorded, bits, shaders, live){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const guest = await guestMemory(bits);
+    const guest = await guestMemory(bits, undefined, true);
     /** @type {string[]} */
     const divergences = [];
     const drawing = {

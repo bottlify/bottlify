@@ -51,6 +51,7 @@ pub struct Encoder {
     images: [Image; texture::LINE + 1],
     element: u32,
     buffer_reads: [u32; VERTICES / 32],
+    pub(super) reads: reads::Watched,
     layouts: [[u32; 2]; 512],
     vertices: [Buffer; 16],
     rect: [u32; 11],
@@ -166,6 +167,10 @@ pub unsafe extern "C" fn resident(
 impl Encoder {
     fn reset(&mut self) {
         self.draws = 0;
+        self.forget();
+    }
+    /// What the pass was last given is not known: a clear among its draws gave it other things.
+    fn forget(&mut self) {
         self.pipeline = INVALID;
         self.element = INVALID;
         self.vertices.fill(Buffer {
@@ -228,12 +233,16 @@ pub unsafe extern "C" fn encode(
     list: *const u32,
     count: usize,
     fresh: bool,
+    cleared: bool,
 ) -> bool {
     if count > 512 {
         return false;
     }
     if fresh {
         e.reset();
+    } else if cleared {
+        // The pass is the same, and as long as it was.
+        e.forget();
     }
     for i in 0..count {
         let p = list.add(i * 48);
@@ -244,7 +253,7 @@ pub unsafe extern "C" fn encode(
             emit(20, p, 0, 0);
             e.reset();
         }
-        let first = e.draws == 0;
+        let first = e.pipeline == INVALID;
         e.draws += 1;
         e.submitted = false;
         let pipeline = d[0] & 65535;
@@ -532,7 +541,10 @@ pub unsafe extern "C" fn given(s: &mut State, what: u32, words: *const u32, n: u
     if s[buffer::PLAN] == 0 { return false; }
     let kind = match what {
         3 | 4 => {
-            if what == 4 { buffer::before_update(s, id); }
+            if what == 4 && n > 2 {
+                let [start, size] = [*words.add(1), *words.add(2)];
+                reads::before_write(s, id, start, start.saturating_add(size));
+            }
             let e = &mut *(s[buffer::PLAN] as *mut Encoder);
             return buffer::store(e, id, words, n, what == 4, s[FAR]);
         }

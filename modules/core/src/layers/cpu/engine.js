@@ -230,13 +230,11 @@ export function engineContractProblem(engineModule, url){
  *     regions because another executor runs it so; 0 cuts all. Default 10 MiB.
  * @property {number} [sharedModulePart]  The part of such a module an executor is charged where
  *     another pays for it: one in so many. Default 3.
- * @property {number} [hotDecay]  Instructions a host retires, or with `warmCode` interprets,
- *     between two halvings of every hot count, which makes a count a rate (0: counts only grow).
- *     Default 134217728.
- * @property {boolean} [manyRead]  The interpreter keeps 262,144 instructions it read, 15 MB an
- *     executor. Default false.
+ * @property {number} [hotDecay]  Instructions a host interprets, or without `warmCode`
+ *     retires, between two halvings of every hot count, which makes a count a rate (0: counts
+ *     only grow). Default 67108864.
  * @property {boolean} [warmCode]  Code a program comes to a few times a frame is translated, for
- *     the memory it takes. Default false.
+ *     the memory it takes. Default true.
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
