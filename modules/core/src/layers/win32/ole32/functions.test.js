@@ -2136,7 +2136,8 @@ testAtWidths('CoGetObject binds the moniker the name made, its pointer whole', a
     /** @type {number[]} */
     const bound = [];
     /** @type {any} */ (host).call = async(/** @type {number} */ entry,
-        /** @type {number[]} */ args)=>{
+        /** @type {number[]} */ args)=>
+    {
         if (args[0] === MONIKER && (entry - METHOD_BASE) / 0x10 === 8)
         {
             bound.push(args[3], args[4]);
@@ -2145,8 +2146,7 @@ testAtWidths('CoGetObject binds the moniker the name made, its pointer whole', a
     };
     /** @type {any} */ (fns).MkParseDisplayName = {
         handler: (/** @type {number[]} */ [, , eaten, out])=>{
-            assert.equal(out % pointerSize, 0, 'on its alignment');
-            assert.ok(out >= eaten + 4);
+            assert.equal((out - eaten) % 8, 0, 'past the count, on an alignment of its own');
             host.guest.setPtr(out, MONIKER);
             host.guest.set32(eaten, 3);
             return S_OK;
