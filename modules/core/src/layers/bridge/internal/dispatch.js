@@ -87,6 +87,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     known, or slept through there
  *     (`cpu/internal/posts.js`); `handles` and `queued`: the addresses of the handles' words and
  *     of the one that counts the calls queued to threads.
+ * @property {boolean} [usesStack]  On Windows its work is done on the caller's stack, far enough
+ *     down that nothing the program left there stays: what lies below the call is wiped.
  * @property {boolean} [answeredElsewhere]  A promise it answers with is another thread's or the
  *     display's clock's to settle, as a Present's: not looked for in microtasks.
  * @property {string} [returns]  'pointer': the answer is an address or an
@@ -175,6 +177,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     resolved here once so the crossing stores a number and looks nothing up.
  * @property {((e: unknown) => number | Promise<number>) | null} raisesLate  What raises a
  *     guest fault met after its handler waited (`lateRaise`), once one has.
+ * @property {boolean} usesStack  Of `fn`.
  * @property {boolean} answeredElsewhere  Of `fn`.
  * @property {number} sinkRevision  The journal revision `sinkOn` was asked at.
  * @property {boolean} sinkOn       Whether the sink wants this function's calls.
@@ -235,6 +238,9 @@ const CALL_RING = 4096;
  * that names the format is the last) and CreateWindowEx's twelve.
  */
 const KEPT_ARGS = 12;
+
+/** How much of the caller's stack a call that goes down into the driver is taken to use, bytes. */
+const STACK_USED = 1024;
 
 /** How a call ended, as the ring keeps it, by the number it keeps. */
 /**
@@ -553,6 +559,7 @@ function declare(fn){
     fn.sig = spec.sig;
     fn.noRoom = spec.noRoom;
     fn.answeredElsewhere = spec.answeredElsewhere;
+    fn.usesStack = spec.usesStack;
     // The engine's own traps, which no program's name reaches, aside.
     fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
     fn.spec = undefined;
@@ -972,6 +979,18 @@ class Dispatcher {
         const last = rsp + 8 + slots * 8;
         return { readU32: (/** @type {number} */ address)=>(address >= end && address < last
             ? 0 : this.memory.readU32(address)) };
+    }
+
+    /**
+     * The stack below a call as the call leaves it on Windows: written over. A program that reads
+     * a variable it never set finds what was last there, and with us that was the arguments of
+     * calls long returned (`roadmap/decisions.md` A398).
+     *
+     * @param {number} top  The call's stack pointer: the return address, or what the stub pushed.
+     */
+    wipeBelow(top){
+        const from = Math.max(top - STACK_USED, this.memory.find(top)?.base ?? top);
+        this.memory.fillBytes(from, 0, top - from);
     }
 
     /**
@@ -1591,6 +1610,10 @@ class Dispatcher {
             typedArguments(entry.plan, args);
         }
         const hostReturn = this.returned[0];
+        if (entry.usesStack)
+        {
+            this.wipeBelow(pushed);
+        }
 
         this.callCount++;
         const at = this.ringSkip.has(id) ? CALL_RING : this.ringCount++ & CALL_RING - 1;
@@ -2045,6 +2068,7 @@ class Dispatcher {
             writer: this.memory.writer(fn.name),
             raisesLate: null,
             answeredElsewhere: fn.answeredElsewhere === true,
+            usesStack: fn.usesStack === true,
             sinkRevision: -1,
             sinkOn: true,
             calls: 0,

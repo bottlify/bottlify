@@ -4021,3 +4021,13 @@ D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficient
 written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
 of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
 turns its light in place gets the light turned. *2027-01-02.*
+
+**A398. A call that makes a Direct3D object writes over the stack below its caller, as Windows' does.**
+On Windows such a method goes down through the runtime into the driver on the caller's own stack, and what
+lay there is gone; ours are answered outside the program and left all of it. A program that reads a local it
+never set meets the difference: 3DMark2001's DOT3 test hands its driver three arrays of eight and fills two
+of each, and the third was the 3 a call of long before had left there, taken for a texture matrix there is
+none of, so it read address 0x80 and ended. So the kilobyte below the call is zeroed (`usesStack`) by what
+makes an object or asks the card about its states - `Create...` and `ValidateDevice`, of every Direct3D -
+and never past the stack's end. Zeros are our choice: what Windows leaves there is of no one value and was
+not measured. The calls a frame is made of do not do it. *2027-01-02.*
