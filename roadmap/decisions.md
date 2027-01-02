@@ -3950,6 +3950,13 @@ with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL alone),
 `driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
 *2027-01-02.*
 
+**A390. Direct3D 10 and 11 are drawn in Rust or not at all.** As Direct3D 7 to 9 are (A388), with the
+graphics worker and without one. The renderer in JavaScript, 268 KB of a package, is the gates'
+reference and in no package. What the core has not is a loss each time it is asked for, and the call
+is left out. Lost with it: DXT kept as ASTC on a card with no BC, where its textures are texels and
+take more memory (how much was not measured).
+*2027-01-02.*
+
 **A389. The pixels of pictures are counted in Rust alone; their files are still read in JavaScript.**
 D3DX's texels, WIC's conversions, scaling, turning and palettes, and GDI+'s, go to one crate
 (`win32/images-rust`), and the JavaScript before it is the tests' reference, in no package. PNG, JPEG,

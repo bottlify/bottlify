@@ -64,7 +64,6 @@ import { createDrawStatistics, createQueryObject } from './queries.js';
 import { channelsOf } from './uavclear.js';
 import { D3D10_COMMANDS } from './commands.js';
 import { createKept } from './kept.js';
-import { createRenderer } from './render.js';
 import { validStreamOutput } from './streamout.js';
 import {
     VIEW_KINDS, createResource, createView, resolveMipLevels, resolveViewDesc, textureInterfaces,
@@ -180,6 +179,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what a swap
  *     chain's present queues, and holds one past the bound
  * @property {any} [gpuDevice]  the GPU's device, which `live` draws on
+ * @property {typeof import('./render.js').createRenderer} [direct3d10Renderer]  the renderer in
+ *     JavaScript, which only tests draw by, where there is no `live`
  * @property {(options: DeviceOptions, eleven: boolean) => any} [live]  what draws, and keeps what
  *     is bound (`d3d10-core/live.mjs`), of the side that plays
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
@@ -819,7 +820,13 @@ function createDevice(options = {}){
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
     const sharing = sharingOf(options);
     const d3d11 = options.api === 'd3d11';
-    const ownRenderer = ()=>(options.backend ? createRenderer : createKept)({
+    if (options.backend && !options.live && !options.direct3d10Renderer)
+    {
+        throw new TypeError('a Direct3D 10 device with a GPU is handed what draws');
+    }
+    const ownRenderer = ()=>(options.backend
+        ? /** @type {NonNullable<DeviceOptions['direct3d10Renderer']>} */ (options.direct3d10Renderer)
+        : createKept)({
         backend: options.backend ?? null,
         shaders: options.shaders,
         sharing,
@@ -843,7 +850,7 @@ function createDevice(options = {}){
     const ownState = ()=>createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
     // Drawn by a core that keeps what is bound itself (`d3d10-core/live.mjs`).
     const live = options.live?.(options, d3d11) ?? null;
-    /** @type {ReturnType<typeof createRenderer>} */
+    /** @type {ReturnType<typeof import('./render.js').createRenderer>} */
     const renderer = live ? live.renderer : ownRenderer();
     /** Whether a draw has anyone to look at all that is bound for. */
     const draws = live !== null || renderer.draws;

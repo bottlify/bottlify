@@ -25,6 +25,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';
+import { createRenderer as createRenderer10 } from '../d3d10/render.js';
 
 /** @typedef {{ resource: any, usage: number, blind: boolean, into: boolean, bind: number,
  *     bytes: Uint8Array, id: number }} One */
@@ -49,6 +50,7 @@ async function run(seed, recorded, eleven, bits){
     const drawing = { ...holding(rooms),
         backend: createBackend({ scratches: name=>shadows.scratch(name), device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
+        direct3d10Renderer: createRenderer10,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) };
