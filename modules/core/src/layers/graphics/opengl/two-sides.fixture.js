@@ -63,13 +63,15 @@ const heldIn = held=>{
  * One side: OPENGL32 over a memory of its own, `remote` with its calls played across rings.
  *
  * @param {boolean} remote
- * @param {{ tebs?: boolean }} [how]  whether threads have TEBs, and contexts so command rings
+ * @param {{ tebs?: boolean, told?: boolean, room?: { most: number } }} [how]  whether threads
+ *     have TEBs, and contexts so command rings; whether the device keeps what it is told
+ *     (`gpu.calls`); the player's room, where that is Rust (`roomOf`)
  */
-export async function side(remote, { tebs = false } = {}){
+export async function side(remote, { tebs = false, told: logged = false, room } = {}){
     // The rings of contexts need more than the rest.
     const ramBytes = tebs ? 0x400000 : 0x80000;
     const shared = await sharedGuest({ ramBytes });
-    const gpu = createFakeDevice({ quiet: true, occlusionSamples: ()=>7 });
+    const gpu = createFakeDevice({ quiet: !logged, occlusionSamples: ()=>7 });
     Object.assign(gpu.device, { queue: gpu.queue,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const backend = createBackend({ scratches: testScratch, device: gpu.device,
@@ -134,7 +136,7 @@ export async function side(remote, { tebs = false } = {}){
             const reading = { ...services, occlusionCounted: ()=>receiver?.counted(),
                 borrower: /** @type {any} */ (shared).borrower, writeBack: shared.raw.setBytes };
             // In Rust as a program has it, or in JavaScript, which the tests alone do.
-            const played = MODELS === 'both' ? rustPlayer({ ...reading, run: roomOf(),
+            const played = MODELS === 'both' ? rustPlayer({ ...reading, run: roomOf(room),
                 gpuDevice: gpu.device }, coreOf(), createDevice) : playedOpengl(factory, reading);
             receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const sender = createSender({ rings, lending: shared.lent });

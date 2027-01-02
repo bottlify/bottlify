@@ -121,7 +121,7 @@ const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
 const ROUTE: usize = LEAVES + 4; // the last of its four words is `assembly::WRONG_AT`
 const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
 const _: () = assert!(WORDS * 4 == 1041 * 1024 + 240); // as bridge.mjs places it
-const _: () = assert!(HIGH_MATRICES + 512 < assembly::FOG_INPUT);
+const _: () = assert!(HIGH_MATRICES + 512 < assembly::WORDS_END);
 fn unit_at(unit: usize) -> usize {
     if unit < 8 { UNITS + unit * 32 } else { HIGH_UNITS + (unit - 8) * 32 }
 }
@@ -173,7 +173,9 @@ mod fog;
 mod lighting;
 mod generation;
 mod environment;
+mod named;
 mod paged;
+mod pipelines;
 mod assembly;
 mod assembly_text;
 mod glsl;
@@ -563,7 +565,7 @@ pub unsafe extern "C" fn targets(state: *mut State, uniforms: u32, indices: u32)
 // Keep a list across direct ring segments until an operation can see its
 // results. All client indices, bindings and uniform values are already owned.
 const DEFER: usize = 5806;
-const BUFFER_READS: usize = 7904; // one bit per name, 8192 bits
+const BUFFER_READS: usize = 7904; // one bit per name, 8192 bits: names apart by that share one
 
 #[no_mangle]
 pub unsafe extern "C" fn defer_draws(state: *mut State, enabled: bool) {
@@ -576,7 +578,12 @@ pub unsafe extern "C" fn finish_list(state: *mut State) {
 }
 
 fn mark_buffer(s: &mut State, id: u32) {
-    if id < 8192 { s[BUFFER_READS+(id/32) as usize] |= 1<<(id%32); }
+    if (id as usize) < named::OWN { s[BUFFER_READS+(id%8192/32) as usize] |= 1<<(id%32); }
+}
+
+/// Whether a draw not sent yet reads a buffer, or may.
+fn read_by_queued(s: &State, id: usize) -> bool {
+    s[BUFFER_READS + id % 8192 / 32] & (1 << (id % 32)) != 0
 }
 
 unsafe fn drain(s: &mut State) {
@@ -695,7 +702,7 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
     if glsl::running(s) {
         end = glsl::choice_key(s, end);
     }
-    find_pipeline(s,end)
+    pipelines::find(s,end)
 }
 
 // The linked layout records only samplers the shader actually reads.
@@ -719,27 +726,7 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
 const LOST: u32 = 1;
 
 fn lost(s: &State, pipe: usize) -> bool {
-    s[PIPELINES + pipe*256 + 255] == LOST
-}
-
-unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
-    let h = hash(&s[KEY..end]);
-    for step in 0..512 {
-        let id = (h + step) & 511;
-        let base = PIPELINES + id*256;
-        if s[base] == 0 {
-            s[base] = (end-KEY) as u32;
-            s.copy_within(KEY..end,base+1);
-            s[base+255] = emit(13, s.as_ptr(), 0, id as u32);
-            if s[base+255] == 0 { return None; }
-            return Some(id);
-        }
-        if s[base] as usize == end-KEY && s[base+1..base+1+end-KEY] == s[KEY..end]
-            && same_channels(s, s[base+255] as *const u32) {
-            return Some(id);
-        }
-    }
-    None
+    unsafe { pipelines::slots(s, pipe) as u32 == LOST }
 }
 
 /// The image a slot's draw reads, none of an incomplete texture. One with its levels apart is put
@@ -806,6 +793,7 @@ unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option
 // the streaming u32 index arena. Nonzero names select native element buffers.
 const NON_INDEXED: u32 = 0x8000;
 const SHORT_INDEX: u32 = 0x2000;
+const FAR_ELEMENT: u32 = 0x4000; // with a place in the encoder's list, not a name (`element`)
 const INDEX_CAPACITY: u32 = 2097152;
 
 unsafe fn reserve(s: &mut State, count: u32) -> Option<()> {
@@ -920,7 +908,8 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
     if source!=0 && !capturing && s[instances::RESTART]==0 && !rings && expanded==0 && width!=1 && p[3]%width==0
         && (s[instances::IDS+1] as i32)>=0 && !(primitive==0 && raster::large(s)) && !client::enabled(s){
         s[instances::NATIVE]=s[instances::IDS+1];
-        if source>=8192||reserve(s,0).is_none(){return false;}
+        source=encoder::element(s,source);
+        if reserve(s,0).is_none(){return false;}
         if width==2 {source|=SHORT_INDEX;}
         return draw(s,primitive,p[3]/width,count,source).is_some();
     }
@@ -984,6 +973,7 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
 
 unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, source: u32) -> Option<()> {
     if !framebuffer::ready(s) || !framebuffer::has(s,7) {return Some(());}
+    pipelines::make_room(s);
     if framebuffer::takes_whole(s) && !glsl::gives_colours(s) {
         raster::report(s, 1 << 18, 0x1005, 0);
         return Some(());
@@ -1161,7 +1151,7 @@ unsafe fn uniform_room(s: &mut State, bytes: u32) -> (u32, u32) {
 }
 
 unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
-    let slots = s[PIPELINES+pipe*256+255] as *const u32;
+    let slots = pipelines::slots(s,pipe);
     let vectors = *slots.add(shader::COUNT_AT);
     if vectors == 0 || vectors > shader::VECTORS as u32 { return None; }
     // A program of GLSL has its own before them.
@@ -1316,13 +1306,13 @@ mod lists {
     use super::*;
     use listed::Instances;
 
-    pub const BASE: usize = assembly::FOG_INPUT - 10;
+    pub const BASE: usize = assembly::WORDS_END - 10;
     pub const INDEX: usize = BASE + 1;
     pub const MODE: usize = BASE + 2;
     const DEPTH: usize = BASE + 3;
     pub(super) const TABLE: usize = BASE + 4;
     const PENDING: usize = TABLE + 3;
-    const _: () = assert!(PENDING + 3 <= assembly::FOG_INPUT);
+    const _: () = assert!(PENDING + 3 <= assembly::WORDS_END);
     pub const LIMIT: u32 = 64;
 
     // A group owns the directory and its published command packets. The
@@ -2247,11 +2237,10 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         glBufferDataARB | glBufferSubDataARB => {
             let Some(slot)=buffer::binding(a) else{return fail(s,0x500);};
             let id=s[slot] as usize;
-            if id>=8192 { return false; }
             if !buffer::validate(s,id,p,op==glBufferSubDataARB){return true;}
             s[UNIT_TEX]=id as u32;
             // A part may lie past all they read: `given` asks.
-            if op==glBufferDataARB && s[BUFFER_READS+(id/32) as usize] & (1<<(id%32)) != 0 { drain(s); }
+            if op==glBufferDataARB && read_by_queued(s,id) { drain(s); }
             return encoder::given(s, if op == glBufferDataARB { 3 } else { 4 }, p.as_ptr(), p.len());
         }
         glBindProgramARB => return assembly::bind(s,a,b),

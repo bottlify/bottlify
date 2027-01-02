@@ -22,6 +22,8 @@ import { createModel } from './model.mjs';
 
 /** What each call reads stores for. @type {Map<string, number>} */
 const reads = new Map();
+/** The most names made at once (buffer.rs). */
+const MOST_NAMES = 1 << 20;
 /** The buffers it asks for, filled again by the next. @type {number[]} */
 const wanted = [];
 const extras =
@@ -781,15 +783,13 @@ export function createRustRoot(given, module, createDevice, local){
             wasm.get_parameter(state, target, index, isLocal) ? parameter : null;
         /** @param {any} instantiate */
         const bufferNames = instantiate=>(/** @type {any} */ count)=>{
+            grow(Math.min(count, MOST_NAMES) * 4);
             const address = input.byteOffset;
             if (!wasm.reserve_buffers(state, count, address, instantiate))
             {
                 return [];
             }
-            if (!local)
-            {
-                buffers += count;
-            }
+            local || (buffers += count);
             return new Uint32Array(run.memory.buffer, address, count);
         };
         /** @param {any} named */
@@ -1415,6 +1415,7 @@ export function createRustRoot(given, module, createDevice, local){
             },
             /** @param {number} count */
             glGenProgramsARB(count){
+                grow(Math.min(count, MOST_NAMES) * 4);
                 const address = input.byteOffset;
                 return wasm.reserve_programs(state, count, address)
                     ? new Uint32Array(run.memory.buffer, address, count) : [];
