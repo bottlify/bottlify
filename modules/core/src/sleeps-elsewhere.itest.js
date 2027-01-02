@@ -329,6 +329,37 @@ const troubled = bits=>widthProgram(bits, {
     w.call('ExitProcess', [held('said')]);
 });
 
+/** One whose executor is lost in its wait, so that it goes on past it, and that waits for the same
+ * event again, set a while later. The exit code is what the wait for its end answered.
+ * @param {32 | 64} bits */
+const left = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateEventA', 'SetEvent', 'WaitForSingleObject', 'CreateThread',
+        'SetThreadAffinityMask', 'Sleep', 'ExitProcess'] },
+    data: { go: 8, t: 8, got: 8, ready: 8 },
+    routines: { other: { args: 1, body: w=>{
+        w.call('WaitForSingleObject', [held('go'), 1]);
+        works(w);
+        w.store('ready', 0, 1);
+        w.call('WaitForSingleObject', [held('go'), FOREVER]);
+        w.call('WaitForSingleObject', [held('go'), FOREVER]);
+    } } },
+}, w=>{
+    w.call('CreateEventA', [0, 0, 0, 0]);
+    w.keep('go');
+    w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+    w.keep('t');
+    w.call('SetThreadAffinityMask', [held('t'), 2]);
+    w.label('opens');
+    w.call('Sleep', [10]);
+    w.compare('ready', 0, 1);
+    w.jump('jnz', 'opens');
+    w.call('Sleep', [500]);
+    w.call('SetEvent', [held('go')]);
+    w.call('WaitForSingleObject', [held('t'), 3000]);
+    w.keep('got');
+    w.call('ExitProcess', [held('got')]);
+});
+
 /** A wait there that is longer than its thread sleeps by itself: the exit code is how long it took,
  * in ms. @param {32 | 64} bits */
 const long = bits=>widthProgram(bits, {
@@ -478,4 +509,27 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 }
             });
     }
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`an executor lost as its thread slept there leaves nobody in the queue, ${bits} bits`,
+        { timeout: 60_000 }, async()=>{
+            const app = await createApp({ executable: left(bits), exitNotice: false,
+                cpu: { cores: 2, eager: true, executorWorker: new URL(
+                    './layers/cpu/internal/executor-waiting.fixture.js', import.meta.url).href } });
+            /** @type {string[]} */
+            const losses = [];
+            app.on('loss', (/** @type {any} */ event)=>losses.push(String(event?.detail ?? '')));
+            try
+            {
+                assert.equal(await app.run({ timeoutMs: 50_000 }), 0, 'its thread has the event');
+                assert.ok(losses.some(one=>one.includes('broken as its thread slept')),
+                    `${losses}`);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        });
 }

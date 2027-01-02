@@ -419,6 +419,8 @@ export function createKernelModule(){
                     return one;
                 },
                 sleeperGone: (/** @type {any} */ thread)=>letSleeper(thread),
+                sleeperLost: (/** @type {any} */ thread)=>
+                    thread.sleeper && state.sync.sleeperOver(thread.sleeper.row),
                 cpu,
                 switcher: state.switcher,
                 // The guest's clock, which is what a timed wait is timed against

@@ -46,7 +46,7 @@ const [TAIL, HEAD, TABLES, CALLS] = [0, 1, 3, 4];
  * often an executor answered it. */
 const [KEY, KIND_OF, ARGUMENTS, DONE, ROW] = [0, 1, 2, 3, 4];
 const ROWS = 12;
-const ENTRY = CALLS + ROWS * ROW;
+export const ENTRY = CALLS + ROWS * ROW;
 /** An entry: its turn plus one once it is written, and the call. */
 const [TURN, KIND, WIDTH] = [0, 1, 4];
 const SHUT = 1;
@@ -178,6 +178,7 @@ export function openPosts(placed){
         /** How often each. */
         // cold: for a report.
         refusals: ()=>Object.fromEntries(WHY.map((name, why)=>[name, view[REASONS + why]])
+            // cold: the same.
             .filter(([, count])=>count !== 0)),
         /** How often and for how many ms threads slept so. */
         // cold: for a report.

@@ -353,6 +353,8 @@ const isOpen = (remotes, index)=>remoteAt(remotes, index) !== null;
  * @param {(thread: any, remote: any) => { place: number, clock: number } | null}
  *        [options.sleeperOf]  by what a thread placed on `remote` may sleep there by itself
  * @param {(thread: any) => void} [options.sleeperGone]  told as one that ended is off it
+ * @param {(thread: any) => void} [options.sleeperLost]  told as it is lost, its thread asleep there
+ *        or not
  * @param {(deadline: number) => boolean} [options.skipTo]
  *        Moves the guest's clock to a deadline when every thread is waiting on
  *        one, and answers whether it moved -- which it does not once the
@@ -2054,6 +2056,10 @@ export function createScheduler(options){
                 {
                     cpu.releaseContext(on.thread.context);
                     options.sleeperGone?.(on.thread);
+                }
+                else if (remote.lost?.())
+                {
+                    options.sleeperLost?.(on.thread);
                 }
                 const at = takenEip;
                 if (ended.fault !== null)
