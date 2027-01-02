@@ -84,7 +84,7 @@ export function awaitedAnswers(placed){
         },
         /**
          * What was waited since this was last asked, a call each; the waits still on are the next
-         * asking's. @param {((asked: number, ms: number) => void) | null} visit
+         * asking's. @param {((asked: number, ms: number, asleep: boolean) => void) | null} visit
          */
         since(visit){
             for (let row = 0; row < ROWS; row++)
@@ -92,7 +92,8 @@ export function awaitedAnswers(placed){
                 const sum = view[row * ROW + SUM] >>> 0;
                 if (sum !== before[row])
                 {
-                    visit?.(view[row * ROW + KEY] - 4, (sum - before[row] >>> 0) / 1000);
+                    const asked = view[row * ROW + KEY] - 4;
+                    visit?.(asked % ASLEEP, (sum - before[row] >>> 0) / 1000, asked >= ASLEEP);
                     before[row] = sum;
                 }
             }

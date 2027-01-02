@@ -62,24 +62,24 @@ test('a wait of eight milliseconds or more is kept by itself, with when it began
 
 test('what was waited since the last asking is told once, one asleep as no call of eight', ()=>{
     const table = awaitedAnswers(placed());
-    /** @returns {[number, number][]} */
+    /** @returns {[number, number, boolean][]} */
     const since = ()=>{
-        /** @type {[number, number][]} */
+        /** @type {[number, number, boolean][]} */
         const said = [];
-        table.since((asked, ms)=>said.push([asked, ms]));
-        return said.sort((one, other)=>one[0] - other[0]);
+        table.since((...one)=>said.push(one));
+        return said.sort((one, other)=>one[1] - other[1]);
     };
     table.note(4, 3000);
     table.note(4, 2000);
     table.note(Asked.HELD, 1000);
     table.note(ASLEEP + 4, 20_000);
-    assert.deepEqual(since(), [[Asked.HELD, 1], [4, 5], [ASLEEP + 4, 20]]);
+    assert.deepEqual(since(), [[Asked.HELD, 1, false], [4, 5, false], [4, 20, true]]);
     assert.deepEqual(since(), []);
     assert.deepEqual(table.latest(), [], 'asleep it held up nobody');
     table.note(4, 1500);
     table.since(null);
     table.note(4, 2500);
-    assert.deepEqual(since(), [[4, 2.5]], 'what was passed over is not told later');
+    assert.deepEqual(since(), [[4, 2.5, false]], 'what was passed over is not told later');
 });
 
 test('two threads that note at once lose nothing', { timeout: 60_000 }, async()=>{
