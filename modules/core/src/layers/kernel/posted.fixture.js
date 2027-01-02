@@ -98,7 +98,7 @@ export function executorOver({ memory: run, ram, ring, seat, record }, guestCode
         void Atomics.store(words, at >>> 2, value);
     const compareExchange = (/** @type {number} */ at, /** @type {number} */ was,
         /** @type {number} */ value)=>Number(Atomics.compareExchange(words, at >>> 2, was, value));
-    const call = wordsOf(record, Word.ARGUMENTS + 6);
+    const call = wordsOf(record, Word.SLEEPER + 1);
     const own = wordsOf(seat, PLACE.WORDS);
     const { answers } = schedKernelOf(run);
     guestCode.HANDLE_WORDS[0] = HANDLES;
@@ -150,7 +150,7 @@ export function postedKernel(guestCode, step = ()=>{}){
     const ram = placeWords(testRun, RAM / 4, 'ram');
     const placed = placeWords(testRun, POST_WORDS, 'posts');
     const seat = placeWords(testRun, PLACE.WORDS, 'seat');
-    const record = placeWords(testRun, Word.ARGUMENTS + 6, 'record');
+    const record = placeWords(testRun, Word.SLEEPER + 1, 'record');
     wordsAt(ram).fill(0);
     wordsAt(record).fill(0);
     /** @type {Places} */

@@ -977,6 +977,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         sleeper: (thread, ring)=>rows.sleeper(thread, ring),
         /** @param {Sleeper} sleeper */
         unsleeper: sleeper=>rows.unsleeper(sleeper),
+        /** @param {Sleeper} sleeper */
+        sleeperEnded: sleeper=>rows.sleeperEnded(sleeper),
         /** What other executors posted done: as `posts.js` has its taker answer.
          * @param {number} ring @param {number} tables  by word */
         takePosts: (ring, tables)=>rows.posted(ring, tables, hand, watched),

@@ -37,6 +37,8 @@ pub const ASLEEP: u32 = 2;
 /// On the list of the woken, and off it: whoever took it off rings.
 pub const HANDED: u32 = 3;
 pub const RUNG: u32 = 4;
+/// Its thread was ended: it sleeps no more, wherever its executor is with it.
+pub const ENDED: u32 = 5;
 
 /// A link: its object, its thread, its neighbours in the queue.
 pub const OBJECT: u32 = 0;

@@ -9,7 +9,7 @@ use super::posts::{
     SEMAPHORE_TAG, TABLES,
 };
 use super::waits::{
-    can_take, leave, ASLEEP, HANDED, LINKS, OBJECT, PLACED, RUNG, SLEEPS, WOKEN,
+    can_take, leave, ASLEEP, ENDED, HANDED, LINKS, OBJECT, PLACED, RUNG, SLEEPS, WOKEN,
 };
 use super::{get, lock, set, unlink};
 use core::sync::atomic::Ordering::SeqCst;
@@ -43,7 +43,8 @@ pub unsafe fn falls(tables: u32, sleeper: u32, handle: u32) -> bool {
     let woken = get(tables + LOCKED_BY);
     lock::take(woken);
     let mut sleeps = false;
-    if let Some((object, row, index)) = named(tables, handle) {
+    let known = if get(sleeper + SLEEPS) == ENDED { None } else { named(tables, handle) };
+    if let Some((object, row, index)) = known {
         // Its word the host's from here on, so that whoever sets it comes to the queue.
         if !can_take(object, sleeper) {
             take_held(row, index);
@@ -65,9 +66,9 @@ pub unsafe extern "C" fn sleeps_on(sleeper: u32) -> u32 {
     (shared(sleeper + SLEEPS).load(SeqCst) == ASLEEP) as u32
 }
 
-/// It sleeps no more: 1 where it was handed what it waited for, 0 where it left the queue first.
-#[no_mangle]
-pub unsafe extern "C" fn sleep_over(woken: u32, sleeper: u32) -> u32 {
+/// It sleeps no more, and is `then`: whether it was handed what it waited for, or left the queue
+/// first.
+unsafe fn over(woken: u32, sleeper: u32, then: u32) -> bool {
     lock::take(woken);
     let state = get(sleeper + SLEEPS);
     match state {
@@ -76,9 +77,22 @@ pub unsafe extern "C" fn sleep_over(woken: u32, sleeper: u32) -> u32 {
         HANDED => unlink(woken, WOKEN, sleeper),
         _ => {}
     }
-    set(sleeper + SLEEPS, PLACED);
+    if state != ENDED {
+        set(sleeper + SLEEPS, then);
+    }
     lock::give(woken);
-    (state == HANDED || state == RUNG) as u32
+    state == HANDED || state == RUNG
+}
+#[no_mangle]
+pub unsafe extern "C" fn sleep_over(woken: u32, sleeper: u32) -> u32 {
+    over(woken, sleeper, PLACED) as u32
+}
+
+/// Its thread is ended by another: out of the queue now, as the next signal is for somebody alive,
+/// and into none again. Its executor finds out when it looks.
+#[no_mangle]
+pub unsafe extern "C" fn sleeper_ended(woken: u32, sleeper: u32) {
+    over(woken, sleeper, ENDED);
 }
 
 /// The same for its executor, which knows the ring.

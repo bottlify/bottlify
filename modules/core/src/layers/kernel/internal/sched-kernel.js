@@ -95,6 +95,7 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
 /**
  * @typedef {{ sleeps_on: (sleeper: number) => number,
  *     sleep_over: (woken: number, sleeper: number) => number,
+ *     sleeper_ended: (woken: number, sleeper: number) => void,
  *     sleep_ends: (ring: number, sleeper: number) => number }} OfSleeps
  */
 /**

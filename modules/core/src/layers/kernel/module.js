@@ -1173,6 +1173,7 @@ export function createKernelModule(){
                     // in: the next signal would otherwise go to it and be lost
                     // to a live waiter.
                     state.sync.stopWaiting(thread);
+                    thread.sleeper && state.sync.sleeperEnded(thread.sleeper.row);
                     // A thread that dies holding a mutex leaves whatever it protected
                     // half-written; the next owner has to be told (§ abandoned mutex).
                     state.sync.abandonMutexesOwnedBy(thread);
