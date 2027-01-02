@@ -133,9 +133,9 @@ export function createAutomation(host){
     const EXCEPTION = EXCEPINFO.at(guest.pointerSize);
     const VARIANT_SIZE = variantSize(guest.pointerSize);
 
-    /** @param {number} pointer @param {number} slot @param {number[]} args */
-    const callMethod = async(pointer, slot, args)=>
-        (await com.call(guest.method(pointer, slot), [pointer, ...args], com.callerThread?.())) | 0;
+    /** @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args */
+    const callMethod = async(thread, pointer, slot, args)=>
+        (await com.call(guest.method(pointer, slot), [pointer, ...args], thread)) | 0;
 
     /** @param {number} at  A VARIANT. @returns {Promise<Given>} */
     const givenAt = async at=>{
@@ -243,10 +243,12 @@ export function createAutomation(host){
      * The interface of an object of the program's or ours, asked for and let go of again.
      *
      * @template T
-     * @param {number} pointer @param {string} iid @param {(face: number) => Promise<T>} use
+     * @param {number} pointer @param {string} iid
+     * @param {(face: number, thread: unknown) => Promise<T>} use
      * @returns {Promise<T>}
      */
     const withInterface = async(pointer, iid, use)=>{
+        const thread = com.callerThread?.();
         const block = wholeAddress(com.allocate(GUID_SIZE + guest.pointerSize));
         if (block === 0)
         {
@@ -258,7 +260,7 @@ export function createAutomation(host){
         {
             guest.setPtr(block, 0);
             guest.setGuid(block + guest.pointerSize, iid);
-            const hr = await callMethod(pointer, 0, [block + guest.pointerSize, block]);
+            const hr = await callMethod(thread, pointer, 0, [block + guest.pointerSize, block]);
             face = guest.ptr(block);
             if (hr < 0 || face === 0)
             {
@@ -271,11 +273,11 @@ export function createAutomation(host){
         }
         try
         {
-            return await use(face);
+            return await use(face, thread);
         }
         finally
         {
-            await callMethod(face, RELEASE, []);
+            await callMethod(thread, face, RELEASE, []);
         }
     };
 
@@ -339,6 +341,7 @@ export function createAutomation(host){
             {
                 return DISP_E_MEMBERNOTFOUND;
             }
+            const thread = com.callerThread?.();
             const count = guest.u32(at + P.cArgs);
             const named = guest.u32(at + P.cNamedArgs);
             if (named > (putting ? 1 : 0) || named === 1
@@ -376,7 +379,7 @@ export function createAutomation(host){
                 }
                 else if ((slot.gives === 'object' || slot.gives === 'unknown') && answer !== 0)
                 {
-                    await callMethod(answer, RELEASE, []);
+                    await callMethod(thread, answer, RELEASE, []);
                 }
                 return S_OK;
             }
@@ -490,7 +493,7 @@ export function createAutomation(host){
              * @param {number} pointer @param {readonly string[]} names
              * @returns {Promise<Record<string, any>>}
              */
-            read: (pointer, names)=>withInterface(pointer, iid, async face=>{
+            read: (pointer, names)=>withInterface(pointer, iid, async(face, thread)=>{
                 const block = wholeAddress(com.allocate(8));
                 if (block === 0)
                 {
@@ -505,7 +508,7 @@ export function createAutomation(host){
                         const slot = table.findIndex(one=>one.name === `get_${name}`);
                         const type = /** @type {Type} */ (table[slot].gives);
                         guest.fill(block, 0, 8);
-                        const hr = await callMethod(face, FIRST_SLOT + slot, [block]);
+                        const hr = await callMethod(thread, face, FIRST_SLOT + slot, [block]);
                         if (hr < 0)
                         {
                             throw refusal(hr);

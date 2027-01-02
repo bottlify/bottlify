@@ -21,12 +21,12 @@
  * default button is the answer.
  */
 
-import { after } from '../common/after.js';
 import { isFatalBox } from './fatal.js';
 import { TEMPLATE_CLASS, dialogTemplate } from '../common/dialog-template.js';
 import { wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
 import { MSGBOXPARAMS } from './structs.js';
+import { afterWait } from '../after-wait.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -128,6 +128,8 @@ const TEXT_SHARE = 5 / 8;
 
 /**
  * @typedef {Object} MessageBoxHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [release]
@@ -164,6 +166,7 @@ const TEXT_SHARE = 5 / 8;
  *        What a window's frame adds to its client area.
  */
 export function createMessageBoxFunctions({ host, call, procedure, measure, frame }){
+    const after = afterWait(host);
     const { guest } = host;
     /**
      * The boxes being made, by the key WM_INITDIALOG carries in its lParam.
