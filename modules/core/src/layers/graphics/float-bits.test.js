@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms } from '../cache/testing.fixture.js';
+import { deviceRooms } from './device-rooms.fixture.js';
 import { D3DSWAPEFFECT, D3D_OK } from './d3d9/constants.js';
 import { D3DFMT } from './d3d9/constants.js';
 import { createDirect3D8 } from './d3d8/device.js';

@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { createDirect3D9Seam } from './d3d9.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DFMT, D3DFMT_INDEX, D3DPOOL, D3DUSAGE } from '../d3d8/constants.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import {
     OUT, P, PRIVATE, after, because, made, of, placed, room, wrongAddresses,
 } from './wide.fixture.js';

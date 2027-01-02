@@ -15,7 +15,7 @@ import { NoRoom, bufferReaching } from '@bottlify/cellar';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { openProcessor, processorFor } from './process.js';
 import { createExecuteBuffer, executeBuffer } from './execute.js';
 import { createLegacyDirect3D, createTextureHandles } from './legacy.js';

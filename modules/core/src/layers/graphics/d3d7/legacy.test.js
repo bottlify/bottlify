@@ -22,7 +22,7 @@ import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { clipVolumeMatrix, createLegacyDirect3D, createTextureHandles } from './legacy.js';
 import { createDirect3D7 } from './device.js';
 import {

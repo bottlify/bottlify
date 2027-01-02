@@ -18,7 +18,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, roomy } from '../../../cache/testing.fixture.js';
+import { roomy } from '../../../cache/testing.fixture.js';
+import { deviceRooms } from '../../device-rooms.fixture.js';
 import { portOver } from '../../../memory/pointers.fixture.js';
 import { bringDrawingApis } from '../../api-code.fixture.js';
 import { D3DCLEAR, D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../../d3d8/constants.js';

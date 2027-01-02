@@ -15,7 +15,7 @@ import { createGraphicsModule } from './module.js';
 import { serveGraphics } from './remote/worker.js';
 import { linkedGraphics } from './remote/worker.fixture.js';
 import { joinGraphicsClient, placeGraphicsClient } from './remote/client-link.js';
-import { lendingOver } from './remote/lending.fixture.js';
+import { bringDirect3D, guestInRun } from './guest-in-run.fixture.js';
 import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { textureBytes } from './webgpu/ledger.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
@@ -31,7 +31,6 @@ import { GL } from './opengl/constants.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { roomy, testCache } from '../cache/testing.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
-import { withPointers } from '../memory/pointers.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
 
 await bringDrawingApis();
@@ -86,46 +85,6 @@ function heldOn(gpu){
         bytes: ()=>sum([...live.values()].map(one=>one.bytes)),
         /** The live textures `side` texels square: here, the program's. @param {number} side */
         ofSide: side=>[...live.values()].filter(one=>one.width === side && one.height === side),
-    };
-}
-
-/**
- * The guest's memory in a run's memory, as a process in a space has it: a guest
- * address is a place of the run's memory (a frame table of no moves), the RAM
- * lent to a graphics worker where it lies.
- */
-async function guestInRun(){
-    const lent = await lendingOver(4 << 20, 0x10000, 8);
-    const whole = new Uint8Array(lent.run.memory.buffer);
-    // Past the frame table, which lies in the RAM's second 64 KiB.
-    let heap = lent.ram.byteOffset + 0x60000;
-    const memory = withPointers({
-        outsideFrames: (/** @type {() => any} */ wait)=>wait(),
-        readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
-            whole.slice(at, at + length),
-        window: (/** @type {number} */ at, /** @type {number} */ length)=>
-            whole.subarray(at, at + length),
-        writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            whole.set(bytes, at),
-        shared: ()=>lent.ram,
-        framesAt: ()=>lent.frames,
-        frameCount: ()=>0x10000,
-        ramStart: ()=>0,
-        ramInRun: ()=>true,
-        holdPages: ()=>({ lend: -1 }),
-        // Not watched: what a draw reads is read at each.
-        watchWrites: ()=>null,
-        onGrow: ()=>{},
-        adopt: ()=>{},
-    });
-    return {
-        lent, memory, whole,
-        /** @param {number} bytes */
-        allocate: bytes=>{
-            const at = heap;
-            heap += (bytes + 0xfff) & ~0xfff;
-            return at;
-        },
     };
 }
 
@@ -203,7 +162,7 @@ function neverAsleep(){
  * a separate link, as in the launcher, and each process joins through its own.
  *
  * @param {ReturnType<typeof createFakeDevice>} gpu
- * @param {Awaited<ReturnType<typeof lendingOver>>} lent
+ * @param {Awaited<ReturnType<typeof guestInRun>>['lent']} lent
  * @param {'direct3d' | undefined} rust  `graphics.rust`
  */
 async function graphicsWorker(gpu, lent, rust){
@@ -310,6 +269,10 @@ export async function runOn(test, where, options){
             run: guest.lent.run, compressedTextures: true,
             allocate: guest.allocate, free: ()=>{} },
             await hostWith(guest.memory, drawable, calling));
+            if (!joined)
+            {
+                await bringDirect3D(api);
+            }
             if (where === 'engine thread in Rust')
             {
                 await api.bring('OPENGL32.dll');
