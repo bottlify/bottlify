@@ -204,3 +204,57 @@ test('a ring is played between the engine\'s turns once it holds as much as aske
     assert.equal(ring.counters().drained, 1);
     assert.equal(ring.drain(1), false, 'it holds nothing');
 });
+
+test('a storage left is the guest\'s again once it was read, and one of a buffer let go of is no'
+    + ' other\'s whose block it was', ()=>{
+    const ram = new Uint8Array(1 << 20);
+    const words = new DataView(ram.buffer);
+    let next = 0x10000;
+    const [first, second] = [0x80000, 0x81000];
+    /** What the side that draws has not read, by buffer and storage. @type {Set<string>} */
+    const unread = new Set();
+    const buffers = [0, 1].map(at=>({ base: first, length: 64, AddStorages: ()=>second,
+        GetStorageUnread: (/** @type {number} */ storage)=>unread.has(`${at} ${storage}`) }));
+    const ring = createDeviceRing({
+        allocate: bytes=>{
+            const at = next;
+            next += bytes;
+            return at;
+        },
+        memory: { guest: portOver(ram), sharedMemory: ()=>ram, placedRun: at=>at },
+        device: { commands: ()=>1 },
+        objectAt: pointer=>buffers[pointer - 0x1234] ?? null,
+        refuse: detail=>assert.fail(detail),
+    });
+    assert.ok(ring);
+    const blocks = buffers.map(buffer=>ring.attachBuffer(buffer, true));
+    const block = ring.address();
+    let end = 0;
+    /** The guest's unmaps in the ring. @param {[buffer: number, storage: number][]} unmaps */
+    const unmapped = (...unmaps)=>{
+        for (const [buffer, storage] of unmaps)
+        {
+            const at = words.getUint32(block + SHADOW.COMMANDS, true) + end;
+            [D3D10_COMMANDS.commandSlot('Buffer.Unmap'), 20, 0x1234 + buffer, storage, 4].forEach(
+                (word, i)=>words.setUint32(at + i * 4, word, true));
+            end += 20;
+        }
+        words.setUint32(block + SHADOW.COMMAND_HEAD, end, true);
+        ring.sync();
+    };
+    const played = ()=>blocks.map(at=>words.getUint32(at + BUFFER10.PLAYED, true));
+    unread.add(`0 ${first}`).add(`0 ${second}`).add(`1 ${first}`);
+    unmapped([0, second]);
+    assert.deepEqual(played(), [0, 0], 'not read yet');
+    unmapped([0, first], [1, second]);
+    unread.delete(`0 ${first}`);
+    ring.sync();
+    assert.deepEqual(played(), [1, 0], 'what the first run left alone');
+    // The second goes with a storage unread, and its block is another's.
+    ring.released(buffers[1]);
+    assert.equal(ring.attachBuffer({ base: first, length: 64,
+        GetStorageUnread: ()=>false }, true), blocks[1]);
+    unread.clear();
+    ring.sync();
+    assert.deepEqual(played(), [2, 0]);
+});
