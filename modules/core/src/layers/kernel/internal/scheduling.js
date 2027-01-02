@@ -15,18 +15,14 @@ import { bufferReaching } from '@bottlify/cellar';
 import { createAmong } from './among.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRustDeadlines } from './rust-deadlines.js';
-import {
-    ASK, CHOICE, FLAG, HEAD, NEXT, PLACE, RECENT_TURNS, ROW, SECONDS, SUMS, closedKernel,
-    schedKernelOf,
-} from './sched-kernel.js';
+import { ASK, CHOICE, ENDS, FLAG, HEAD, NEXT, PLACE, RECENT_TURNS, ROW, SECONDS, SUMS,
+    closedKernel, schedKernelOf } from './sched-kernel.js';
 import { KeptList } from '../../../system/kept-list.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 
 /** What `slices.of` is given of a slice: the guest's ms to the soonest deadline, the host's it took
  * and when it began, the addresses it ran from and to, and the instructions it was given. */
 export const [CLEAR, HELD, BEGAN, FROM, TO, ASKED] = [0, 1, 2, 3, 4, 5];
-/** How far off, in guest ms, the soonest deadline must be for a turn to be a solo one. */
-const SOLO_CLEAR_MS = 16;
 /** @type {any[]} */
 const NONE = [];
 /** Of a process of one executor. */
@@ -486,31 +482,52 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
     const slices = {
         /** What is told of a slice: a fraction or an address handed over is an object made. */
         of: fractions.subarray(CHOICE.SLICE / 2, CHOICE.SLICE / 2 + 6),
-        /** Whether the soonest deadline is far enough for a turn longer than others'. */
-        isClear: ()=>slices.of[CLEAR] > SOLO_CLEAR_MS,
         /**
-         * The instructions its slice is given, by its rate and the soonest deadline.
-         * @param {any} thread @param {boolean} solo  nobody is ready beside it
-         * @param {boolean} others  other executors' threads do not wait for its end
+         * Its slice here begins: `before` leaves the processor, who stands ready beside it is
+         * known, and by its rate and the soonest deadline the instructions it is given.
+         * @param {any} thread @param {any} before  who had the processor, or null
+         * @param {number} how  `BEGINS`
          */
-        asked: (thread, solo, others)=>
-            kernel.asked(head, thread.seat.place, solo ? 1 : 0, others ? 1 : 0),
+        opens(thread, before, how){
+            read = false;
+            return kernel.opens(head, thread.seat.place, before === null ? 0 : before.seat.place,
+                waits.place(), timers.place(), clock[UPTIME_MS], how);
+        },
+        /** Whether it is alone on the machine, with no deadline near: as it began. */
+        isSolo: ()=>own[HEAD.SOLO] !== 0,
+        /** How long those ready stood beside slices and it was not told, in ms: told now. */
+        stoodFor(){
+            const stood = fractions[HEAD.STOOD_FOR / 2];
+            fractions[HEAD.STOOD_FOR / 2] = 0;
+            return stood;
+        },
+        /** Whether another executor would have freed one of those. */
+        needed: ()=>own[HEAD.NEEDS] !== 0,
+        /** The times `closes` said are to be told. @param {number} which */
+        told: which=>fractions[HEAD.TELLS / 2 + which],
         /**
          * Its slice is over, all of `of` told but how far the deadline was: its rates, what it had
          * and may still give its visits, and, where it runs on, its place among the ready.
          * @param {any} thread @param {number} instructions
          * @param {number} did  with its work past them
          * @param {number} crossed  its calls into the host in it
-         * @param {number} how  `ENDS`, and above them how many stood ready beside it, to three
+         * @param {number} how  `ENDS`
          * @param {number} at  the host's time now
-         * @returns {boolean} whether it was a long one
+         * @returns {number} `SAYS`
          */
         closes(thread, instructions, did, crossed, how, at){
             read = false;
             // Its end, a slice's elsewhere too: `of` has what it ran of the time.
             fractions[HEAD.AT / 2] = at;
-            return kernel.closes(head, thread.seat.place, among.stays(), instructions, did,
-                slices.of[ASKED], crossed, clock[UPTIME_MS], how) === 1;
+            if ((how & ENDS.ELSEWHERE) === 0 && own[HEAD.STAND] !== 0
+                && ((how & ENDS.LOOKS) !== 0 || own[HEAD.STAND] !== own[HEAD.STOOD_BESIDE])
+                && !thread.seat.has(FLAG.GAVE_TURN))
+            {
+                // Whom another executor would free is looked at (`stood_by`).
+                among.looks();
+            }
+            return kernel.closes(head, among.block(), thread.seat.place, instructions, did,
+                slices.of[ASKED], crossed, clock[UPTIME_MS], how);
         },
 
         // For a report, all of it read where it lies.
