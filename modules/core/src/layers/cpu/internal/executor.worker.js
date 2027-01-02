@@ -319,7 +319,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     // asks the run's cache for room and says a refusal (`createRemoteExecutor`).
     const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>
         link.ask('executor', method, args);
+    const words = openWords(stateBuffer), bellWords = openWords(bell);
     const host = createCorkHost({ ...config, engine, memory, run: here,
+        // cold: once an executor
+        counted: { memory: /** @type {WebAssembly.Memory} */ (words.place.memory), state: words.view, epoch: Word.EPOCH, retired: Word.RETIRED, plays: Word.PLAYS,
+            bell: bellWords.view, go: Bell.GO_ON },
         memoryRoom: (/** @type {number} */ bytes)=>across('room', [bytes]) === true,
         onMemoryRefused: (/** @type {any} */ refusal)=>{
             across('refused', [refusal]);
@@ -387,29 +391,21 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
         },
     });
-    const bellWords = openWords(bell);
     const routines = unbroken === undefined ? null : unbrokenTable(unbroken);
     // How long a wait looks before it sleeps: longer while the host has a core
     // to spare, which the slices out say (`Bell.RUNNING`).
     const look = lookFor(bellWords, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     calls.look = look;
     calls.interrupt = ()=>host.interruptProcess();
-    const words = openWords(stateBuffer);
     waits = link;
     /**
-     * A slice, its run of guest code counted (`Word.EPOCH`), what it retired
-     * (`Word.RETIRED`), and the processor it plays (`Word.PLAYS`).
-     * @param {number} budget
+     * Slices until `until` or something else is to be done, counted by the host (`counted`).
+     * @param {number} budget @param {number} until
      */
-    const runSlice = budget=>{
-        const plays = words.load(Word.PLAYS);
-        host.playProcessor(plays === 0 ? undefined : plays - 1);
-        words.add(Word.EPOCH, 1);
+    const runSlices = (budget, until)=>{
         inGuest = true;
-        const retired = host.runSlice(budget);
+        const retired = host.runSlices(budget, until);
         inGuest = false;
-        words.add(Word.EPOCH, 1);
-        words.add(Word.RETIRED, retired);
         if (reportsAsked.length > 0)
         {
             for (const { resolve, whole } of reportsAsked.splice(0))
@@ -448,7 +444,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         for (let step = 0; step < UNBROKEN_STEPS && !host.halted() && !host.stopRequested()
             && host.fault() === null && routines.inside(host.eip()); step++)
         {
-            retired += runSlice(UNBROKEN_STEP);
+            retired += runSlices(UNBROKEN_STEP, 0);
         }
         return retired;
     };
@@ -679,7 +675,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const chain = ()=>{
         for (;;)
         {
-            retired += runSlice(budget);
+            retired += runSlices(budget, Math.min(time.lookedAt + YIELD_MS,
+                time.fedAt + FEED_MS, time.chained + CHAIN_MS));
             time.sliceEnd = performance.now();
             const go = bellWords.load(Bell.GO_ON);
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'
