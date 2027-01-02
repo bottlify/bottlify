@@ -59,6 +59,7 @@ import {
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { valuesInCrate } from '../d3d9/values-in-crate.js';
+import { createValuesInScript } from '../d3d9/values-in-script.fixture.js';
 import { lendPlay, lendTally } from '../remote/lend-tally.js';
 import { loopbackDirect3D } from '../remote/loopback.js';
 import { spaceLending } from '../remote/lending.fixture.js';
@@ -141,16 +142,12 @@ const hex = value=>(value >>> 0).toString(16).padStart(8, '0');
  * @property {boolean} nine  whether this is Direct3D 9
  */
 
-/** Where every machine's device keeps what it is set to: none of them is let go of. */
-const valuesRun = await createMemory({ memory: { hot: 1 << 30 } });
-
 /** @type {Version} */
 const D3D9 = {
     dll: 'D3D9.dll',
     entry: 'Direct3DCreate9',
-    // What it is set to is kept as a program's is.
-    factory: (/** @type {any} */ options)=>createDirect3D9({ ...options,
-        direct3dValues: valuesInCrate(valuesRun) }),
+    factory: (/** @type {any} */ options)=>createDirect3D9({
+        direct3dValues: createValuesInScript, ...options }),
     slots: {
         root: IDIRECT3D9_SLOTS, device: IDIRECT3DDEVICE9_SLOTS, surface: IDIRECT3DSURFACE9_SLOTS,
         texture: IDIRECT3DTEXTURE9_SLOTS, block: IDIRECT3DSTATEBLOCK9_SLOTS,
@@ -322,11 +319,14 @@ function machine(version, options){
             create: ()=>(space
                 ? loopbackDirect3D(version.factory,
                     { ...deviceRooms(), divergence, onDeviceLost, guest: services.guest,
+                        direct3dValues: valuesInCrate(space),
                         // In the program's memory, or nothing could be lent of them.
                         allocate, free: ()=>{},
                         watchWrites: createWriteClock({ take: host.takeWrites,
                             epochs: ()=>[] }, space).watch },
-                    spaceLending(space, host.framesAt(), services.writeMemory))
+                    spaceLending(space, host.framesAt(), services.writeMemory),
+                    // What draws reads the values whole; a program's device has them in the crate.
+                    given=>version.factory({ ...given, direct3dValues: createValuesInScript }))
                 : version.factory({ divergence, onDeviceLost })),
             available: ()=>false,
             card: ()=>videoCard({ vendor: 'nvidia' }),
