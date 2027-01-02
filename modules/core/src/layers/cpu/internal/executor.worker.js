@@ -31,7 +31,7 @@ import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_OF_SET, Said,
     Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
-import { Asked, awaitedAnswers } from './awaited-answers.js';
+import { ASLEEP, Asked, awaitedAnswers } from './awaited-answers.js';
 import { CALL_QUEUED, LONG, OTHERS_WAIT, WANTED_BACK, openPosts } from './posts.js';
 import { linkedTo } from '../../../system/rust-module.js';
 import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
@@ -587,6 +587,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         spent.sleeps++;
         spent.sleptMs += slept;
         posts?.slept(words.view[Word.TRAP], slept, through);
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            awaited?.note(ASLEEP + words.view[Word.TRAP], Math.round(slept * 1000));
+        }
         if (through)
         {
             const answer = handed !== 0 ? handed - 1 : timeout;

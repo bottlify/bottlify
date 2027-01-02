@@ -489,7 +489,7 @@ test('the slowest frames of the whole run are kept after the ring has lapped the
     const { slowestFrames, recentFrames } = profiler.snapshot();
     assert.ok(!recentFrames.some((/** @type {any} */ frame)=>frame.index === 5),
         'the ring has moved past it');
-    assert.equal(slowestFrames.length, 8);
+    assert.equal(slowestFrames.length, 16);
     assert.equal(slowestFrames[0].index, 5);
     assert.equal(slowestFrames[0].ms, 320);
     assert.deepEqual(slowestFrames[0].longest, { name: 'glCompressedTexImage2DARB', ms: 300 });

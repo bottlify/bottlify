@@ -1101,7 +1101,7 @@ frames of 33 ms and more: 706 of 1839, 39819 ms in all
    26652       37.75        10.80       682  guest: translated
     3016        4.27         1.19         6  the program waits: an answer on its way
     2080        2.95         0.81         7  the program waits: graphics at work
-    1048        1.48         1.94        10  the program waits: all threads asleep
+    1048        1.48         1.94        10  the program waits: no thread seen here at work
      812        1.15         0.32         0  engine: the loop itself
      514        0.73         0.24         0  the engine's thread, asked: host call: stored exports.js
      503        0.71         0.10         0  guest: translated, a function's first run
@@ -1110,7 +1110,7 @@ frames of 33 ms and more: 706 of 1839, 39819 ms in all
 the longest frames: seconds since the first frame, ms, what it was in
     131.39    272.5  guest: translated 130.9; guest: interpreted 29.6; guest: translated, a function's first run 23.0; translator: publishing 15.6
     135.25    269.7  guest: translated 181.1; the program waits: an answer on its way 39.1; engine: the loop itself 8.2; the engine's thread, asked: g
-    147.38    258.3  guest: translated 196.4; the program waits: an answer on its way 17.1; the program waits: all threads asleep 11.8; engine: the lo
+    147.38    258.3  guest: translated 196.4; the program waits: an answer on its way 17.1; the program waits: no thread seen here at work 11.8; engine: the lo
 the program did more in 627 of the 706: its instructions grew with the time
 ...
 ```

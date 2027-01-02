@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createFrameWaits } from './internal/frame-waits.js';
 import { NEED_RULE } from './internal/executor-need.js';
 import { roomDenied } from '../../system/byte-range.js';
 import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
@@ -405,7 +406,9 @@ export function createKernelModule(){
                 thread.sleeper = one;
                 return one;
             };
+            const frameWaits = createFrameWaits();
             state.scheduler = createScheduler({
+                frameWaits: import.meta.BOTTLIFY_DIAGNOSTICS === false ? undefined : frameWaits,
                 run: config?.run,
                 // By what its thread may sleep on `remote` with nobody asked; null: it may not.
                 sleeperOf: (/** @type {any} */ thread, /** @type {any} */ remote)=>{
@@ -482,6 +485,12 @@ export function createKernelModule(){
                 ...published(cpu, log),
             });
             log.metrics.onFrame(()=>state.scheduler.publish());
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+            {
+                log.metrics.onFrame(()=>{
+                    frameWaits.closes(performance.now(), log.note);
+                });
+            }
             // The turns look too; a process whose every thread waits has none.
             state.needLook = setInterval(()=>state.scheduler.lookAtNeed(), NEED_LOOK_MS);
             state.needLook.unref?.();
@@ -1223,6 +1232,13 @@ export function createKernelModule(){
                  *
                  * @param {any} thread @param {(answer: number | bigint) => number | bigint} work
                  */
+                /** The running thread shows a frame, by whichever API. */
+                shows: ()=>frameWaits.shows(live() ? state.scheduler.current() : null),
+                /** A call the host answered later is over, for what a long frame waited for.
+                 * @param {any} thread @param {string} name
+                 * @param {number} from @param {number} to  in host ms */
+                callWaited: (thread, name, from, to)=>
+                    frameWaits.ended(thread, name, 'the host', from, to),
                 whenResumed: (/** @type {any} */ thread,
                     /** @type {(answer: number | bigint) => number | bigint} */ work)=>
                 {
