@@ -31,7 +31,9 @@ import {
 } from './codecs.js';
 import { bmpEncoding, encodedFile } from '../windowscodecs/encode.js';
 import { pngEncoding } from '../windowscodecs/png.js';
+import { gifFile } from '../windowscodecs/gif.js';
 import { jpegEncoding } from '../windowscodecs/jpeg.js';
+import { COMPRESSION, tiffFile } from '../windowscodecs/tiff.js';
 import { writePacked } from '../common/packed.js';
 import { MADE_BYTES, guestFields } from '../../../system/port.js';
 import { roomDenied } from '../../../system/byte-range.js';
@@ -42,6 +44,9 @@ import { NO_ROOM } from '../kernel32/vfs.js';
 /** EncoderQuality, and the quality of a JPEG saved without it. */
 const ENCODER_QUALITY = '{1D5BE4B5-FA4A-452D-9CDB-5DB35105E7EB}';
 const JPEG_QUALITY = 75;
+/** EncoderCompression, and its EncoderValueCompressionNone: LZW without, and for the others. */
+const ENCODER_COMPRESSION = '{E09D739D-CCD4-44EE-8EBA-3FBF8BE4FC58}';
+const COMPRESSION_NONE = 6;
 
 /** The most of a file's name read, as a path is. */
 const NAME_BYTES = 0x8000;
@@ -70,6 +75,7 @@ const WIC_NAME = new Map([
 const wic = name=>/** @type {import('../windowscodecs/formats.js').PixelFormat} */ (
     FORMATS.find(f=>f.name === name));
 const BGRA = wic('32bppBGRA');
+const INDEXED = wic('8bppIndexed');
 /** A decoded frame's WIC format: the GDI+ format of the same bytes, if there is one. */
 /** @type {Map<string, number>} */
 const GDIP_OF_WIC = new Map();
@@ -1059,20 +1065,40 @@ export function createImageFunctions(kit, host){
         }
     };
 
-    /** The quality an encoder's parameters ask, in hundredths. @param {number} parameters */
-    const qualityAt = parameters=>{
+    /** What an encoder's parameters ask of one, or null. @param {number} parameters
+     * @param {string} asked */
+    const parameterAt = (parameters, asked)=>{
         const first = parameters + guest.pointerSize;
         const count = parameters === 0 ? 0 : guest.u32(parameters);
         for (let i = 0; i < count; i++)
         {
             const at = first + i * (24 + guest.pointerSize);
             const value = guest.ptr(at + 24);
-            if (guest.guid(at) === ENCODER_QUALITY && value !== 0)
+            if (guest.guid(at) === asked && value !== 0)
             {
-                return Math.min(100, guest.u32(value));
+                return guest.u32(value);
             }
         }
-        return JPEG_QUALITY;
+        return null;
+    };
+
+    /**
+     * The image with a byte a pixel, by its own palette or, where it has none, the nearest of
+     * GDI+'s halftone one.
+     *
+     * @param {Bitmap} image @returns {import('../windowscodecs/encode.js').Encodable}
+     */
+    const indexedBytes = image=>{
+        const { width, height } = image;
+        const own = isIndexed(image.format);
+        const palette = own ? image.palette.entries : defaultPalette(PixelFormat.Indexed8).entries;
+        const rows = bgraRows(image, 0, width);
+        const line = new Uint8Array(width);
+        return { width, height, bpp: 8, alpha: own, palette, rows: image.format
+            === PixelFormat.Indexed8 ? y=>guestFields(guest, rowAt(image, y), width) : y=>{
+                rowsOf(guest.run).convert(BGRA, INDEXED, rows(y), width, null, palette, line);
+                return line;
+            } };
     };
 
     /**
@@ -1091,7 +1117,12 @@ export function createImageFunctions(kit, host){
         {
             return jpegEncoding({ width: image.width, height: image.height, bpp: 32, palette: [],
                 alpha: false, rows: bgraRows(image, 0, image.width) }, guest.run,
-            { quality: qualityAt(parameters) / 100 });
+            { quality: Math.min(100, parameterAt(parameters, ENCODER_QUALITY) ?? JPEG_QUALITY)
+                / 100 });
+        }
+        if (codec.name === 'Gif')
+        {
+            return gifFile(indexedBytes(image), guest.run);
         }
         const indexed = isIndexed(image.format);
         const bits = bitsOf(image.format);
@@ -1105,6 +1136,11 @@ export function createImageFunctions(kit, host){
             : bgraRows(image, 0, image.width);
         const encodable = { width: image.width, height: image.height, bpp, rows,
             palette: image.palette.entries, alpha };
+        if (codec.name === 'Tiff')
+        {
+            return tiffFile(encodable, guest.run, parameterAt(parameters, ENCODER_COMPRESSION)
+                === COMPRESSION_NONE ? COMPRESSION.none : COMPRESSION.lzw);
+        }
         return codec.name === 'Bmp' ? bmpEncoding(encodable)
             : pngEncoding(encodable, guest.run);
     };

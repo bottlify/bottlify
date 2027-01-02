@@ -2144,10 +2144,15 @@
    "block into block (.set)": 1
   },
   "src/layers/win32/windowscodecs/encoders.js": {
+   "block into block (.set)": 1,
    "guest -> host, string": 2
   },
   "src/layers/win32/windowscodecs/frames.js": {
    "block into block (.set)": 2
+  },
+  "src/layers/win32/windowscodecs/gif.js": {
+   "block into a JS array ([...])": 1,
+   "block into block (.set)": 1
   },
   "src/layers/win32/windowscodecs/info.js": {
    "guest -> host, string": 1
@@ -2155,7 +2160,10 @@
   "src/layers/win32/windowscodecs/jpeg.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 3,
-   "block into block (.set)": 2
+   "block into block (.set)": 1
+  },
+  "src/layers/win32/windowscodecs/lzw.js": {
+   "block into block (.set)": 1
   },
   "src/layers/win32/windowscodecs/objects.js": {
    "guest -> host, string": 3,
@@ -2170,6 +2178,13 @@
   "src/layers/win32/windowscodecs/sources.js": {
    "block into block (.set)": 2,
    "guest -> unverified destination": 1
+  },
+  "src/layers/win32/windowscodecs/strips.js": {
+   "block into a JS array ([...])": 2,
+   "block into block (.set)": 1
+  },
+  "src/layers/win32/windowscodecs/tiff.js": {
+   "block into block (.set)": 1
   },
   "src/layers/win32/winhttp/functions.js": {
    "guest -> host, string": 4

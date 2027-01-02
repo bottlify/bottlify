@@ -16,7 +16,9 @@ import { compactIcon } from '../windowscodecs/frames.fixture.js';
 import { FORMATS } from '../windowscodecs/formats.js';
 import { createGdiplusFunctions } from './functions.js';
 import { encodePng } from '../user32/png.fixture.js';
+import { decodeGifIndexed } from '../../media/internal/gif.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
+import { decodeTiff } from '../../media/internal/tiff.js';
 import { encoders } from './codecs.js';
 import { encodeBmp, encodedFile } from '../windowscodecs/encode.js';
 import { pngEncoding } from '../windowscodecs/png.js';
@@ -725,6 +727,34 @@ test('a JPEG is saved at the quality the encoder\'s parameters say, 75 without',
         const { width, height, components } = decodeJpeg(unsaid);
         assert.deepEqual([width, height, components], [16, 16, 3]);
     }
+});
+
+test('a picture is saved as a GIF by GDI+\'s own palette, and as a TIFF as it is', ()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const files = new Map();
+    let name = '';
+    const { memory, guest, fns } = machine(8, {
+        writeFile: (/** @type {string} */ path, /** @type {Uint8Array} */ bytes)=>{
+            files.set(name, bytes);
+            return true;
+        },
+    });
+    // Red, white and one between two of the palette's steps of 51.
+    const colours = [0xffff0000, 0xffffffff, 0xff9a3505];
+    colours.forEach((colour, i)=>guest.set32(0x1000 + i * 4, colour));
+    assert.equal(fns.GdipCreateBitmapFromScan0.handler([3, 1, 12, 0x26200a, 0x1000, 0x200]), Ok);
+    for (const codec of encoders())
+    {
+        ({ name } = codec);
+        memory.set(/** @type {Uint8Array} */ (parseGuid(codec.clsid)), 0x300);
+        assert.equal(fns.GdipSaveImageToFile.handler([guest.ptr(0x200), 0x400, 0x300, 0]), Ok);
+    }
+    assert.deepEqual([...files.keys()], ['Bmp', 'Jpeg', 'Gif', 'Tiff', 'Png']);
+    const [frame] = decodeGifIndexed(/** @type {Uint8Array} */ (files.get('Gif'))).frames;
+    assert.deepEqual([...frame.indices].map(i=>[...frame.table.subarray(3 * i, 3 * i + 3)]),
+        [[255, 0, 0], [255, 255, 255], [153, 51, 0]]);
+    assert.deepEqual([...decodeTiff(/** @type {Uint8Array} */ (files.get('Tiff'))).rgba],
+        [255, 0, 0, 255, 255, 255, 255, 255, 0x9a, 0x35, 5, 255]);
 });
 
 test('codec lists validate the size before writing names, signatures or masks', ()=>{
