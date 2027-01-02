@@ -108,3 +108,28 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.equal((await run(executable, /^$/)).code, 0);
     });
 }
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a range freed is reserved again, its bytes zero once committed, ${bits}-bit`, async()=>{
+        // Reserving zeroes what the last owner left; the frames it gave back are not there to fill.
+        const SIZE = 0x1000000;
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['ExitProcess', 'VirtualAlloc', 'VirtualFree'] },
+            data: { block: 8 },
+        }, w=>{
+            w.call('VirtualAlloc', [0, SIZE, 0x3000, 4]);
+            w.keep('block');
+            w.call('VirtualFree', [held('block'), 0, 0x8000]);
+            w.call('VirtualAlloc', [0, SIZE, 0x2000, 4]);
+            w.keep('block');
+            w.call('VirtualAlloc', [held('block'), SIZE, 0x1000, 4]);
+            w.test();
+            w.jump('jz', 'failed');
+            w.call('ExitProcess', [0]);
+            w.label('failed');
+            w.call('ExitProcess', [1]);
+        });
+        assert.equal((await run(executable, /^$/)).code, 0);
+    });
+}

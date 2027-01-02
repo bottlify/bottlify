@@ -1681,6 +1681,7 @@ const viewPageProtection = (view, page)=>{
  * @property {(from: number, to: number, caller?: string, given?: number[]) => boolean} [back]
  *     Backs [from, to) or returns false. `given`: filled with the spans of frames given by
  *     this very call, which read zero.
+ * @property {(address: number) => boolean} [backed]  Whether the frame of an address is held.
  * @property {(from: number, to: number, caller?: string) => void} [unback]
  *     Gives back whole frames the guest no longer holds.
  * @property {(kind: 'discard' | 'offer' | 'reclaim' | 'pageIn', from: number, to: number)
@@ -1931,6 +1932,32 @@ export function createHeapFunctions(host){
         }
     };
 
+    /**
+     * What a reservation holds of [from, from + length) zeroed: a frame given back reads zero
+     * when it is given again, and a fill of it would fault as a stray pointer's.
+     *
+     * @param {number} from @param {number} length
+     */
+    const zeroHeld = (from, length)=>{
+        const { backed: held } = host;
+        if (!held)
+        {
+            zero(from, length);
+            return;
+        }
+        const end = from + length;
+        let run = from;
+        for (let at = from; at < end; at = (Math.floor(at / FRAME) + 1) * FRAME)
+        {
+            if (!held(at))
+            {
+                zero(run, at - run);
+                run = (Math.floor(at / FRAME) + 1) * FRAME;
+            }
+        }
+        zero(run, end - run);
+    };
+
     /** The spans of frames a commit was given by its own `roomTo`, where each begins and ends,
      * upwards: one list, filled anew for each. @type {number[]} */
     const newFrames = [];
@@ -1990,7 +2017,14 @@ export function createHeapFunctions(host){
         }
         if (committing || !block)
         {
-            zeroOld(address, address + span);
+            if (committing)
+            {
+                zeroOld(address, address + span);
+            }
+            else
+            {
+                zeroHeld(address, span);
+            }
             return;
         }
         const end = address + span;
@@ -2005,7 +2039,7 @@ export function createHeapFunctions(host){
             const to = Math.min(range.from, Math.max(address, block.recycledTo ?? end));
             if (to > from)
             {
-                zero(from, to - from);
+                zeroHeld(from, to - from);
             }
             from = Math.max(from, range.to);
         }

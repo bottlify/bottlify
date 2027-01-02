@@ -4303,7 +4303,8 @@ export function createWin32Module(){
                         guest,
                         pointerSize,
                         arena, physicalMemory, pageFile, commitRoom: memory.commitRoom, allocator,
-                        viewAt, back: commitBack, unback: arenaUnback, handed: heapHanded,
+                        viewAt, back: commitBack, unback: arenaUnback, backed: memory.backed,
+                        handed: heapHanded,
                         reprotected: fileReads.reprotected,
                         hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
                             /** @type {number} */ from, /** @type {number} */ to)=>
