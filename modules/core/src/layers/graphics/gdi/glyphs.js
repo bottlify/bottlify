@@ -148,3 +148,88 @@ export const GLYPH_COLUMNS = COLUMNS;
 export function glyphOf(code){
     return MASKS.get(code) ?? null;
 }
+
+/**
+ * A character of this face as a font engine's glyph: its picture by the largest whole number that
+ * keeps it inside the cell, its last row on the baseline, or a block for one it has no picture of.
+ *
+ * @param {number} code @param {import('./contract.js').TextMetrics} cell @param {number} advance
+ * @returns {{ bytes: Uint8Array, offset: number, width: number, height: number, left: number,
+ *     top: number, advance: number }}
+ */
+export function builtInGlyph(code, { cellWidth, ascent }, advance){
+    const rows = glyphOf(code);
+    if (!rows)
+    {
+        return blockOf(code === 0x20, cellWidth, ascent, advance);
+    }
+    const scale = Math.max(1, Math.min(Math.floor((cellWidth - 1) / COLUMNS),
+        Math.floor((ascent - 1) / ROWS)));
+    const glyph = drawn.get(scale * 0x10000 + code) ?? drawnOf(rows, scale, code);
+    glyph.top = Math.max(1, ascent - glyph.height);
+    glyph.advance = advance;
+    return glyph;
+}
+
+/** The characters of this face already drawn, each size's by itself: read at once, as a font
+ * engine's are. @type {Map<number, ReturnType<typeof builtInGlyph>>} */
+const drawn = new Map();
+
+/** A character drawn for the first time at a size.
+ * @param {number[]} rows @param {number} scale @param {number} code */
+function drawnOf(rows, scale, code){
+    const width = COLUMNS * scale;
+    const height = ROWS * scale;
+    // cold: once for a character at a size.
+    const glyph = { bytes: Uint8Array.from({ length: width * height }, (_, at)=>
+        (rows[Math.floor(at / width / scale)] >> COLUMNS - 1 - Math.floor(at % width / scale)
+            & 1) * 255), offset: 0, width, height, left: 0, top: 0, advance: 0 };
+    drawn.set(scale * 0x10000 + code, glyph);
+    return glyph;
+}
+
+/** What stands for a character of no picture. @param {boolean} blank @param {number} cellWidth
+ * @param {number} ascent @param {number} advance */
+function blockOf(blank, cellWidth, ascent, advance){
+    const width = blank ? 0 : Math.max(0, Math.min(Math.max(1, cellWidth - 1), advance));
+    const height = width === 0 ? 0 : Math.max(1, ascent - 1);
+    // cold: a character this face has not, in a run with no canvas.
+    return { bytes: new Uint8Array(width * height).fill(255), offset: 0, width, height,
+        left: 0, top: 1, advance };
+}
+
+/**
+ * @param {string} text
+ * @param {import("./contract.js").TextMetrics} metrics
+ * @param {number[]} [dx]   Per-character advances, as ExtTextOut takes them.
+ * @returns {number} how wide the string is, in pixels
+ */
+export function textExtent(text, metrics, dx){
+    if (!metrics.glyphs || (dx && dx.length >= text.length))
+    {
+        let total = 0;
+        for (let index = 0; index < text.length; index++)
+        {
+            total += dx?.[index] ?? metrics.cellWidth;
+        }
+        return total;
+    }
+    extent.dx = dx;
+    extent.index = 0;
+    extent.total = 0;
+    metrics.glyphs(text, addAdvance, extent);
+    extent.dx = undefined;
+    return extent.total;
+}
+
+/**
+ * The string being measured, one object for all of them: a string is measured in one go.
+ *
+ * @type {{ dx: number[] | undefined, index: number, total: number }}
+ */
+const extent = { dx: undefined, index: 0, total: 0 };
+
+/** @param {import("./fonts.js").Glyph} glyph @param {typeof extent} sum */
+const addAdvance = (glyph, sum)=>{
+    sum.total += sum.dx?.[sum.index++] ?? glyph.advance;
+};

@@ -29,11 +29,11 @@
  */
 
 import { COLORONCOLOR, bitBlt, stretchBlt, stretchTarget } from './blit.js';
-import { channelsOf, packPixel, unpackPixel } from './channels.js';
+import { channelsOf, packPixel, unpackPixel } from '../channels.js';
 import { SRCCOPY } from './rop.js';
 import {
     BI_BITFIELDS, MONOCHROME, colourOf, createSurface, dibPitch, isEmptyRect, nearestEntry,
-} from './surface.js';
+} from '../surface.js';
 import { monoWhere } from './words.js';
 
 /** BI_RGB: uncompressed, with the channel layout the bit count implies. */
@@ -55,28 +55,7 @@ const SUPPORTED_DEPTHS = new Set([1, 4, 8, 16, 24, 32]);
  */
 const RGB_MASKS = { 16: [0x7c00, 0x03e0, 0x001f], 32: [0x00ff0000, 0x0000ff00, 0x000000ff] };
 
-/**
- * Reads `length` bytes of a supplied row from byte `from`, where they lie, into `into`.
- *
- * @typedef {(row: number, from: number, length: number, into: Uint8Array, at: number) => void}
- *     DibRows
- */
-
-/**
- * @typedef {{ rows?: DibRows } & DibParts} DibImage
- *     An uncompressed one is read by its `rows`, where it has them, instead of its `bits`.
- */
-
-/**
- * @typedef {Object} DibParts
- * @property {import("../../win32/gdi32/structs.js").BitmapInfoHeaderFields} header
- * @property {Uint8Array} bits
- * @property {number} [offset]     Where the first supplied row starts inside `bits`.
- * @property {number[]} [colors]   The colour table, as 32-bit pixels.
- * @property {number[]} [masks]    A BI_BITFIELDS DIB's red, green and blue masks.
- * @property {number} [startScan]  Which DIB row the supplied rows begin at.
- * @property {number} [scanLines]  How many rows are supplied; the whole image by default.
- */
+/** @typedef {import('../contract.js').DibImage} DibImage */
 
 /**
  * @param {DibImage} image
@@ -95,7 +74,7 @@ export function isConvertibleDib(image){
  * eight bits, RLE4 at four, bottom-up, which is the only way such a DIB can
  * be stored.
  *
- * @param {import("../../win32/gdi32/structs.js").BitmapInfoHeaderFields} header
+ * @param {import("../../../win32/gdi32/structs.js").BitmapInfoHeaderFields} header
  */
 function isRle(header){
     return ((header.compression === BI_RLE8 && header.bitCount === 8)
@@ -116,7 +95,7 @@ function isRle(header){
  * rather than carried to the next line.
  *
  * @param {DibImage} image
- * @returns {{ surface: import("./surface.js").DepthSurface, written: Uint8Array }}
+ * @returns {{ surface: import("../surface.js").DepthSurface, written: Uint8Array }}
  */
 function decodeRle(image){
     const { width, height } = image.header;
@@ -184,9 +163,9 @@ function decodeRle(image){
  * A rectangle of a source copied onto a destination where `written` says the
  * source has a pixel, and nowhere else.
  *
- * @param {{ dest: import("./contract.js").Surface, clip?: import("./contract.js").Rect,
+ * @param {{ dest: import("../contract.js").Surface, clip?: import("../contract.js").Rect,
  *           x: number, y: number, width: number, height: number,
- *           src: import("./contract.js").Surface, srcX: number, srcY: number,
+ *           src: import("../contract.js").Surface, srcX: number, srcY: number,
  *           written: Uint8Array }} options
  */
 function copyWritten(options){
@@ -394,7 +373,7 @@ function dibSurface(image){
             return held[x];
         },
     };
-    return /** @type {import("./surface.js").DepthSurface} */ (/** @type {unknown} */ (surface));
+    return /** @type {import("../surface.js").DepthSurface} */ (/** @type {unknown} */ (surface));
 }
 
 /**
@@ -406,7 +385,7 @@ function dibSurface(image){
  * up whatever the rest of the DIB would have been.
  *
  * @param {DibImage} image
- * @returns {import("./contract.js").Surface | null}
+ * @returns {import("../contract.js").Surface | null}
  */
 export function decodeDib(image){
     if (!isConvertibleDib(image))
@@ -432,7 +411,7 @@ export function decodeDib(image){
 /**
  * Encodes a surface back into DIB rows, which is what GetDIBits does.
  *
- * @param {import("./contract.js").Surface} surface
+ * @param {import("../contract.js").Surface} surface
  * @param {DibImage} image
  * @returns {number} how many scan lines were written
  */
@@ -561,8 +540,8 @@ function sourceRow(ySrc, srcHeight, height, fromTop){
 
 /**
  * @typedef {Object} SetDibOptions
- * @property {import("./contract.js").Surface} dest
- * @property {import("./contract.js").Rect} [clip]
+ * @property {import("../contract.js").Surface} dest
+ * @property {import("../contract.js").Rect} [clip]
  * @property {number} xDest
  * @property {number} yDest
  * @property {number} width
@@ -663,8 +642,8 @@ export function setDIBitsToDevice(options){
 
 /**
  * @typedef {Object} StretchDibOptions
- * @property {import("./contract.js").Surface} dest
- * @property {import("./contract.js").Rect} [clip]
+ * @property {import("../contract.js").Surface} dest
+ * @property {import("../contract.js").Rect} [clip]
  * @property {number} xDest
  * @property {number} yDest
  * @property {number} destWidth
@@ -676,7 +655,7 @@ export function setDIBitsToDevice(options){
  * @property {DibImage} image
  * @property {number} [rop]
  * @property {number} [mode]
- * @property {import("./contract.js").PatternSource} [pattern]
+ * @property {import("../contract.js").PatternSource} [pattern]
  */
 
 /**

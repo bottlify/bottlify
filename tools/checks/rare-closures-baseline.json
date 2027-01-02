@@ -488,13 +488,15 @@
  "modules/core/src/layers/graphics/ddraw/structs.js": [
   "readSurfaceDesc"
  ],
- "modules/core/src/layers/graphics/gdi/blit.js": [
+ "modules/core/src/layers/graphics/gdi/fonts.js": [
+  "drawInto"
+ ],
+ "modules/core/src/layers/graphics/gdi/reference/blit.js": [
   "stretchBlt"
  ],
- "modules/core/src/layers/graphics/gdi/context.js": [
+ "modules/core/src/layers/graphics/gdi/reference/context.js": [
   "alphaBlend",
   "bitBlt",
-  "clear",
   "drawPicture",
   "ellipse",
   "extTextOutA",
@@ -516,17 +518,28 @@
   "strokeTo",
   "transparentBlt"
  ],
- "modules/core/src/layers/graphics/gdi/dib.js": [
+ "modules/core/src/layers/graphics/gdi/reference/dib.js": [
   "stretchRle"
  ],
- "modules/core/src/layers/graphics/gdi/fonts.js": [
-  "drawInto"
- ],
- "modules/core/src/layers/graphics/gdi/gradient.js": [
+ "modules/core/src/layers/graphics/gdi/reference/gradient.js": [
   "a list to set variables from",
   "a list to set variables from",
   "gradientRect",
   "gradientTriangle"
+ ],
+ "modules/core/src/layers/graphics/gdi/reference/shapes.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "an empty default of polyPolygon",
+  "ellipse",
+  "pixelsOf",
+  "polyPolygon"
+ ],
+ "modules/core/src/layers/graphics/gdi/reference/text.js": [
+  "extTextOut"
+ ],
+ "modules/core/src/layers/graphics/gdi/reference/words.js": [
+  "sameWords"
  ],
  "modules/core/src/layers/graphics/gdi/rows.js": [
   "over",
@@ -537,30 +550,16 @@
   "compose",
   "windowView"
  ],
- "modules/core/src/layers/graphics/gdi/shapes.js": [
-  "a list to set variables from",
-  "a list to set variables from",
-  "an empty default of polyPolygon",
-  "ellipse",
-  "pixelsOf",
-  "polyPolygon"
- ],
  "modules/core/src/layers/graphics/gdi/surface.js": [
   "an empty default of surfaceForPattern",
   "masksOf",
   "surfaceForPattern"
- ],
- "modules/core/src/layers/graphics/gdi/text.js": [
-  "extTextOut"
  ],
  "modules/core/src/layers/graphics/gdi/whole-pixels.js": [
   "a list to set variables from",
   "a list to set variables from",
   "a list to set variables from",
   "a list to set variables from"
- ],
- "modules/core/src/layers/graphics/gdi/words.js": [
-  "sameWords"
  ],
  "modules/core/src/layers/graphics/glu/exports.js": [
   "a list to set variables from",

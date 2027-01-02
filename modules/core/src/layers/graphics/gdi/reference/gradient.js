@@ -24,25 +24,14 @@
  */
 
 import { DITHER } from './brush.js';
-import { intersectRect, isEmptyRect } from './surface.js';
+import { intersectRect, isEmptyRect } from '../surface.js';
 
 /** GradientFill's modes. */
 export const GRADIENT_FILL_RECT_H = 0;
 export const GRADIENT_FILL_RECT_V = 1;
 export const GRADIENT_FILL_TRIANGLE = 2;
 
-/**
- * A TRIVERTEX: a point, in the surface's coordinates, and its colour, each
- * channel sixteen bits.
- *
- * @typedef {Object} Vertex
- * @property {number} x
- * @property {number} y
- * @property {number} red
- * @property {number} green
- * @property {number} blue
- * @property {number} alpha
- */
+/** @typedef {import('../contract.js').Vertex} Vertex */
 
 /** The channels, in the order of the bytes they become, lowest first. */
 const CHANNELS = /** @type {const} */ (['blue', 'green', 'red', 'alpha']);
@@ -52,7 +41,7 @@ const CHANNELS = /** @type {const} */ (['blue', 'green', 'red', 'alpha']);
  * at sixteen bits a pixel five dithered bits of each, however many its channels keep. The
  * alpha is written where the surface has a place for one.
  *
- * @param {import("./contract.js").Surface} surface
+ * @param {import("../contract.js").Surface} surface
  * @returns {(valueOf: (channel: 'blue' | 'green' | 'red' | 'alpha') => number, x: number,
  *     y: number) => number}
  */
@@ -173,7 +162,7 @@ export function gradientTriangle(painter, a, b, c){
  * The rectangle each entry of a mesh spans, which is what it counts in a DC's bounds.
  *
  * @param {Vertex[]} vertices @param {number[][]} mesh
- * @returns {import("./contract.js").Rect[]}
+ * @returns {import("../contract.js").Rect[]}
  */
 export const meshBounds = (vertices, mesh)=>mesh.map(entry=>{
     const [xs, ys] = [entry.map(at=>vertices[at].x), entry.map(at=>vertices[at].y)];

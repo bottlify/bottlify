@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { floodFill } from './flood.js';
 import { createPainter } from './shapes.js';
 import { R2_XORPEN } from './rop.js';
-import { RGB_565, clearSurface, createSurface, surfaceBounds } from './surface.js';
+import { RGB_565, clearSurface, createSurface, surfaceBounds } from '../surface.js';
 
 const WHITE = 0x00ffffff;
 const BLUE = 0x000000ff;
@@ -23,7 +23,7 @@ const solid = pixel=>Object.assign(()=>pixel, { solid: pixel });
  * A picture drawn from rows of characters: `.` white, `b` blue, `g` green.
  *
  * @param {string[]} rows
- * @param {import("./surface.js").SurfaceOptions} [options]
+ * @param {import("../surface.js").SurfaceOptions} [options]
  */
 function picture(rows, options){
     const surface = createSurface({ width: rows[0].length, height: rows.length, ...options });
@@ -36,7 +36,7 @@ function picture(rows, options){
 /**
  * The picture back as rows, `r` for red.
  *
- * @param {import("./contract.js").Surface} surface
+ * @param {import("../contract.js").Surface} surface
  */
 function rowsOf(surface){
     /** @type {Record<number, string>} */

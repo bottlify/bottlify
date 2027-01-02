@@ -33,8 +33,6 @@
   what it waits for before it is joined.
 - **[`sound-effects-in-rust.md`](sound-effects-in-rust.md):** DirectSound's 3D voices and standard effects by the crates
   that are there: who owns what, and what each has not.
-- **[`gdi-rust.md`](gdi-rust.md):** GDI's pixels drawn by the crate that is there: where they lie, what is missing, and how it
-  takes the JavaScript's place (a plan).
 - **[`files-in-rust.md`](files-in-rust.md):** how the files written in Rust are joined: who owns what, what the guest reads
   by itself, what is missing first, and the parts, the path and whether a file is there being the first (a plan).
 - **[`scheduler-in-rust.md`](scheduler-in-rust.md):** the scheduler and the waits in Rust: what lies in words, what stays in

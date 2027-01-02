@@ -675,8 +675,15 @@ flowchart TB
   owns the screen.
 - **What GDI draws on lies where the program reads it.** A surface is a view of the bitmap's own
   memory where that lies in one piece (`contiguous`). Frames of a 64-bit space may lie apart, and
-  what `window` gives of those is a copy: there the surface keeps no view, and each operation reads
-  and writes the row it touches ([`rows.js`](../../modules/core/src/layers/graphics/gdi/rows.js)).
+  what `window` gives of those is a copy: there the surface keeps no view, and a draw brings the rows
+  its clip reaches to a place of the run's, draws and takes them back
+  ([`rows.js`](../../modules/core/src/layers/graphics/gdi/rows.js)).
+- **GDI draws in Rust.** gdi32 keeps the handles, the mapping, the regions and the paths; a context with
+  pixels hands each call to one command of the run's memory
+  ([`drawing.js`](../../modules/core/src/layers/graphics/gdi/drawing.js)), which the crate
+  ([`raster-rust`](../../modules/core/src/layers/graphics/gdi/raster-rust/README.md)) draws on the
+  surface in place. A context over a window is drawn on the whole screen's surface where the window
+  hangs past its edge. What the crate refuses is a loss, never drawn another way.
 - **Several processes, one screen.** Each process's user32 tells the run's window manager
   (`win32/user32/manager.js`, on the engine thread beside the window directory) what every window
   of its is (class, title, style, rectangle, visibility), and the manager holds the z-order of

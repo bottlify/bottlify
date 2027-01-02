@@ -6006,56 +6006,6 @@
   "scaledAdvances: arrow handed over": 1,
   "unsmoothed: spread": 1
  },
- "modules/core/src/layers/graphics/gdi/channels.js": {
-  "(anonymous): object answered": 1,
-  "channelsOf: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/gdi/whole-pixels.js": {
-  "laidWhole: arrow handed over": 1,
-  "packedToInk: object answered": 2
- },
- "modules/core/src/layers/graphics/gdi/fonts.js": {
-  "(anonymous): list answered": 1,
-  "addFace: awaited": 1,
-  "addFace: cleared": 1,
-  "drawInto: arrow handed over": 1,
-  "drawInto: view made": 1,
-  "faceOf: spread": 1,
-  "figures: object answered": 1,
-  "figures: spread": 1
- },
- "modules/core/src/layers/graphics/gdi/surface.js": {
-  "(anonymous): taken apart": 2,
-  "formatOf: arrow handed over": 1,
-  "formatOf: taken apart": 1,
-  "indexOf: cleared": 1,
-  "indexOf: key taken off": 1,
-  "intersectRect: object answered": 1,
-  "masksOf: arrow handed over": 2,
-  "nearestEntry: object answered": 2,
-  "reached: list answered": 1,
-  "readRow: view made": 1,
-  "surfaceBounds: object answered": 1,
-  "surfaceForDdb: spread": 1,
-  "surfaceForPattern: arrow handed over": 1,
-  "surfaceForPattern: empty default": 1,
-  "viewOf: object answered": 1,
-  "viewOf: view made": 1
- },
- "modules/core/src/layers/graphics/gdi/words.js": {
-  "monoWhere: arrow handed over": 1,
-  "sameWords: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/gdi/brush.js": {
-  "solidPattern: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/gdi/blit.js": {
-  "alphaBlend: arrow handed over": 1,
-  "bitBlt: view made": 1,
-  "patBlt: spread": 1,
-  "stretchBlt: arrow handed over": 1,
-  "transparentBlt: arrow handed over": 1
- },
  "modules/core/src/layers/win32/gdi32/wide.js": {
   "(anonymous): list answered": 1,
   "(anonymous): object answered": 4,
@@ -6076,17 +6026,6 @@
   "unitOf: object answered": 2,
   "wound: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/gdi/shapes.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): object answered": 2,
-  "fillRings: arrow handed over": 7,
-  "frameRect: spread": 4,
-  "pixelsOf: arrow handed over": 1,
-  "polyPolygon: arrow handed over": 2,
-  "polyPolygon: empty default": 1,
-  "rectangle: spread": 1,
-  "strokedBox: object answered": 1
- },
  "modules/core/src/layers/win32/gdi32/structs.js": {
   "(anonymous): list answered": 5,
   "all: arrow handed over": 1,
@@ -6098,74 +6037,83 @@
   "readLogPen: object answered": 1,
   "readPoints: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/gdi/dib.js": {
-  "decodeRle: object answered": 1,
-  "stretchRle: spread": 2,
-  "whiteOf: arrow handed over": 1
+ "modules/core/src/layers/graphics/gdi/whole-pixels.js": {
+  "laidWhole: arrow handed over": 1,
+  "packedToInk: object answered": 2
+ },
+ "modules/core/src/layers/graphics/gdi/fonts.js": {
+  "(anonymous): list answered": 1,
+  "addFace: awaited": 1,
+  "addFace: cleared": 1,
+  "drawInto: arrow handed over": 1,
+  "drawInto: view made": 1,
+  "faceOf: spread": 1,
+  "figures: object answered": 1,
+  "figures: spread": 1
  },
  "modules/core/src/layers/graphics/gdi/glyphs.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): spread": 1,
   "maskGlyphs: arrow handed over": 2
  },
- "modules/core/src/layers/graphics/gdi/text.js": {
-  "extTextOut: arrow handed over": 2,
-  "extTextOut: object answered": 2
- },
- "modules/core/src/layers/graphics/gdi/flood.js": {
-  "floodFill: arrow handed over": 1,
-  "inside: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/gdi/gradient.js": {
-  "(anonymous): arrow handed over": 2,
+ "modules/core/src/layers/win32/gdi32/rects.js": {
   "(anonymous): object answered": 1,
-  "gradientTriangle: arrow handed over": 1,
-  "meshBounds: arrow handed over": 1
+  "boundsOf: arrow handed over": 1,
+  "boundsOf: object answered": 1,
+  "cutTo: arrow handed over": 2,
+  "eachInside: arrow handed over": 1,
+  "intersectRect: object answered": 1,
+  "lessHole: arrow handed over": 1,
+  "subtractRect: arrow handed over": 1,
+  "subtractRect: list answered": 1
  },
- "modules/core/src/layers/win32/gdi32/objects.js": {
-  "remove: key taken off": 1
+ "modules/core/src/layers/win32/gdi32/regions.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 3,
+  "(anonymous): object answered": 1,
+  "areaBox: arrow handed over": 1,
+  "areaContains: arrow handed over": 1,
+  "areaOf: list answered": 3,
+  "areasEqual: arrow handed over": 1,
+  "bandsOf: arrow handed over": 5,
+  "bandsOf: spread": 1,
+  "centresBetween: list answered": 1,
+  "combineAreas: arrow handed over": 2,
+  "combineAreas: spread": 3,
+  "combineSpans: arrow handed over": 1,
+  "combineSpans: spread": 3,
+  "mergeIntervals: arrow handed over": 2,
+  "offsetArea: arrow handed over": 1,
+  "orderedRect: object answered": 1,
+  "polygonArea: arrow handed over": 4,
+  "polygonArea: list answered": 1,
+  "roundedArea: arrow handed over": 1,
+  "roundedArea: list answered": 2,
+  "roundedArea: spread": 1,
+  "roundedArea: taken apart": 1,
+  "sameSpans: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/gdi/context.js": {
-  "(anonymous): object answered": 2,
-  "(anonymous): spread": 2,
-  "alphaBlend: arrow handed over": 1,
-  "bitBlt: arrow handed over": 1,
-  "clear: arrow handed over": 1,
-  "cornersInOrder: object answered": 1,
-  "defaultState: object answered": 1,
-  "drawPicture: arrow handed over": 1,
-  "eachPiece: arrow handed over": 2,
-  "eachPiece: spread": 1,
-  "ellipse: arrow handed over": 1,
-  "extTextOutA: arrow handed over": 1,
-  "fillRect: arrow handed over": 1,
-  "frameRect: arrow handed over": 1,
-  "gradientFill: arrow handed over": 1,
-  "invertRect: arrow handed over": 1,
-  "lineShape: object answered": 1,
-  "maskBlt: arrow handed over": 1,
-  "metricsOf: object answered": 1,
-  "metricsOf: spread": 1,
-  "paletteColors: list answered": 1,
-  "patBlt: arrow handed over": 1,
-  "patternBy: arrow handed over": 1,
-  "patternBy: spread": 1,
-  "penOf: object answered": 1,
-  "penOf: spread": 3,
-  "plgBlt: arrow handed over": 1,
-  "polyPolygon: arrow handed over": 1,
-  "polygon: arrow handed over": 1,
-  "rectangle: arrow handed over": 1,
-  "release: key taken off": 1,
-  "setClipRegion: arrow handed over": 3,
-  "setDIBitsToDevice: arrow handed over": 1,
-  "stretchBlt: arrow handed over": 1,
-  "stretchDIBits: arrow handed over": 1,
-  "strokeTo: arrow handed over": 3,
-  "strokeTo: spread": 1,
-  "textExtent: object answered": 1,
-  "transparentBlt: arrow handed over": 1,
-  "widenByShapes: arrow handed over": 1
+ "modules/core/src/layers/graphics/gdi/channels.js": {
+  "(anonymous): object answered": 1,
+  "channelsOf: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/gdi/surface.js": {
+  "(anonymous): taken apart": 2,
+  "formatOf: arrow handed over": 1,
+  "formatOf: taken apart": 1,
+  "indexOf: cleared": 1,
+  "indexOf: key taken off": 1,
+  "intersectRect: object answered": 1,
+  "masksOf: arrow handed over": 2,
+  "nearestEntry: object answered": 2,
+  "reached: list answered": 1,
+  "readRow: view made": 1,
+  "surfaceBounds: object answered": 1,
+  "surfaceForDdb: spread": 1,
+  "surfaceForPattern: arrow handed over": 1,
+  "surfaceForPattern: empty default": 1,
+  "viewOf: object answered": 1,
+  "viewOf: view made": 1
  },
  "modules/core/src/layers/graphics/gdi/rows.js": {
   "screenSurfaceAt: spread": 2,
@@ -7239,43 +7187,6 @@
   "withSystemLibraries: empty default": 1,
   "withSystemLibraries: spread": 2,
   "writeParked: arrow handed over": 2
- },
- "modules/core/src/layers/win32/gdi32/rects.js": {
-  "(anonymous): object answered": 1,
-  "boundsOf: arrow handed over": 1,
-  "boundsOf: object answered": 1,
-  "cutTo: arrow handed over": 2,
-  "eachInside: arrow handed over": 1,
-  "intersectRect: object answered": 1,
-  "lessHole: arrow handed over": 1,
-  "subtractRect: arrow handed over": 1,
-  "subtractRect: list answered": 1
- },
- "modules/core/src/layers/win32/gdi32/regions.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 3,
-  "(anonymous): object answered": 1,
-  "areaBox: arrow handed over": 1,
-  "areaContains: arrow handed over": 1,
-  "areaOf: list answered": 3,
-  "areasEqual: arrow handed over": 1,
-  "bandsOf: arrow handed over": 5,
-  "bandsOf: spread": 1,
-  "centresBetween: list answered": 1,
-  "combineAreas: arrow handed over": 2,
-  "combineAreas: spread": 3,
-  "combineSpans: arrow handed over": 1,
-  "combineSpans: spread": 3,
-  "mergeIntervals: arrow handed over": 2,
-  "offsetArea: arrow handed over": 1,
-  "orderedRect: object answered": 1,
-  "polygonArea: arrow handed over": 4,
-  "polygonArea: list answered": 1,
-  "roundedArea: arrow handed over": 1,
-  "roundedArea: list answered": 2,
-  "roundedArea: spread": 1,
-  "roundedArea: taken apart": 1,
-  "sameSpans: arrow handed over": 1
  },
  "modules/core/src/layers/win32/user32/cursors.js": {
   "dibToBgra: object answered": 1,
@@ -9150,6 +9061,9 @@
  "modules/core/src/layers/win32/ntdll/loader.js": {
   "handler: arrow handed over": 3
  },
+ "modules/core/src/layers/win32/gdi32/objects.js": {
+  "remove: key taken off": 1
+ },
  "modules/core/src/layers/win32/gdi32/target-draws.js": {
   "boxOf: object answered": 1,
   "described: object answered": 6,
@@ -10494,62 +10408,6 @@
  "modules/core/src/process/directory-translation-store.js": {
   "close: awaited": 1
  },
- "modules/core/src/layers/graphics/d3d10/shader-fixtures.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 2,
-  "(anonymous): object answered": 5,
-  "(anonymous): spread": 1,
-  "addSat: spread": 1,
-  "assemble: spread": 1,
-  "container: arrow handed over": 1,
-  "dclFunctionTable: spread": 1,
-  "dclInterface: spread": 1,
-  "dl: arrow handed over": 1,
-  "dl: object answered": 1,
-  "encodeInstruction: arrow handed over": 1,
-  "encodeInstruction: list answered": 1,
-  "encodeInstruction: spread": 2,
-  "encodeOperand: arrow handed over": 1,
-  "encodeProgram: arrow handed over": 1,
-  "encodeSignature: arrow handed over": 1,
-  "fcall: spread": 1,
-  "forkPhaseHullShader: arrow handed over": 3,
-  "forkPhaseHullShader: spread": 2,
-  "icbAt: object answered": 1,
-  "icbAt: spread": 1,
-  "immediateConstantBuffer: object answered": 1,
-  "indexedBy: object answered": 1,
-  "indexedBy: spread": 1,
-  "l: object answered": 1,
-  "labelOperand: object answered": 1,
-  "lerpQuadDomainShader: spread": 1,
-  "listOf: list answered": 1,
-  "lu: arrow handed over": 1,
-  "lu: object answered": 1,
-  "modified: object answered": 1,
-  "modified: spread": 1,
-  "nullDest: object answered": 1,
-  "oDepth: object answered": 1,
-  "oMask: object answered": 1,
-  "op: empty default": 1,
-  "op: object answered": 1,
-  "op: spread": 1,
-  "passQuadHullShader: arrow handed over": 1,
-  "passQuadHullShader: spread": 1,
-  "quadDomainShader: spread": 1,
-  "quadHullShader: arrow handed over": 1,
-  "quadHullShader: empty default": 1,
-  "quadHullShader: spread": 1,
-  "resourceDefinitions: arrow handed over": 7,
-  "resourceDefinitions: set or map walked": 2,
-  "resourceDefinitions: spread": 1,
-  "s: object answered": 1,
-  "visit: arrow handed over": 1,
-  "wineConstantBuffers: list answered": 1,
-  "withChunks: arrow handed over": 1,
-  "withChunks: empty default": 1,
-  "withChunks: spread": 3
- },
  "modules/core/src/host/page-link.js": {
   "figures: object answered": 1,
   "figures: spread": 1,
@@ -10825,12 +10683,6 @@
   "putAssignments: spread": 1,
   "typeAt: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/remote/played-fixtures.js": {
-  "guestMemory: awaited": 1,
-  "guestMemory: object answered": 1,
-  "load: view made": 1,
-  "random: object answered": 1
- },
  "modules/core/src/layers/graphics/d3d10/wgsl-run.js": {
   "binary: object answered": 5,
   "call: arrow handed over": 1,
@@ -10860,6 +10712,91 @@
   "runStages: taken apart": 2,
   "sampleNearest: object answered": 1,
   "unit: object answered": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/words.js": {
+  "monoWhere: arrow handed over": 1,
+  "sameWords: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/brush.js": {
+  "solidPattern: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/blit.js": {
+  "alphaBlend: arrow handed over": 1,
+  "bitBlt: view made": 1,
+  "patBlt: spread": 1,
+  "stretchBlt: arrow handed over": 1,
+  "transparentBlt: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/shapes.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): object answered": 2,
+  "fillRings: arrow handed over": 7,
+  "frameRect: spread": 4,
+  "pixelsOf: arrow handed over": 1,
+  "polyPolygon: arrow handed over": 2,
+  "polyPolygon: empty default": 1,
+  "rectangle: spread": 1,
+  "strokedBox: object answered": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/dib.js": {
+  "decodeRle: object answered": 1,
+  "stretchRle: spread": 2,
+  "whiteOf: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/text.js": {
+  "extTextOut: arrow handed over": 2,
+  "extTextOut: object answered": 2
+ },
+ "modules/core/src/layers/graphics/gdi/reference/flood.js": {
+  "floodFill: arrow handed over": 1,
+  "inside: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/gradient.js": {
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): object answered": 1,
+  "gradientTriangle: arrow handed over": 1,
+  "meshBounds: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/gdi/reference/context.js": {
+  "(anonymous): object answered": 2,
+  "(anonymous): spread": 2,
+  "alphaBlend: arrow handed over": 1,
+  "bitBlt: arrow handed over": 1,
+  "cornersInOrder: object answered": 1,
+  "defaultState: object answered": 1,
+  "drawPicture: arrow handed over": 1,
+  "eachPiece: arrow handed over": 2,
+  "eachPiece: spread": 1,
+  "ellipse: arrow handed over": 1,
+  "extTextOutA: arrow handed over": 1,
+  "fillRect: arrow handed over": 1,
+  "frameRect: arrow handed over": 1,
+  "gradientFill: arrow handed over": 1,
+  "invertRect: arrow handed over": 1,
+  "lineShape: object answered": 1,
+  "maskBlt: arrow handed over": 1,
+  "metricsOf: object answered": 1,
+  "metricsOf: spread": 1,
+  "paletteColors: list answered": 1,
+  "patBlt: arrow handed over": 1,
+  "patternBy: arrow handed over": 1,
+  "patternBy: spread": 1,
+  "penOf: object answered": 1,
+  "penOf: spread": 3,
+  "plgBlt: arrow handed over": 1,
+  "polyPolygon: arrow handed over": 1,
+  "polygon: arrow handed over": 1,
+  "rectangle: arrow handed over": 1,
+  "release: key taken off": 1,
+  "setClipRegion: arrow handed over": 3,
+  "setDIBitsToDevice: arrow handed over": 1,
+  "stretchBlt: arrow handed over": 1,
+  "stretchDIBits: arrow handed over": 1,
+  "strokeTo: arrow handed over": 3,
+  "strokeTo: spread": 1,
+  "textExtent: object answered": 1,
+  "transparentBlt: arrow handed over": 1,
+  "widenByShapes: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/opengl/compute-fixture.js": {
   "buffer: taken apart": 1,
