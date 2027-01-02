@@ -859,33 +859,33 @@ const foundInRun = (table, flags, frame, runFrames, runBase)=>
 const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
 
 /** The frame table and the pages' flags, as `firstOffRun` looks at them.
- * @typedef {{ buffer: ArrayBufferLike, table: ReturnType<typeof frameTableOf>,
- *     flags: Uint8Array }} FlatViews */
+ * @typedef {{ table: ReturnType<typeof frameTableOf>, flags: Uint8Array }} FlatViews */
+/** What a layout is of that flat addressing looks at.
+ * @typedef {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
+ *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
+ *     runSize?: number }} FlatLayout */
 export const NO_RUN = -2;
+/** @param {() => boolean} look */
+const atOnce = look=>look();
 
 /**
- * Whether flat addressing finds frames [from, to) of a run's space: each in the run at its own
- * place, or shut. A layout with no run is read by its frame table alone.
- * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
- * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
- *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
- *     runSize?: number }} layout
- * @param {(look: () => boolean) => boolean} [settled]  a look as no frame moves
- * @param {Partial<FlatViews>} [kept]  the caller's, filled here: a program maps and unmaps memory
- *     some hundred times a second, and each time it is asked
- * @returns {number}  the first frame not found, -1 where there is none; NO_RUN with no run
+ * The first of frames [from, to) of a run's space that flat addressing does not find: neither in
+ * the run at its own place nor shut; -1 where there is none, NO_RUN for a layout with no run.
+ * @param {WebAssembly.Memory} memory @param {FlatLayout} layout @param {number} from
+ * @param {number} to  frames
+ * @param {((look: () => boolean) => boolean) | undefined} settled  a look as no frame moves
+ * @param {Partial<FlatViews>} kept  the caller's, filled here: it asks at each change of memory
+ * @returns {number}
  */
-export function firstOffRun(memory, layout, from = 0, to = Infinity, settled = look=>look(),
-    kept = /** @type {Partial<FlatViews>} */ ({})) // cold: a test's; the runtime keeps one.
-{
+export function firstOffRun(memory, layout, from, to, settled = atOnce, kept){
     const { runBase } = layout;
     if (runBase === undefined)
     {
         return NO_RUN;
     }
-    if (kept.buffer !== memory.buffer)
+    // Views of a memory that is not shared have no length once it grew.
+    if (!kept.table?.length)
     {
-        kept.buffer = memory.buffer;
         kept.table = frameTableOf(memory, layout);
         kept.flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), kept.table.length * 16);
     }

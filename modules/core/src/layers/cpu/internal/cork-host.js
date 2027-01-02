@@ -239,7 +239,7 @@ export class NotInMemory extends Error {
 }
 
 const nothing = ()=>{};
-/** What a walk of a map that is empty goes over, with no walker made. @type {readonly any[]} */
+/** What a walk of a map that is empty goes over, with no walker made. @type {readonly never[]} */
 const NO_RANGES = [];
 /** @param {import('@bottlify/cellar').Frames} space */
 const settleSpace = space=>{
@@ -2574,7 +2574,8 @@ export function createCorkHost(config){
         }
         letCodeGo(frame * 0x10000, 0x10000);
         // The next owner sets its pages' access itself: none is kept closed.
-        keptClosed?.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
+        const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
+        closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
     };
     const frameStays = (/** @type {number} */ frame)=>
         lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);

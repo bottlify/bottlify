@@ -1087,6 +1087,10 @@ impl Call {
                 && across.past >= across.src_start + across.source_extent
             {
                 copy(last.2 as *const u8, to as *mut u8, n * 4);
+                if bounds != 0 {
+                    grow_bounds(bounds, across.from as i32, y as i32, across.to as i32,
+                        y as i32 + 1);
+                }
             } else {
                 let row = src.row(t);
                 let mut steps = Steps::new(across);
@@ -1124,9 +1128,6 @@ impl Call {
                         grow_bounds(bounds, x, y as i32, x + 1, y as i32 + 1);
                     }
                 }
-            }
-            if bounds != 0 && copies && last.2 != 0 && (t, b) == (last.0, last.1) {
-                grow_bounds(bounds, across.from as i32, y as i32, across.to as i32, y as i32 + 1);
             }
             last = (t, b, to);
         }

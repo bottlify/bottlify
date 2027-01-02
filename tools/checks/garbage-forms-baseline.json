@@ -5977,7 +5977,7 @@
   "listener: spread": 1,
   "lost: spread": 1,
   "plainOf: arrow handed over": 1,
-  "root: spread": 9,
+  "root: spread": 8,
   "takeBack: arrow handed over": 1,
   "toldFrames: object answered": 1,
   "withWaits: object answered": 1,
@@ -10785,7 +10785,6 @@
   "stretchDIBits: arrow handed over": 1,
   "strokeTo: arrow handed over": 3,
   "strokeTo: spread": 1,
-  "textExtent: object answered": 1,
   "transparentBlt: arrow handed over": 1,
   "widenByShapes: arrow handed over": 1
  },
@@ -11396,16 +11395,13 @@
  },
  "modules/cork/src/runtime/code-writes.js": {
   "(anonymous): list answered": 1,
-  "changedOf: arrow handed over": 1,
   "invalidatePage: list answered": 2,
   "invalidatePage: spread": 1,
   "leaveVolatile: arrow handed over": 1,
   "liftVolatile: entries walked": 2,
   "liftVolatile: key taken off": 2,
   "noteCode: arrow handed over": 1,
-  "noteDrop: set or map walked": 1,
-  "sourcesMet: arrow handed over": 1,
-  "storedInto: set or map walked": 1
+  "noteDrop: set or map walked": 1
  },
  "modules/cork/src/emit/helpers.js": {
   "addDoorstep: arrow handed over": 1,
@@ -11729,7 +11725,6 @@
   "baseState: arrow handed over": 1,
   "baseState: object answered": 1,
   "baseState: spread": 5,
-  "guestBytes: view made": 1,
   "placeOfBytes: shared length": 1,
   "view: shared length": 1
  },
