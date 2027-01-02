@@ -284,7 +284,7 @@ export function createProbeSync(device, compiledModule, width, height,
     state[submitWord] = serial;
     /** @type {any} */
     const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
-        shaderRequests: 0, shaderCreates: 0, shaderHits: 0, liveShaders: 0,
+        shaderCreates: 0, shaderHits: 0, liveShaders: 0,
         pipelineCreates: 0, pipelineHits: 0, liveImages: 0, textureWrites: 0,
         mipsGenerated: 0, mipPasses: 0,
         stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
@@ -1902,6 +1902,9 @@ export function createProbeSync(device, compiledModule, width, height,
     // needs a module, so unused variants never reach the browser compiler.
     const modules = new Map();
     const native = new Map();
+    // Those no shader is of now, the first to go first: a program that makes its shaders again, as
+    // it goes from level to level, finds the pipelines of each.
+    const retired = new Set();
     const capacityLimit = 64;
     // Every pipeline to come asks for one, in the midst of a frame: as many are kept as the
     // owner gives room for, and past it the one asked for longest ago goes alone.
@@ -1922,7 +1925,6 @@ export function createProbeSync(device, compiledModule, width, height,
      *
      * @param {any} code
      */
-    const flatCode = code=>code.replaceAll('/*flat*/', '@interpolate(flat) ');
     // Resolve the portable user-plane path only on clipped pipeline misses.
     // A disabled draw keeps the compact constant ABI and no extra varyings.
     let clipLibrary;
@@ -1966,7 +1968,8 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         if (flat && shared.code.includes('/*flat*/'))
         {
-            shared = shared.flat ??= { code: flatCode(shared.code) };
+            shared = shared.flat ??= { code:
+                shared.code.replaceAll('/*flat*/', '@interpolate(flat) ') };
         }
         let shader = native.get(shared);
         // Put back last: the order is the order of the asking.
@@ -1991,10 +1994,10 @@ export function createProbeSync(device, compiledModule, width, height,
     /** @param {string} code */
     function acquire(code, outputs = 1){
         let shared = modules.get(code);
-        stats.shaderRequests++;
         stats[shared ? 'shaderHits' : 'sourceCount']++;
         shared ?? modules.set(code, shared = { refs: 0, code, outputs });
         shared.refs++;
+        retired.delete(shared);
         return shared;
     }
     /** @param {any} shared */
@@ -2004,10 +2007,13 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     /** @param {any} shared */
     function drop(shared){
-        if (!--shared.refs)
+        --shared.refs || retired.add(shared);
+        if (retired.size > 1024)
         {
-            modules.delete(shared.code);
-            dropNative(shared);
+            const [first] = retired;
+            retired.delete(first);
+            modules.delete(first.code);
+            dropNative(first);
         }
     }
     const dropOf = (/** @type {any} */ info)=>drop(info.shared);
@@ -2567,17 +2573,10 @@ export function createProbeSync(device, compiledModule, width, height,
                 shape.pre?.variants.forEach(dropOf);
                 for (const program of vertex.modules.values())
                 {
-                    if (program.variants)
-                    {
-                        for (const [key, item] of program.variants)
-                        {
-                            if (item.shape === shape.number)
-                            {
-                                drop(item.shared);
-                                program.variants.delete(key);
-                            }
-                        }
-                    }
+                    program.variants?.forEach((/** @type {any} */ item, /** @type {any} */ key)=>{
+                        item.shape === shape.number && program.variants.delete(key)
+                            && drop(item.shared);
+                    });
                 }
             }
         },

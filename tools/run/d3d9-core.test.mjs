@@ -1231,7 +1231,8 @@ test('synchronous probe shares shader modules and pipelines across D3D9 handles'
         rust.releaseVertexShader(id);
         rust.releasePixelShader(id + 3);
     }
-    assert.equal(rust.stats.liveShaders, 0);
+    // Kept for whoever makes them again (`born-once.test.js`).
+    assert.equal(rust.stats.liveShaders, 2);
     rust.destroy();
 });
 
