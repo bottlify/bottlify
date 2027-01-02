@@ -269,15 +269,15 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             figures.ready++;
             return one.pipeline ?? one.making;
         }
-        const making = makeLater(asked);
-        if (one)
-        {
-            const over = ()=>{
-                one.making = null;
-            };
-            one.making = making;
-            making.then(over, over);
-        }
+        return one ? makingOf(one, asked) : makeLater(asked);
+    };
+    /** @param {{ making: Promise<any> | null }} one @param {any} asked */
+    const makingOf = (one, asked)=>{
+        const making = one.making = makeLater(asked);
+        const over = ()=>{
+            one.making = null;
+        };
+        making.then(over, over);
         return making;
     };
 

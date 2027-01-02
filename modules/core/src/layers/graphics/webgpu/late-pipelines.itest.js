@@ -13,6 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { seeded } from '../gpu-programs.fixture.js';
 import { createFakeDevice } from './internal/checked-device.fixture.js';
 import { bitmapMaker } from '../remote/pictures.js';
@@ -273,4 +275,25 @@ test('a picture taken off a canvas has its copy on the queue, whatever is kept',
         await way.turn();
     }
     assert.equal(gpu.count('submit'), 2);
+});
+
+test('a device a canvas keeps past its run holds nothing of the run once it is closed', async()=>{
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const { device } = createFakeDevice();
+    const opened = ()=>{
+        const run = { memory: new Uint8Array(1 << 20) };
+        const later = latePipelines(device, { failed: ()=>run.memory.fill(0),
+            soon: asked=>run.memory.length > 0 && device.createRenderPipelineAsync(asked) });
+        later.close();
+        return new WeakRef(run);
+    };
+    const run = opened();
+    for (let turn = 0; turn < 4; turn++)
+    {
+        await new Promise(done=>setImmediate(done));
+        gc();
+    }
+    assert.equal(run.deref() === undefined, true);
+    assert.ok(device.createCommandEncoder(), 'and it is the device it was');
 });

@@ -750,6 +750,19 @@ export function serveGraphics(scope, deps){
         }
     };
 
+    /** The same behind what is kept: as it is now, its maker writing the next over it.
+     * @type {typeof present} */
+    const presentLater = (device, { surface, frameIndex, at })=>{
+        const shown = { surface, frameIndex, at: at || playingAt }, source = playing;
+        // cold: a frame that waits for a pipeline.
+        late?.inOrder(()=>{
+            const before = playing;
+            playing = source;
+            present(device, shown);
+            playing = before;
+        });
+    };
+
     /** The run's canvas, once the engine has given it here. */
     const screenOn = screenHere({ scope,
         opened: async()=>{
@@ -761,14 +774,13 @@ export function serveGraphics(scope, deps){
         tryCanvas: canvas,
         keptCanvas: deps.keptCanvas,
     });
+    const inOrder = (/** @type {(of: any) => void} */ tell, /** @type {any} */ of)=>
+        (late ? late.inOrder(tell, of) : tell(of));
     /** The same, told of what is drawn in its order with what waits for a pipeline. */
     const onScreen = {
-        wrote: (/** @type {any} */ texture)=>(late?.behind()
-            ? late.inOrder(()=>screenOn.wrote(texture)) : screenOn.wrote(texture)),
-        overwriting: (/** @type {any} */ texture)=>(late?.behind()
-            ? late.inOrder(()=>screenOn.overwriting(texture)) : screenOn.overwriting(texture)),
-        submitting: (/** @type {any} */ source)=>(late?.behind()
-            ? late.inOrder(()=>screenOn.submitting(source)) : screenOn.submitting(source)),
+        wrote: (/** @type {any} */ texture)=>inOrder(screenOn.wrote, texture),
+        overwriting: (/** @type {any} */ texture)=>inOrder(screenOn.overwriting, texture),
+        submitting: (/** @type {any} */ source)=>inOrder(screenOn.submitting, source),
     };
     /** @type {Slot | null} */
     let next = null;
@@ -973,18 +985,7 @@ export function serveGraphics(scope, deps){
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
                 reserve.keep();
-                if (!late?.behind())
-                {
-                    present(device, frame);
-                    return;
-                }
-                const shown = { ...frame, at: frame.at || playingAt }, source = playing;
-                late.inOrder(()=>{
-                    const before = playing;
-                    playing = source;
-                    present(device, shown);
-                    playing = before;
-                });
+                (late?.behind() ? presentLater : present)(device, frame);
             },
             // To every thread that draws here: any of them may be what stands.
             late: detail=>{

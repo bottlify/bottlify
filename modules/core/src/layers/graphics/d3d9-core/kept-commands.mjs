@@ -103,14 +103,6 @@ export class KeptCommands {
         this.colour = { r: 0, g: 0, b: 0, a: 0 };
     }
 
-    /** A pipeline that came, in place of what stood for it. @param {any} before @param {any} made */
-    swap(before, made){
-        for (let k = 0; k < this.held; k++)
-        {
-            this.objects[k] === before && (this.objects[k] = made);
-        }
-    }
-
     get empty(){
         return this.count === 0;
     }

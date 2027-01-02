@@ -24,8 +24,9 @@ const DESTROY = Symbol('destroy'), MAP = Symbol('mapAsync');
 
 /** A pipeline on its way: what a renderer draws with till `made` is there.
  * @typedef {{ made: any, asked: any, ready: (made: any, before: any) => void }} StandIn */
-/** What is kept for the queue: what it waits for, and how it is done.
- * @typedef {{ needs: Set<StandIn> | null, run: (() => void) | null, copy: Copy | null }} Kept */
+/** What is kept for the queue: what it waits for, and how it is done, `run` with `of`.
+ * @typedef {{ needs: Set<StandIn> | null, run: ((of: any) => void) | null, of: any,
+ *     copy: Copy | null }} Kept */
 /** A write kept: its bytes' buffer, how many, and the command that puts them where they go.
  * @typedef {{ piece: Piece, bytes: number, into: (encoder: any, from: any) => void }} Copy */
 /** @typedef {{ buffer: any, bytes: Uint8Array, used: number, writes: number }} Piece */
@@ -105,8 +106,8 @@ class KeptEncoder {
         return encoder.finish(this.finished);
     }
 }
-for (const name of [...ON_ENCODER, ...IN_PASS])
-{
+/** A call of it, kept with what it was given. @param {string} name */
+const keptCall = name=>{
     const keeps = KEEPS[name] ?? ((/** @type {any[]} */ ...args)=>args);
     /** @type {any} */ (KeptEncoder.prototype)[name] = /** @this {KeptEncoder} */ function(
         /** @type {any[]} */ ...args)
@@ -115,8 +116,36 @@ for (const name of [...ON_ENCODER, ...IN_PASS])
         name === 'setPipeline' && args[0].made === null && this.needs.add(args[0]);
         return PASSES.includes(name) ? this : undefined;
     };
+};
+[...ON_ENCODER, ...IN_PASS].forEach(keptCall);
+
+/**
+ * A pipeline for draws a renderer keeps in lists and encodes later: where a stand-in is had for it,
+ * the one that comes takes its place in what is answered and in the lists.
+ *
+ * @param {any} device @param {{ objects: any[], held: number }[]} lists @param {any} asked
+ * @returns {{ pipeline: any }}
+ */
+export function pipelineSoon(device, lists, asked){
+    const item = { pipeline: /** @type {any} */ (null) };
+    const swap = (/** @type {any} */ made, /** @type {any} */ standIn)=>{
+        made.shade = standIn.shade;
+        item.pipeline = made;
+        for (const { objects, held } of lists)
+        {
+            for (let k = 0; k < held; k++)
+            {
+                objects[k] === standIn && (objects[k] = made);
+            }
+        }
+    };
+    item.pipeline = device.createRenderPipelineSoon?.(asked, swap)
+        ?? device.createRenderPipeline(asked);
+    return item;
 }
 
+/** @param {StandIn} one */
+const stillWaits = one=>one.made === null;
 /** Rows of blocks in a height of texels. @param {any} texture @param {number} height */
 const rowsOf = (texture, height)=>(/^(bc|etc|eac)/.test(texture.format ?? '')
     ? Math.ceil(height / 4) : height);
@@ -128,13 +157,15 @@ const rowsOf = (texture, height)=>(/^(bc|etc|eac)/.test(texture.format ?? '')
  *     promise of one; `failed`: told of a kept call that threw, its caller having gone on
  */
 export function latePipelines(device, options = NOTHING_ASKED){
-    const { most = MOST_BYTES, lateMs = LATE_MS, now = ()=>performance.now(), failed } = options;
+    const { most = MOST_BYTES, lateMs = LATE_MS, now = ()=>performance.now() } = options;
+    /** Let go of at the end: a canvas keeps the device, and these with it, past the run. */
+    let failed = options.failed ?? null;
     const { queue } = device;
     /** The device's own ways. */
     const own = { createCommandEncoder: device.createCommandEncoder.bind(device),
         createBuffer: device.createBuffer.bind(device), submit: queue.submit.bind(queue) };
     const makeNow = device.createRenderPipeline.bind(device);
-    const soon = options.soon ?? device.createRenderPipelineAsync.bind(device);
+    let soon = options.soon ?? device.createRenderPipelineAsync.bind(device);
     /** @type {Set<StandIn>} */
     const waiting = new Set();
     /** In the order they came. Not empty: all that comes for the queue goes behind them.
@@ -142,7 +173,6 @@ export function latePipelines(device, options = NOTHING_ASKED){
     let kept = [];
     /** What is kept is being done: what it does goes straight to the queue. */
     let doing = false;
-    let closed = false;
     /** @type {Piece | null} */
     let piece = null;
     let bytesKept = 0;
@@ -165,10 +195,10 @@ export function latePipelines(device, options = NOTHING_ASKED){
             since = now();
             figures.kept++;
         }
-        kept.push({ needs: null, run: null, copy: null, ...one });
+        kept.push({ needs: null, run: null, of: undefined, copy: null, ...one });
     };
-    /** @param {() => void} run */
-    const inOrder = run=>(behind() ? keep({ run }) : run());
+    /** @param {(of: any) => void} run @param {any} [of] */
+    const inOrder = (run, of)=>(behind() ? keep({ run, of }) : run(of));
     /** @param {any[]} list */
     const encoded = list=>list.map(one=>(one instanceof KeptEncoder ? one.encode(
         { createCommandEncoder: own.createCommandEncoder }) : one));
@@ -189,6 +219,16 @@ export function latePipelines(device, options = NOTHING_ASKED){
         figures.mostBytes = Math.max(figures.mostBytes, bytesKept);
         return { into, at, room: into.bytes.subarray(at, at + bytes) };
     };
+    /** The writes one after another go in commands of one submit. @type {any} */
+    let copier = null;
+    /** And what they lay in goes after it. @type {any[]} */
+    const gone = [];
+    const copied = ()=>{
+        copier && own.submit([copier.finish()]);
+        copier = null;
+        gone.forEach(one=>one.destroy());
+        gone.length = 0;
+    };
     /** Does what is kept, as far as the first submit that still waits. */
     const go = ()=>{
         if (doing)
@@ -196,21 +236,11 @@ export function latePipelines(device, options = NOTHING_ASKED){
             return;
         }
         doing = true;
-        /** The writes one after another go in commands of one submit. @type {any} */
-        let copier = null;
-        /** @type {any[]} */
-        let gone = [];
-        const copied = ()=>{
-            copier && own.submit([copier.finish()]);
-            copier = null;
-            gone.forEach(one=>one.destroy());
-            gone = [];
-        };
         let at = 0;
         for (; at < kept.length; at++)
         {
-            const { needs, run, copy } = kept[at];
-            if (needs && [...needs].some(one=>one.made === null))
+            const { needs, run, of, copy } = kept[at];
+            if (needs && [...needs].some(stillWaits))
             {
                 break;
             }
@@ -233,7 +263,7 @@ export function latePipelines(device, options = NOTHING_ASKED){
                 else
                 {
                     copied();
-                    run?.();
+                    run?.(of);
                 }
             }
             catch (e){
@@ -287,7 +317,7 @@ export function latePipelines(device, options = NOTHING_ASKED){
      * @param {any} asked @param {(made: any, before: any) => void} ready
      */
     device.createRenderPipelineSoon = (asked, ready)=>{
-        const answer = closed ? makeNow(asked) : soon(asked);
+        const answer = soon(asked);
         if (!(answer instanceof Promise))
         {
             return answer;
@@ -325,18 +355,24 @@ export function latePipelines(device, options = NOTHING_ASKED){
         }
         return made;
     };
+    /** @param {any} made */
+    const destroyNow = made=>made[DESTROY]();
     /** @this {any} */
     function destroyed(){
-        behind() ? keep({ run: ()=>this[DESTROY]() }) : this[DESTROY]();
+        inOrder(destroyNow, this);
     }
     /** @this {any} @param {any[]} args */
     function mapped(...args){
-        figures.reads += behind() ? 1 : 0;
-        return answered(()=>this[MAP](...args));
+        return behind() ? mappedLater(this, args) : this[MAP](...args);
     }
-    /** @template T @param {() => Promise<T>} ask @returns {Promise<T>} */
-    const answered = ask=>(behind() ? new Promise((resolve, reject)=>keep({
-        run: ()=>void ask().then(resolve, reject) })) : ask());
+    /** What a promise of the device's is asked for later. @param {() => Promise<any>} ask */
+    const answered = ask=>new Promise((resolve, reject)=>keep({
+        run: ()=>void ask().then(resolve, reject) }));
+    /** @param {any} buffer @param {any[]} args */
+    const mappedLater = (buffer, args)=>{
+        figures.reads++;
+        return answered(()=>buffer[MAP](...args));
+    };
     device.createBuffer = (/** @type {any} */ descriptor)=>{
         const buffer = destroyedInOrder(own.createBuffer(descriptor));
         if ((descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0)
@@ -354,6 +390,7 @@ export function latePipelines(device, options = NOTHING_ASKED){
             device[name] = (/** @type {any} */ descriptor)=>destroyedInOrder(create(descriptor));
         }
     }
+    const submitted = (/** @type {any[]} */ list)=>own.submit(encoded(list));
     queue.submit = (/** @type {any[]} */ list)=>{
         /** @type {Set<StandIn> | null} */
         let needs = null;
@@ -371,28 +408,21 @@ export function latePipelines(device, options = NOTHING_ASKED){
         }
         if (needs === null && !behind())
         {
-            own.submit(ours ? encoded(list) : list);
+            ours ? submitted(list) : own.submit(list);
             return;
         }
-        const all = list.slice();
-        keep({ needs, run: ()=>own.submit(encoded(all)) });
+        keep({ needs, run: submitted, of: list.slice() });
     };
     const writeBuffer = queue.writeBuffer.bind(queue);
     queue.writeBuffer = (/** @type {any} */ buffer, /** @type {number} */ at,
         /** @type {any} */ data, /** @type {number} */ from = 0,
         /** @type {number | undefined} */ count = undefined)=>
+        (behind() ? writeLater : writeBuffer)(buffer, at, data, from, count);
+    const writeLater = (/** @type {any} */ buffer, /** @type {number} */ at,
+        /** @type {any} */ data, /** @type {number} */ from, /** @type {number | undefined} */ count)=>
     {
-        if (!behind())
-        {
-            writeBuffer(buffer, at, data, from, count);
-            return;
-        }
         const unit = data.BYTES_PER_ELEMENT ?? 1;
         const length = count === undefined ? data.byteLength - from * unit : count * unit;
-        if (length === 0)
-        {
-            return;
-        }
         const { into, at: lies, room } = roomFor(length);
         room.set(new Uint8Array(data.buffer ?? data, (data.byteOffset ?? 0) + from * unit, length));
         keep({ copy: { piece: into, bytes: length, into: (encoder, held)=>
@@ -401,15 +431,12 @@ export function latePipelines(device, options = NOTHING_ASKED){
     const writeTexture = queue.writeTexture?.bind(queue);
     queue.writeTexture = (/** @type {any} */ to, /** @type {any} */ data, /** @type {any} */ layout,
         /** @type {any} */ size)=>
+        (behind() ? texelsLater : writeTexture)(to, data, layout, size);
+    const texelsLater = (/** @type {any} */ to, /** @type {any} */ data, /** @type {any} */ layout,
+        /** @type {any} */ size)=>
     {
-        if (!behind())
-        {
-            writeTexture(to, data, layout, size);
-            return;
-        }
-        const extent = Array.isArray(size) ? size
-            : [size.width, size.height, size.depthOrArrayLayers];
-        const [rows, layers] = [rowsOf(to.texture, extent[1] ?? 1), extent[2] ?? 1];
+        const rows = rowsOf(to.texture, size.height ?? size[1] ?? 1);
+        const layers = size.depthOrArrayLayers ?? size[2] ?? 1;
         const bytes = new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength)
             .subarray(layout.offset ?? 0);
         const pitch = layout.bytesPerRow ?? bytes.length;
@@ -424,7 +451,7 @@ export function latePipelines(device, options = NOTHING_ASKED){
                 room.set(bytes.subarray(start, start + pitch), (layer * rows + row) * wide);
             }
         }
-        const [place, whole] = [placeOf(to), sizeOf(size)];
+        const place = placeOf(to), whole = sizeOf(size);
         keep({ copy: { piece: into, bytes: room.length, into: (encoder, held)=>
             encoder.copyBufferToTexture({ buffer: held, offset: lies, bytesPerRow: wide,
                 rowsPerImage: rows }, place, whole) } });
@@ -441,12 +468,11 @@ export function latePipelines(device, options = NOTHING_ASKED){
     const workDone = queue.onSubmittedWorkDone?.bind(queue);
     if (workDone)
     {
-        queue.onSubmittedWorkDone = ()=>answered(workDone);
+        queue.onSubmittedWorkDone = ()=>(behind() ? answered(workDone) : workDone());
     }
 
     /** The queue as it is at this moment, for who shows what is drawn by now. */
-    device.directQueue = { submit: (/** @type {any[]} */ list)=>own.submit(encoded(list)),
-        writeBuffer, writeTexture };
+    device.directQueue = { submit: submitted, writeBuffer, writeTexture };
 
     return {
         /** What goes by the queue's order without being a call of it: now, or behind what is kept. */
@@ -476,7 +502,8 @@ export function latePipelines(device, options = NOTHING_ASKED){
         /** Nothing is waited for from here on. */
         close(){
             settle();
-            closed = true;
+            soon = makeNow;
+            failed = null;
         },
     };
 }

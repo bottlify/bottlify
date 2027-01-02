@@ -1401,6 +1401,7 @@
   "core/src/layers/graphics/webgpu/internal/uploads.js",
   "core/src/layers/graphics/webgpu/internal/vertexformat.js",
   "core/src/layers/graphics/webgpu/internal/viewport.js",
+  "core/src/layers/graphics/webgpu/late-pipelines.js",
   "core/src/layers/graphics/webgpu/ledger.js",
   "core/src/layers/graphics/webgpu/loss.js",
   "core/src/layers/graphics/webgpu/ready-pipelines.js"
