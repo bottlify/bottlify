@@ -55,6 +55,9 @@
   shader of `vs_2_sw` or `vs_3_sw` that reads past c2047 is not drawn, a loss said. Every other
   kind of shader the Direct3D 8 and 9 specifications allow is taken, versions 1.0 to 3.0
   (`npm run cdp:kinds`).
+- What a program writes into a Direct3D 8 or 9 buffer past the range it locked is not drawn, where
+  Windows draws it: of a buffer that is neither managed nor dynamic the locked range alone goes to
+  the GPU. Of a dynamic one a draw reads what it reaches, as on Windows.
 - D3DX 10 and 11 read DDS (classic and DX10), BMP, PNG, JPEG, GIF and TIFF (strips, plain,
   LZW or PackBits); a JPEG XR file is refused with `E_FAIL`, as some Windows installs refuse it.
   BC6H and BC7 files are loaded as they are: a size or format asked of them that their file does
