@@ -4487,6 +4487,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/d3d9-beside-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program that draws on a thread held to another executor while its first thread has the engine at the same device by UpdateTexture, for how often a setter leaves for the engine because of the device's lock",
+   "command": "besideProgram({ frames, draws }) (imported by modules/core/src/device-lock.itest.js)",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/direct3d-two-threads-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
