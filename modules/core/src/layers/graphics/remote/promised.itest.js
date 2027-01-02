@@ -65,8 +65,8 @@ async function bench(features, eleven){
     const gpu = createFakeDevice({ features });
     /** @type {string[]} */
     let lost = [];
-    const divergence = (/** @type {string} */ _api, /** @type {string} */ detail,
-        /** @type {string | undefined} */ kind)=>{
+    /** @param {string} _api @param {string} detail @param {string} [kind] */
+    const divergence = (_api, detail, kind)=>{
         // What reads zeros in place of the program's bytes is no less a loss.
         (kind === 'loss' || /zeros|empty texture/.test(detail)) && lost.push(detail);
     };
