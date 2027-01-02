@@ -1815,6 +1815,11 @@ export function lower(module, entry, profile, options = {}){
             /** @type {Jumps} */
             const loop = { id, isSwitch: false, end: {}, path, broke: null, brokeEnv: null,
                 skipped: null, skippedEnv: null, carried };
+            // Where the code does not run no break is reached, so the loop is not entered.
+            if (path)
+            {
+                b.control('ifc', [path, b.num(0)], { cmp: 'ne' });
+            }
             b.control('rep', [b.num(255)]);
             const test = s.test ? [{ kind: 'exitUnless', test: s.test, pos: s.pos }] : [];
             const cont = { kind: 'mark', what: 'cont', id };
@@ -1831,6 +1836,10 @@ export function lower(module, entry, profile, options = {}){
                     assignValue(into, /** @type {Value} */ (st.env.get(key)));
                 }
                 b.control('endrep');
+                if (path)
+                {
+                    b.control('endif');
+                }
                 st.env = new Map(before);
                 for (const [key, into] of carried)
                 {
