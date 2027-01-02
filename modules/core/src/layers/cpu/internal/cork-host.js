@@ -254,6 +254,11 @@ const faultFrame = (opened, frame)=>opened.fault(frame);
 const pinCounted = (opened, frame, count)=>opened.pinFrames(frame, count);
 /** @param {import('@bottlify/cellar').Frames} opened @param {number} first @param {number} end */
 const mapRun = (opened, first, end)=>opened.map(first * 0x10000, (end - first) * 0x10000);
+/** A map whose pages come at their first access (Cellar's). */
+const AT_TOUCH = Object.freeze({ deferred: true });
+/** @param {import('@bottlify/cellar').Frames} opened @param {number} first @param {number} end */
+const mapAtTouch = (opened, first, end)=>opened.map(first * 0x10000, (end - first) * 0x10000,
+    AT_TOUCH);
 /** How a thread's stack is backed: what its code reaches by one delta is as long as its row
  * (`nameStack`), so it takes one never touched before the pieces a program gave back. */
 const IN_A_ROW = Object.freeze({ row: /** @type {const} */ (true) });
@@ -2195,6 +2200,16 @@ export function createCorkHost(config){
     const counts = (caller = 'other')=>callers[caller] ??= [0, 0];
     const callerTotals = ()=>Object.fromEntries(Object.entries(callers)
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
+    /**
+     * What a program commits for itself, by the caller's name: a VirtualAlloc, a heap's large
+     * block. As on Windows, a page of it is there once it is touched - where code reads the
+     * frame table, which a home's plain accesses do not, and where others' pages can go to the
+     * disk for it: with no page file whoever asked first would have the page promised here.
+     * Asked for alone (`pagesAtTouch`): a disk that takes less than it promised leaves such a page
+     * with none to come (`past-ram.itest.js`), and what the touches cost a game is not measured.
+     */
+    const COMMITS = new Set(corkConfig?.pagesAtTouch === true && spaceRun === null
+        && config.pageFile ? ['virtual', 'heap large'] : []);
     /** `map` of frames asked for again as room is made (`roomFor`).
      * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
      * @param {number} wanted @param {typeof mapRun} map */
@@ -2327,7 +2342,8 @@ export function createCorkHost(config){
             high = frame + 1;
             wanted++;
         }
-        const map = caller === 'stack' ? mapRow : mapRun;
+        const map = caller === 'stack' ? mapRow
+            : COMMITS.has(caller ?? '') ? mapAtTouch : mapRun;
         if (wanted === 0)
         {
             return true;
@@ -7886,6 +7902,8 @@ export function createCorkHost(config){
             + ` r${one.retired} t${one.traps}${one.halted ? ' H' : ''}`),
         hostWrites: ()=>totals[WRITES],
         hostWrittenBytes: ()=>totals[WRITTEN_BYTES],
+        /** Frames this thread put out and had straight back since it was last taken. */
+        takePagesBack: ()=>standing.takeBack(),
         compiledModules: ()=>runtime.counters().modules,
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.

@@ -1647,7 +1647,11 @@ export function describeFrames(runs, backing){
             // by another thread first; one of these is behind an access violation.
             + ` faults: real ${backing.realFaults}, later ${backing.later}, brought back`
             + ` ${backing.pagesIn + backing.touched + backing.cancelled}, timed out`
-            + ` ${backing.waitTimedOut}, failed ${backing.restoreFailed + backing.fillFailed}`;
+            + ` ${backing.waitTimedOut}, failed ${backing.restoreFailed + backing.fillFailed};`
+            // Put out and read back by one thread within a second: many, and the process has not
+            // the pages its steps need beside the others.
+            + ` straight back ${backing.cameStraightBack ?? 'not counted'},`
+            + ` ${backing.cameBackMost ?? 'not counted'} in a second at the most`;
     const callers = backing?.callers
         ? Object.entries(/** @type {Record<string, number[]>} */ (backing.callers))
             .map(([name, counts])=>`${name} ${counts.join('/')}`).join(', ') || 'none'

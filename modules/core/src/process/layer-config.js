@@ -102,6 +102,8 @@ export async function layerConfig(deps){
         // thrown its code away, and nothing else in the frame says so.
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
         {
+            const back = cpu().takePagesBack();
+            back > 0 && journal().note('pagesBack', back);
             journal().note('instructions',
                 cpu().instructionCount() - retiredAtFrameStart.value);
             journal().note('interpreted',
