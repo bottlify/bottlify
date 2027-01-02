@@ -4152,7 +4152,7 @@ export function createWin32Module(){
              *
              * @param {string} library @param {string} name @param {any} thread
              */
-            const routine = (library, name, thread)=>{
+            const libraryRoutine = (library, name, thread)=>{
                 const key = `${library}!${name}`;
                 const known = routines.get(key) ?? findRoutine(library, name, thread);
                 routines.set(key, known);
@@ -4196,9 +4196,10 @@ export function createWin32Module(){
                 ...D3DX10_VERSIONS.map(version=>[`d3dx10_${version}.dll`, (/** @type {any} */ code)=>
                     ({ ...Object.fromEntries(Object.entries(d3dx9Of(code))
                         .filter(([name])=>D3DX10_SHARED.test(name))),
-                    ...code.createD3dx10Functions({ ...d3dxHost, routine }, version) })]),
+                    ...code.createD3dx10Functions({ ...d3dxHost, routine: libraryRoutine },
+                        version) })]),
                 ...D3DX11_VERSIONS.map(version=>[`d3dx11_${version}.dll`, (/** @type {any} */ code)=>
-                    code.createD3dx11Functions({ ...d3dxHost, routine }, version)]),
+                    code.createD3dx11Functions({ ...d3dxHost, routine: libraryRoutine }, version)]),
             ]);
             defineAll({
                 'KERNEL32.dll': ()=>({
