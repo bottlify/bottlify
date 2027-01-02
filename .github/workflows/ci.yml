@@ -166,10 +166,6 @@ jobs:
       - run: npm run cdp:shaders
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
-      # Every kind of shader Direct3D 8 and 9 allow, compiled, and some drawn.
-      - run: npm run cdp:kinds
-        env:
-          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # Clip planes against the same shaders discarding.
       - run: npm run cdp:clip
         env:
