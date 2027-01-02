@@ -40,7 +40,6 @@ const { R8G8B8A8_UNORM, R32_UINT, R32_FLOAT, R32_TYPELESS, R16_FLOAT, R16_UNORM,
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
     InstanceDataStepRate: 0 }));
-const BOX = { left: 0, top: 0, front: 0, right: 4, bottom: 4, back: 1 };
 
 /** Reads a constant where a vertex buffer may be bound. */
 const constantVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
@@ -159,15 +158,6 @@ const PROGRAMS = {
     'a volume of compressed blocks': world=>{
         world.texture(BC1_UNORM, SHADER_RESOURCE, { Depth: 4 });
     },
-    'a write into a buffer that begins inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, left: 2, right: 6, bottom: 1 },
-        new Uint8Array(4), 0, 0),
-    'a write into a buffer that ends inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, right: 3, bottom: 1 }, new Uint8Array(3), 0,
-        0),
-    'a copy between buffers that begins or ends inside a word': world=>
-        world.device.CopySubresourceRegion(world.buffer(64, VERTEX_BUFFER), 0, 2, 0, 0,
-            world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, bottom: 1 }),
     'constants copied from what only the GPU has': world=>world.device.CopyResource(
         world.buffer(64, CONSTANT_BUFFER), world.buffer(64, VERTEX_BUFFER)),
     'constants copied from what is on its way back from the GPU': world=>

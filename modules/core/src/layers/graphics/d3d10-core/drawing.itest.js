@@ -534,7 +534,7 @@ function callsOf(dice, world, update, store, both){
     const stageBytes = ()=>{
         const { stagedBytes: staged } = world;
         const inward = once(2);
-        const [vertices, grain] = [world.vertices[roll(4)], inward ? 1 : 4];
+        const [vertices, grain] = [world.vertices[roll(4)], pick([1, 4])];
         const start = grain * roll(160 / grain);
         const box = { left: start, right: start + grain * (1 + roll(40 / grain)), top: 0,
             bottom: 1, front: 0, back: 1 };
@@ -562,9 +562,12 @@ function callsOf(dice, world, update, store, both){
     const filter = ()=>{
         const [colour, four] = [world.imageOf('colour'), world.imageOf('four')];
         const [from, to] = [roll(4), roll(4)];
-        const [start, length] = [4 * roll(200), 4 * (1 + roll(50))];
+        // Any bytes, or whole words; and to the end of one alone.
+        const grain = pick([1, 4]);
+        const [start, length] = [grain * roll(800 / grain), once(4) ? 1024
+            : grain * (1 + roll(200 / grain))];
         const view = world.views[VIEWS.findIndex(({ of })=>of === 'made levels') + roll(2)];
-        const offset = 4 * roll(9);
+        const offset = grain * roll(36 / grain);
         const box = { left: start, right: start + length, top: 0, bottom: 1, front: 0, back: 1 };
         /** @type {((side: Side) => void)[]} */
         const ways = [side=>side.mips(view),
@@ -572,8 +575,8 @@ function callsOf(dice, world, update, store, both){
             side=>side.copyAll(world.imageOf('cast').number, colour.number)];
         if (from !== to)
         {
-            ways.push(side=>side.copy(world.vertices[to], 0, [offset, 0, 0], world.vertices[from],
-                0, box));
+            ways.push(side=>side.copy(world.vertices[to], 0, [offset, 0, 0],
+                world.vertices[from], 0, box));
         }
         return both(pick(ways));
     };
@@ -662,7 +665,9 @@ function callsOf(dice, world, update, store, both){
         },
         ()=>{
             const size = once(3) ? 1024 : 4 * (1 + roll(32));
-            update(world.vertices[roll(4)], size === 1024 ? 0 : 4 * roll(128), world.bytes(size));
+            size === 1024 || once(2) ? update(world.vertices[roll(4)], size === 1024 ? 0
+                : 4 * roll(128), world.bytes(size))
+                : update(world.vertices[roll(4)], roll(900), world.bytes(1 + roll(140)));
             return [];
         },
         ()=>{

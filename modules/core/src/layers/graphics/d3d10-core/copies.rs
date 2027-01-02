@@ -11,6 +11,7 @@ use crate::device::{Device, Held};
 use crate::objects::{Object, Range};
 use crate::returns::What;
 use crate::said::{cannot, lacks};
+use crate::passes::{Given, BYTES};
 use crate::staged::{Bytes, From, Landing, Lines, Staged};
 use crate::table::*;
 use crate::texels::Made;
@@ -100,18 +101,9 @@ impl Device {
         }
         // A queue takes whole words. Past a buffer's end there is nobody's byte.
         let ends = offset + count == buffer.size;
-        if count % 4 != 0 && !ends {
-            lacks(&format!("a write into a buffer that ends inside a word; {count} bytes at {offset} of {}",
-                buffer.size));
-            return;
-        }
-        if offset % 4 != 0 {
-            lacks(&format!("a write into a buffer that begins inside a word; {count} bytes at {offset} \
-                of {}", buffer.size));
-            return;
-        }
+        let whole = offset % 4 == 0 && (count % 4 == 0 || ends);
         // A draw of the frame reads it as it was.
-        let after = !ahead && self.frame.holds(buffer.touched);
+        let after = !whole || !ahead && self.frame.holds(buffer.touched);
         let anew = after && offset == 0 && ends;
         if anew {
             self.frame.rest(buffer.gpu, buffer.room);
@@ -121,15 +113,20 @@ impl Device {
             self.rename_indices(number);
         }
         let Object::Buffer(buffer) = &self.objects[number as usize].object else { return };
+        let gpu = buffer.gpu;
         for at in (0..count).step_by(PIECE as usize) {
             let part = PIECE.min(count - at);
             self.taken.clear();
             self.taken.resize(part.next_multiple_of(4) as usize, 0);
             bytes.read(at, &mut self.taken[..part as usize]);
-            if after && !anew {
-                self.frame.write_after(buffer.gpu, offset + at, &self.taken);
+            if !whole {
+                let staged = self.frame.stage(&self.taken);
+                self.merge(staged, (gpu, offset + at), part);
+                self.touch(number);
+            } else if after && !anew {
+                self.frame.write_after(gpu, offset + at, &self.taken);
             } else {
-                write_buffer(buffer.gpu, offset + at, &self.taken);
+                write_buffer(gpu, offset + at, &self.taken);
             }
         }
     }
@@ -376,19 +373,33 @@ impl Device {
                 to {offset} of {}", source.size, buffer.size));
             return;
         }
-        // A copy is of whole words. Past both ends there is nobody's byte.
-        let ends = left + bytes == source.size && offset + bytes == buffer.size;
-        if (left | offset) % 4 != 0 || (bytes % 4 != 0 && !ends) {
-            lacks(&format!("a copy between buffers that begins or ends inside a word; {bytes} bytes \
-                at {left} of {} to {offset} of {}", source.size, buffer.size));
-            return;
-        }
+        // Past a buffer's end there is nobody's byte.
+        let ends = offset + bytes == buffer.size;
+        let whole = (left | offset) % 4 == 0 && (bytes % 4 == 0 || ends);
         let source = (source.gpu, left);
         self.touch(from);
         self.rename_indices(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
         buffer.touched = self.frame.number;
-        self.frame.copy_part(source, (buffer.gpu, offset), bytes.next_multiple_of(4));
+        let into = (buffer.gpu, offset);
+        if whole {
+            self.frame.copy_part(source, into, bytes.next_multiple_of(4));
+        } else {
+            self.merge(source, into, bytes);
+        }
+    }
+    /// Any bytes of one buffer into another, after what was drawn, and none beside them: a GPU
+    /// copies whole words alone.
+    fn merge(&mut self, from: (Number, u32), to: (Number, u32), bytes: u32) {
+        const RUN: u32 = 65535 * 64;
+        let key = self.fixed_pass(&[BYTES], &[Given::Read, Given::Written, Given::Words], || {
+            include_str!("helpers/copyBytes.wgsl").into()
+        });
+        let words = (to.1 % 4 + bytes).div_ceil(4);
+        for first in (0..words).step_by(RUN as usize) {
+            self.pass(&key, 0, &[from.0, to.0], &[from.1, to.1, bytes, first],
+                RUN.min(words - first).div_ceil(64));
+        }
     }
 
     /// The levels below a view's first, each out of the one above.
@@ -531,14 +542,14 @@ impl Device {
                 {offset} of {}", lines.row, buffer.size));
             return;
         }
-        let ends = offset + lines.row == buffer.size;
-        if offset % 4 != 0 || (lines.row % 4 != 0 && !ends) {
-            lacks(&format!("a copy between buffers that begins or ends inside a word; {} bytes to \
-                {offset} of {}", lines.row, buffer.size));
-            return;
-        }
+        let (into, ends) = ((buffer.gpu, offset), offset + lines.row == buffer.size);
         buffer.touched = self.frame.number;
-        self.frame.fill_buffer(lines, buffer.gpu, offset);
+        let staged = self.frame.fill(lines);
+        if offset % 4 == 0 && (lines.row % 4 == 0 || ends) {
+            self.frame.copy_part(staged, into, lines.row.next_multiple_of(4));
+        } else {
+            self.merge(staged, into, lines.row);
+        }
     }
     /// The same of texels into a part of a texture.
     fn fill_texels(&mut self, from: u32, lines: Lines, to: u32, part: &Part) {

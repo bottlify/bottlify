@@ -100,6 +100,22 @@ const samplerOf = given=>Object.entries(SAMPLER).map(([name, none])=>{
     return typeof value === 'number' ? Math.fround(value) : value;
 }).join(',');
 
+/** Whether a compute pass is the core's copy of bytes that are no whole words. @param {any} call */
+const copiesBytes = ({ pipeline })=>pipeline.descriptor.compute.module.descriptor.code
+    .includes('fn copyBytes(');
+/** What that does, which a device that runs no shader leaves undone: as many as its groups reach.
+ * @param {any} call @param {(buffer: any) => Uint8Array} bytesOf */
+function copyBytes({ bound: [{ resolved }], grid: [groups] }, bytesOf){
+    const [from, to, told] = [0, 1, 2].map(at=>resolved.find(
+        (/** @type {any} */ { binding })=>binding === at));
+    const words = bytesOf(told.buffer).slice(told.offset, told.offset + 16);
+    const [left, offset, count, run] = new Uint32Array(words.buffer);
+    const first = Math.max(offset, ((offset >>> 2) + run) * 4);
+    const last = Math.min(offset + count, ((offset >>> 2) + run + groups * 64) * 4);
+    bytesOf(to.buffer).set(bytesOf(from.buffer).slice(left + first - offset, left + last - offset),
+        first);
+}
+
 /**
  * Says what is drawn from now on.
  *
@@ -125,6 +141,18 @@ export function watchDraws(gpu, nameOf){
             encoders.set(pass, encoder);
             // What its draws sample is there as it begins: no copy is made within a pass.
             encoder.deferred.push(()=>sampled.get(pass)?.forEach(fill=>fill()));
+            return pass;
+        };
+        const compute = encoder.beginComputePass;
+        encoder.beginComputePass = (/** @type {any} */ asked)=>{
+            const pass = compute(asked);
+            const dispatch = pass.dispatchWorkgroups;
+            pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
+                dispatch(...grid);
+                const call = gpu.calls.at(-1);
+                copiesBytes(call) && encoder.deferred.push(()=>
+                    copyBytes(call, buffer=>buffer.bytes));
+            };
             return pass;
         };
         return encoder;
@@ -349,6 +377,13 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
                 break;
             }
             case 'dispatchWorkgroups':
+                if (copiesBytes(call))
+                {
+                    made.delete(call.bound[0].resolved.find(
+                        (/** @type {any} */ { binding })=>binding === 1).buffer);
+                    copyBytes(call, bytesOf);
+                    break;
+                }
                 said.push(passOf(call));
                 break;
             case 'setPipeline':
