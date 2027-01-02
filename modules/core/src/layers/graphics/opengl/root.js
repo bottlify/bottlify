@@ -291,6 +291,7 @@ export function createOpenglRoot(services){
         },
 
         /** How the lists named by a run's records came out (`RunMarks`). */
+        // cold: a report or a test asks.
         namedLists: ()=>({ ...named }),
         // The other side lacks one of the lists.
         unkept: ()=>keep?.doubt(),
