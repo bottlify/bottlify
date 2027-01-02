@@ -49,7 +49,11 @@ const writtenAt = turn=>(turn & 0x3fffffff) + 1;
 const COUNTED = 0x7fffffff;
 /** How long a place claimed is waited for before its executor is taken for gone, ms. */
 const GONE_MS = 1000;
-export const POST_WORDS = ENTRY + ENTRIES * WIDTH;
+/** Past the entries: how often a thread of any executor slept there by itself, and how long in all,
+ * in tenths of a ms. */
+const SLEEPS = ENTRY + ENTRIES * WIDTH;
+const SLEPT = SLEEPS + 1;
+export const POST_WORDS = SLEPT + 1;
 /** Where the word is, past the handles', that says something is posted. */
 export const FLAG = 0x4000 * 4;
 
@@ -119,6 +123,27 @@ export function openPosts(placed){
             }
             return -1;
         },
+        /** A thread slept through a wait, trap `id`, for so long. @param {number} id
+         * @param {number} ms @param {boolean} through  the process was not asked for the rest */
+        slept(id, ms, through){
+            Atomics.add(view, SLEEPS, 1);
+            Atomics.add(view, SLEPT, Math.round(ms * 10));
+            if (!through)
+            {
+                return;
+            }
+            for (let at = CALLS; at < ENTRY; at += ROW)
+            {
+                if (view[at + KEY] === id + 1)
+                {
+                    Atomics.add(view, at + DONE, 1);
+                    return;
+                }
+            }
+        },
+        /** How often and for how many ms threads slept so. */
+        // cold: for a report.
+        sleeps: ()=>({ count: view[SLEEPS], ms: (view[SLEPT] >>> 0) / 10 }),
         /** How many of each were answered by an executor. */
         // cold: for a report.
         answered(){

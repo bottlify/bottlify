@@ -559,9 +559,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const handed = sleepEnds(ring, sleeper);
         const slept = performance.now() - sleep[1];
         words.add(Word.SLEPT, Math.round(slept * 1000));
+        const through = handed !== 0 || slept >= lasts;
         spent.sleeps++;
         spent.sleptMs += slept;
-        if (handed !== 0 || slept >= lasts)
+        posts?.slept(words.view[Word.TRAP], slept, through);
+        if (through)
         {
             const answer = handed !== 0 ? handed - 1 : WAIT_TIMEOUT;
             spent.sleptThrough++;

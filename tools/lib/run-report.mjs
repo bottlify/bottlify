@@ -528,7 +528,8 @@ const describeSpent = spent=>{
     return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
         + ` ${seconds(spent?.answerWaitMs)},`
         + ` ${spent?.inChainYields ?? 'not measured'} turns of its queue`
-        + ` ${seconds(spent?.inChainYieldMs)}),`
+        + ` ${seconds(spent?.inChainYieldMs)},`
+        + ` ${spent?.sleeps ?? 'not measured'} sleeps by itself ${seconds(spent?.sleptMs)}),`
         + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
 };
 

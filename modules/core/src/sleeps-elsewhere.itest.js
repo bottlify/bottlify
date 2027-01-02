@@ -229,6 +229,12 @@ const spentOf = async app=>{
         const row = metrics.executors.find((/** @type {any} */ one)=>one.index === 1);
         if (row?.spent)
         {
+            // The process counts the same for its report, whether or not the executor is there.
+            const { wait, waitSet } = metrics.answeredByExecutors ?? { wait: 0, waitSet: 0 };
+            assert.equal(metrics.sleepsByExecutors, row.spent.sleeps);
+            assert.equal(wait + waitSet, row.spent.sleptThrough);
+            assert.ok(Math.abs(metrics.sleptByExecutorsMs - row.spent.sleptMs)
+                <= 1 + row.spent.sleeps / 20);
             return row.spent;
         }
         await new Promise(resolve=>setTimeout(resolve, 20));
