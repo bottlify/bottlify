@@ -719,9 +719,8 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 fn(state, first, count, copy ? view.byteOffset : 0);
             };
-        /** Where the names are put, as many as are made at once. @param {number} count */
-        const wordsFor = count=>(grow(count > MOST_NAMES ? 0 : count * 4),
-        input.byteOffset);
+        /** Where the names are put, as many as are made at once. @param {number} n */
+        const wordsFor = n=>(grow(n > MOST_NAMES ? 0 : n * 4), input.byteOffset);
         /** @param {number} count */
         function samplerNames(count){
             const address = wordsFor(count);
