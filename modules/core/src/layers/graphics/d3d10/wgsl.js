@@ -160,6 +160,8 @@ function channels(word, bits, count, signed){
 export const PACKED_TEXELS = (()=>{
     const f = 'bitcast<vec4<f32>>(v)';
     const one = '0x3f800000u';
+    // What is no number is nought, where a card's own clamp takes it for the least.
+    const number = `select(vec4<f32>(0.0), ${f}, ${f} == ${f})`;
     /** Floats' bits of four f32 expressions. @param {string[]} parts */
     const floats = parts=>`bitcast<vec4<u32>>(vec4<f32>(${parts.join(', ')}))`;
     /** @param {number} max @param {number} bits @param {number} count */
@@ -189,7 +191,7 @@ export const PACKED_TEXELS = (()=>{
             `vec4<u32>(unpackedUf(b & 0x7ffu, 6u), unpackedUf((b >> 11u) & 0x7ffu, 6u),`
                 + ` unpackedUf(b >> 22u, 5u), ${one})`]),
         rgb10a2unorm: entry(4, [
-            `dot(vec4<u32>(round(clamp(select(${f}, vec4<f32>(0.0), ${f} != ${f}),`
+            `dot(vec4<u32>(round(clamp(${number},`
                 + ' vec4<f32>(0.0), vec4<f32>(1.0)) * vec4<f32>(1023.0, 1023.0, 1023.0, 3.0))),'
                 + ' vec4<u32>(1u, 1024u, 1048576u, 1073741824u))',
             floats([channels('b', 10, 3, false), normalized('f32(b >> 30u)', 2)])]),
@@ -201,7 +203,7 @@ export const PACKED_TEXELS = (()=>{
             `vec4<u32>(bitcast<vec2<u32>>(unpack2x16float(b)), 0u, ${one})`]),
         rg16unorm: entry(4, [`pack2x16unorm(${f}.xy)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 16, 2, false)}), 0u, ${one})`]),
-        rg16snorm: entry(4, [`pack2x16snorm(${f}.xy)`,
+        rg16snorm: entry(4, [`pack2x16snorm(${number}.xy)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 16, 2, true)}), 0u, ${one})`]),
         rg16uint: entry(4, uints(0xffff, 16, 2)),
         rg16sint: entry(4, sints(16, 2)),
@@ -209,19 +211,19 @@ export const PACKED_TEXELS = (()=>{
             `vec4<u32>(bitcast<u32>(unpack2x16float(b).x), 0u, 0u, ${one})`]),
         r16unorm: entry(2, [`(pack2x16unorm(vec2<f32>(${f}.x, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 16, 1, false)}), 0u, 0u, ${one})`]),
-        r16snorm: entry(2, [`(pack2x16snorm(vec2<f32>(${f}.x, 0.0)) & 0xffffu)`,
+        r16snorm: entry(2, [`(pack2x16snorm(vec2<f32>(${number}.x, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 16, 1, true)}), 0u, 0u, ${one})`]),
         r16uint: entry(2, uints(0xffff, 16, 1)),
         r16sint: entry(2, sints(16, 1)),
         rg8unorm: entry(2, [`(pack4x8unorm(vec4<f32>(${f}.xy, 0.0, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 8, 2, false)}), 0u, ${one})`]),
-        rg8snorm: entry(2, [`(pack4x8snorm(vec4<f32>(${f}.xy, 0.0, 0.0)) & 0xffffu)`,
+        rg8snorm: entry(2, [`(pack4x8snorm(vec4<f32>(${number}.xy, 0.0, 0.0)) & 0xffffu)`,
             `vec4<u32>(bitcast<vec2<u32>>(${channels('b', 8, 2, true)}), 0u, ${one})`]),
         rg8uint: entry(2, uints(0xff, 8, 2)),
         rg8sint: entry(2, sints(8, 2)),
         r8unorm: entry(1, [`(pack4x8unorm(vec4<f32>(${f}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 8, 1, false)}), 0u, 0u, ${one})`]),
-        r8snorm: entry(1, [`(pack4x8snorm(vec4<f32>(${f}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
+        r8snorm: entry(1, [`(pack4x8snorm(vec4<f32>(${number}.x, 0.0, 0.0, 0.0)) & 0xffu)`,
             `vec4<u32>(bitcast<u32>(${channels('b', 8, 1, true)}), 0u, 0u, ${one})`]),
         r8uint: entry(1, uints(0xff, 8, 1)),
         r8sint: entry(1, sints(8, 1)),
@@ -278,27 +280,44 @@ const UNSIGNED_FLOAT_WGSL = [
  */
 const STORE_ELEMENT = (()=>{
     const F = DXGI_FORMAT;
+    const f = 'bitcast<vec4<f32>>(v)', i = 'bitcast<vec4<i32>>(v)';
+    const number = `select(vec4<f32>(0.0), ${f}, ${f} == ${f})`;
+    /** Integers held to a channel's range. @param {number} bits */
+    const uints = bits=>`min(v, ${REG}(${2 ** bits - 1}u))`;
+    /** @param {number} bits */
+    const sints = bits=>`(bitcast<${REG}>(clamp(${i}, vec4<i32>(${-(2 ** (bits - 1))}),`
+        + ` vec4<i32>(${2 ** (bits - 1) - 1}))) & ${REG}(${2 ** bits - 1}u))`;
+    /** @param {string} held */
+    const bytes = held=>`${REG}(dot(${held}, ${REG}(1u, 256u, 65536u, 16777216u)), 0u, 0u, 0u)`;
+    /** @param {string} held */
+    const pairs = held=>`${REG}(${held}.xz | (${held}.yw << vec2<u32>(16u)), 0u, 0u)`;
     /** @type {[number[], string, number][]} */
     const cases = [
-        [[F.R32G32B32A32_FLOAT, F.R32G32B32A32_UINT, F.R32G32B32A32_SINT], 'v', 4],
         [[F.R32G32B32_FLOAT, F.R32G32B32_UINT, F.R32G32B32_SINT], 'v', 3],
         [[F.R32G32_FLOAT, F.R32G32_UINT, F.R32G32_SINT], 'v', 2],
         [[F.R32_FLOAT, F.R32_UINT, F.R32_SINT], 'v', 1],
-        [[F.R8G8B8A8_UNORM], `${REG}(pack4x8unorm(bitcast<vec4<f32>>(v)), 0u, 0u, 0u)`, 1],
-        [[F.R8G8B8A8_SNORM], `${REG}(pack4x8snorm(bitcast<vec4<f32>>(v)), 0u, 0u, 0u)`, 1],
-        [[F.R8G8B8A8_UINT, F.R8G8B8A8_SINT], `${REG}(dot(v & ${REG}(0xffu), `
-            + `${REG}(1u, 256u, 65536u, 16777216u)), 0u, 0u, 0u)`, 1],
-        [[F.R16G16B16A16_FLOAT], `${REG}(pack2x16float(bitcast<vec4<f32>>(v).xy), `
-            + 'pack2x16float(bitcast<vec4<f32>>(v).zw), 0u, 0u)', 2],
-        [[F.R16G16B16A16_UINT, F.R16G16B16A16_SINT], `${REG}((v.x & 0xffffu) | (v.y << 16u), `
-            + '(v.z & 0xffffu) | (v.w << 16u), 0u, 0u)', 2],
-        [[F.R16G16_FLOAT], `${REG}(pack2x16float(bitcast<vec4<f32>>(v).xy), 0u, 0u, 0u)`, 1],
-        [[F.R16G16_UINT, F.R16G16_SINT], `${REG}((v.x & 0xffffu) | (v.y << 16u), 0u, 0u, 0u)`,
-            1],
+        [[F.R8G8B8A8_UNORM], `${REG}(pack4x8unorm(${f}), 0u, 0u, 0u)`, 1],
+        [[F.R8G8B8A8_SNORM], `${REG}(pack4x8snorm(${number}), 0u, 0u, 0u)`, 1],
+        [[F.R8G8B8A8_UINT], bytes(uints(8)), 1],
+        [[F.R8G8B8A8_SINT], bytes(sints(8)), 1],
+        [[F.R16G16B16A16_FLOAT],
+            `${REG}(pack2x16float(${f}.xy), pack2x16float(${f}.zw), 0u, 0u)`, 2],
+        [[F.R16G16B16A16_UNORM],
+            `${REG}(pack2x16unorm(${f}.xy), pack2x16unorm(${f}.zw), 0u, 0u)`, 2],
+        [[F.R16G16B16A16_SNORM],
+            `${REG}(pack2x16snorm(${number}.xy), pack2x16snorm(${number}.zw), 0u, 0u)`, 2],
+        [[F.R16G16B16A16_UINT], pairs(uints(16)), 2],
+        [[F.R16G16B16A16_SINT], pairs(sints(16)), 2],
+        [[F.R16G16_FLOAT], `${REG}(pack2x16float(${f}.xy), 0u, 0u, 0u)`, 1],
+        [[F.R16G16_UINT], pairs(uints(16)), 1],
+        [[F.R16G16_SINT], pairs(sints(16)), 1],
     ];
+    const WHOLE = [F.R32G32B32A32_FLOAT, F.R32G32B32A32_UINT, F.R32G32B32A32_SINT]
+        .map(format=>`${format}u`).join(', ');
     return [
         `fn storeElement(format: u32, v: ${REG}) -> vec4<u32> {`,
         '    switch (format) {',
+        `        case ${WHOLE}: { return v; }`,
         ...cases.map(([formats, value, count])=>`        case ${
             formats.map(format=>`${format}u`).join(', ')}: { let w = ${value}; `
             + `return vec4<u32>(w.x, w.y, w.z, ${count}u); }`),
@@ -309,8 +328,7 @@ const STORE_ELEMENT = (()=>{
         // four; one of four words is told apart by its format.
         `fn storeElementCount(format: u32) -> u32 {`,
         '    switch (format) {',
-        `        case ${[F.R32G32B32A32_FLOAT, F.R32G32B32A32_UINT, F.R32G32B32A32_SINT]
-            .map(format=>`${format}u`).join(', ')}: { return 4u; }`,
+        `        case ${WHOLE}: { return 4u; }`,
         '        default: { return storeElement(format, vec4<u32>(0u)).w; }',
         '    }',
         '}',
@@ -1873,8 +1891,10 @@ export function translateShader(container, options = {}){
                 const format = isTyped ? options.uavFormats?.[slot] : undefined;
                 const texture = isTyped
                     && (instruction.control & 0x1f) !== RESOURCE_DIMENSION.BUFFER;
-                const packed = texture && format && PACKED_TEXELS[format] ? format : null;
+                const packed = format && PACKED_TEXELS[format] ? format : null;
                 const words = texture && (atomicViews.has(slot) || packed !== null);
+                // Two elements of one word are stored at once, and neither loses the other.
+                const narrow = !texture && packed !== null && PACKED_TEXELS[packed].bytes < 4;
                 if (packed === 'rg11b10ufloat')
                 {
                     need('unsignedFloat');
@@ -1889,16 +1909,16 @@ export function translateShader(container, options = {}){
                         ? instruction.extra[0] ?? 0 : 0,
                     counter: instruction.opcode === OPCODE.DCL_UAV_STRUCTURED
                         && ((instruction.control >>> 12) & 1) === 1,
-                    atomic: false,
+                    atomic: narrow,
                     loaded: false,
                     ...(format && !packed ? { format } : {}),
                     ...(words ? { words } : {}),
                     ...(packed ? { packed } : {}),
                 });
-                if (isTyped && (instruction.control & 0x1f) === RESOURCE_DIMENSION.BUFFER)
+                if (isTyped && !texture)
                 {
                     need('bufferElement');
-                    need('storeElement');
+                    packed === null && need('storeElement');
                 }
                 break;
             }
@@ -3226,6 +3246,31 @@ function packedAccessors(name, packed){
 }
 
 /**
+ * The store of a buffer's typed view whose format is packed in a word or a part of one.
+ *
+ * @param {string} name @param {string} format @param {boolean} atomic
+ */
+function packedElement(name, format, atomic){
+    const { bytes, pack } = PACKED_TEXELS[format];
+    const lanes = 4 / bytes;
+    const mask = lanes === 1 ? '0xffffffffu' : `${(1 << (bytes * 8)) - 1}u`;
+    return [
+        `fn ${name}_storeElement(index: u32, v: ${REG}) {`,
+        `    if (index >= ${name}view.z) { return; }`,
+        `    let i = ${name}view.y + index;`,
+        `    let w = i / ${lanes}u;`,
+        `    if (w >= arrayLength(&${name})) { return; }`,
+        `    let bits = (${pack}) & ${mask};`,
+        ...(lanes === 1 ? [atomic ? `    atomicStore(&${name}[w], bits);`
+            : `    ${name}[w] = bits;`]
+            : [`    let shift = (i % ${lanes}u) * ${bytes * 8}u;`,
+                `    atomicAnd(&${name}[w], ~(${mask} << shift));`,
+                `    atomicOr(&${name}[w], bits << shift);`]),
+        '}',
+    ];
+}
+
+/**
  * The module-scope declarations of one stage: its bindings and its immediate
  * constants.
  *
@@ -3386,16 +3431,17 @@ function declarations(shader, group, visibility){
                     + `${name}_word(w + 1u), ${name}_word(w + 2u), ${name}_word(w + 3u)),`
                     + ' (byte % 4u) * 8u);',
                 '}',
-                `fn ${name}_storeElement(index: u32, value: ${REG}) {`,
-                `    if (index >= ${name}view.z) { return; }`,
-                `    let e = storeElement(${name}view.x, value);`,
-                `    let n = storeElementCount(${name}view.x);`,
-                `    let w = (index * ${name}view.w) / 4u;`,
-                `    if (n > 0u) { ${name}_put(w, e.x); }`,
-                `    if (n > 1u) { ${name}_put(w + 1u, e.y); }`,
-                `    if (n > 2u) { ${name}_put(w + 2u, e.z); }`,
-                `    if (n > 3u) { ${name}_put(w + 3u, e.w); }`,
-                '}');
+                ...(uav.packed ? packedElement(name, uav.packed, uav.atomic) : [
+                    `fn ${name}_storeElement(index: u32, value: ${REG}) {`,
+                    `    if (index >= ${name}view.z) { return; }`,
+                    `    let e = storeElement(${name}view.x, value);`,
+                    `    let n = storeElementCount(${name}view.x);`,
+                    `    let w = (index * ${name}view.w) / 4u;`,
+                    `    if (n > 0u) { ${name}_put(w, e.x); }`,
+                    `    if (n > 1u) { ${name}_put(w + 1u, e.y); }`,
+                    `    if (n > 2u) { ${name}_put(w + 2u, e.z); }`,
+                    `    if (n > 3u) { ${name}_put(w + 3u, e.w); }`,
+                    '}']));
         }
         if (uav.counted)
         {
@@ -3606,15 +3652,13 @@ const semanticKey = element=>`${element.name.toUpperCase()}${element.index}`;
 
 /**
  * @typedef {Object} LinkedProgram
- * @property {string} vertex        WGSL, entry point `vertexMain`.
- * @property {string} fragment      WGSL, entry point `fragmentMain`.
+ * @property {string} vertex  WGSL, by `vertexMain`. @property {string} fragment  by `fragmentMain`.
  * @property {BindGroupLayoutEntry[][]} groups  One entry list per stage: vertex, then fragment.
  * @property {{ location: number, semantic: string, index: number, componentType: number }[]}
  *           attributes  The vertex inputs, for the input layout to match against.
  * @property {number[]} targets     The render targets the pixel shader writes.
  * @property {string[]} unsupported Why the pair cannot be built, if it cannot.
- * @property {string[]} unwritten   What the pixel shader reads and no stage before it writes: it
- *                                  is zero.
+ * @property {string[]} unwritten   What the pixel shader reads and no stage before it writes.
  */
 
 /**

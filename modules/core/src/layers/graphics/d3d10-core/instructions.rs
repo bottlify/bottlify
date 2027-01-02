@@ -289,7 +289,9 @@ impl<'a> Translator<'_, 'a> {
         let dimension = if typed { instruction.control & 0x1f } else { dimension::BUFFER };
         let texture = typed && dimension != dimension::BUFFER;
         let format = of_slot(&self.options.formats, slot).filter(|_| typed);
-        let packed = format.filter(|format| texture && texel(format).is_some());
+        let packed = format.filter(|format| texel(format).is_some());
+        // Two elements of one word are stored at once, and neither loses the other.
+        let narrow = !texture && packed.and_then(texel).is_some_and(|one| one.bytes < 4);
         if packed == Some("rg11b10ufloat") {
             self.need("unsignedFloat");
         }
@@ -307,7 +309,7 @@ impl<'a> Translator<'_, 'a> {
             stride: if structured { extra } else { 0 },
             counter: structured && instruction.control >> 12 & 1 == 1,
             counted: false,
-            atomic: false,
+            atomic: narrow,
             loaded: false,
             format: format.filter(|_| packed.is_none()),
             words: texture && (self.atomic_views.contains(&slot) || packed.is_some()),
@@ -316,7 +318,9 @@ impl<'a> Translator<'_, 'a> {
         });
         if typed && !texture {
             self.need("bufferElement");
-            self.need("storeElement");
+            if packed.is_none() {
+                self.need("storeElement");
+            }
         }
     }
 

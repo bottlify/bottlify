@@ -28,6 +28,7 @@ import { rustShaders } from
 import { isMain } from '../lib/common.mjs';
 import { onGatePage } from './gate-page.mjs';
 import { forms } from './sm5-forms.mjs';
+import { differs, ELEMENTS, memoryRuns } from './sm5-memory.mjs';
 
 const held = new DataView(new ArrayBuffer(8));
 /** @param {number} value */
@@ -53,13 +54,15 @@ const whole = (value, least, most)=>(Number.isNaN(value) ? 0
     : Math.min(Math.max(Math.trunc(value), least), most));
 const INT = /** @type {const} */ ([-(2 ** 31), 2 ** 31 - 1]), UINT = /** @type {const} */ ([0,
     2 ** 32 - 1]);
-/** A minimum and a maximum give the one that is a number. @param {(a: number, b: number) => number} of */
+/** A minimum and a maximum give the one that is a number.
+ * @param {(a: number, b: number) => number} of */
 const numbered = of=>(/** @type {number} */ a, /** @type {number} */ b)=>
     (Number.isNaN(a) ? b : Number.isNaN(b) ? a : of(a, b));
 /** @param {number} bits  a half's */
 const halfOf = bits=>{
     const [sign, e, f] = [bits >> 15 & 1 ? -1 : 1, bits >> 10 & 31, bits & 1023];
-    return sign * (e === 31 ? f ? NaN : Infinity : e ? (1 + f / 1024) * 2 ** (e - 15) : f / 2 ** 24);
+    return sign * (e === 31 ? f ? NaN : Infinity
+        : e ? (1 + f / 1024) * 2 ** (e - 15) : f / 2 ** 24);
 };
 /** The halves a float may be made: the nearest, or the next to nought. @param {number} value */
 const toHalves = value=>{
@@ -128,7 +131,8 @@ const COMMANDS = {
     NE: test((a, b)=>a !== b),
     FTOI: { takes: 'f', gives: 'u', sources: 1, of: (/** @type {number} */ a)=>whole(a, ...INT) },
     FTOU: { takes: 'f', gives: 'u', sources: 1, of: (/** @type {number} */ a)=>whole(a, ...UINT) },
-    ITOF: { takes: 'i', gives: 'f', sources: 1, negates: true, of: (/** @type {number} */ a)=>a | 0 },
+    ITOF: { takes: 'i', gives: 'f', sources: 1, negates: true,
+        of: (/** @type {number} */ a)=>a | 0 },
     UTOF: { takes: 'i', gives: 'f', sources: 1, of: (/** @type {number} */ a)=>a >>> 0, within: 1 },
     F32TOF16: { takes: 'f', gives: 'h', sources: 1, of: toHalves },
     F16TOF32: { takes: 'i', gives: 'f', sources: 1, denormal: true, halves: true,
@@ -191,7 +195,8 @@ const COMMANDS = {
     DTOI: { takes: 'd', gives: 'u', sources: 1, of: (/** @type {number} */ a)=>whole(a, ...INT) },
     DTOU: { takes: 'd', gives: 'u', sources: 1, of: (/** @type {number} */ a)=>whole(a, ...UINT) },
     FTOD: { takes: 'f', gives: 'd', sources: 1, of: (/** @type {number} */ a)=>a },
-    ITOD: { takes: 'i', gives: 'd', sources: 1, negates: true, of: (/** @type {number} */ a)=>a | 0 },
+    ITOD: { takes: 'i', gives: 'd', sources: 1, negates: true,
+        of: (/** @type {number} */ a)=>a | 0 },
     UTOD: { takes: 'i', gives: 'd', sources: 1, of: (/** @type {number} */ a)=>a >>> 0 },
 };
 
@@ -282,7 +287,8 @@ function programs(){
                         ...into.flatMap((_, at)=>[{ opcode: OPCODE.IADD, operands: [r(0, 'y'),
                             r(0, 'xxxx'), lu(at * 16)] }, storeRaw(u(1), r(0, 'yyyy'), r(5 + at))]),
                         ret()] }));
-                const shader = rustShaders.translateShader(/** @type {any} */ (parseDxbc(bytes)), {});
+                const shader = rustShaders.translateShader(
+                    /** @type {any} */ (parseDxbc(bytes)), {});
                 const { code, entries } = rustShaders.linkCompute(shader);
                 all.push({ name: `${saturate ? `${name}_SAT` : name} ${said}`.trim(), command, code,
                     entries, refused: shader.unsupported, input: inputs(command), modifier,
@@ -446,10 +452,12 @@ function runner(){
         }
         return (await gpu.popErrorScope())?.message ?? null;
     };
-    /** @param {string} code @param {any[]} entries @param {number[]} input
-     * @param {number} groups */
-    const run = async(code, entries, input, groups)=>{
-        const [gpu, size] = [await opened(), input.length * 4];
+    /** @param {string} code @param {any[]} entries @param {number[]} input  the first view's
+     * @param {number} groups @param {number[]} [before]  what the second holds: nought without
+     * @param {number[]} [seen]  what the second is of: its format, first, count and stride */
+    const run = async(code, entries, input, groups, before, seen)=>{
+        before ??= input.map(()=>0);
+        const [gpu, size] = [await opened(), before.length * 4];
         gpu.pushErrorScope('validation');
         const made = (/** @type {number} */ usage, /** @type {number[]} */ words)=>{
             const buffer = gpu.createBuffer({ size: words.length * 4, usage });
@@ -458,9 +466,10 @@ function runner(){
         };
         const { STORAGE, UNIFORM, COPY_DST, COPY_SRC, MAP_READ } = GPUBufferUsage;
         const from = made(STORAGE | COPY_DST, input);
-        const into = gpu.createBuffer({ size, usage: STORAGE | COPY_SRC });
-        // A view's place, in elements of four bytes.
-        const view = made(UNIFORM | COPY_DST, [0, 0, size / 4, 4]);
+        const into = made(STORAGE | COPY_SRC | COPY_DST, before);
+        // What the shader is told of each: where it begins and ends.
+        const views = [[0, 0, input.length, 4], seen ?? [0, 0, before.length, 4]]
+            .map(view=>made(UNIFORM | COPY_DST, view));
         const back = gpu.createBuffer({ size, usage: COPY_DST | MAP_READ });
         const layout = gpu.createBindGroupLayout({ entries });
         const pipeline = gpu.createComputePipeline({
@@ -468,9 +477,10 @@ function runner(){
             compute: { module: gpu.createShaderModule({ code }) } });
         const [read, written] = entries.filter(entry=>entry.buffer?.type === 'storage')
             .map(entry=>entry.binding);
+        const told = entries.find(entry=>entry.buffer?.type === 'uniform')?.binding;
         const group = gpu.createBindGroup({ layout, entries: entries.map(({ binding })=>({ binding,
             resource: { buffer: binding === read ? from : binding === written ? into
-                : view } })) });
+                : views[binding === told ? 0 : 1] } })) });
         const commands = gpu.createCommandEncoder();
         const pass = commands.beginComputePass();
         pass.setPipeline(pipeline);
@@ -486,7 +496,7 @@ function runner(){
         }
         await back.mapAsync(GPUMapMode.READ);
         const words = [...new Uint32Array(back.getMappedRange())];
-        [from, into, view, back].forEach(buffer=>buffer.destroy());
+        [from, into, ...views, back].forEach(buffer=>buffer.destroy());
         return { words };
     };
     Object.assign(globalThis, { commandRun: run, formTake: take });
@@ -495,7 +505,8 @@ function runner(){
 async function main(){
     const all = programs();
     const shapes = forms();
-    let fine = 0, taken = 0;
+    const runs = memoryRuns();
+    let fine = 0, taken = 0, left = 0;
     await onGatePage([runner], async call=>{
         for (const program of all)
         {
@@ -505,6 +516,15 @@ async function main(){
             const said = got.error ?? wrong(program, got.words);
             fine += said ? 0 : 1;
             said && console.log(`${name}: ${said}`);
+        }
+        for (const one of runs)
+        {
+            const got = one.refused.length ? { error: `refused: ${one.refused.join()}` }
+                : await call('commandRun', one.code, one.entries, one.input, ELEMENTS, one.before,
+                    one.view);
+            const said = got.error ?? differs(one, got.words);
+            left += said ? 0 : 1;
+            said && console.log(`${one.name}: ${said}`);
         }
         for (const form of shapes)
         {
@@ -516,9 +536,11 @@ async function main(){
     });
     console.log(`${fine} of ${all.length} shaders of one command answer as the specification has`
         + ` them, over ${CASES * 4} values of each source`);
+    console.log(`${left} of ${runs.length} stores and atomic operations leave what the`
+        + ' specification has');
     console.log(`${taken} of ${shapes.length} forms of textures, memory and system values are`
         + ' translated, and taken by the browser');
-    process.exit(fine === all.length && taken === shapes.length ? 0 : 1);
+    process.exit(fine === all.length && left === runs.length && taken === shapes.length ? 0 : 1);
 }
 
 if (isMain(import.meta.url))

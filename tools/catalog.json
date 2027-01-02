@@ -1894,7 +1894,8 @@
    "command": "npm run cdp:sm5",
    "tests": [],
    "parts": [
-    "tools/gates/sm5-forms.mjs"
+    "tools/gates/sm5-forms.mjs",
+    "tools/gates/sm5-memory.mjs"
    ]
   },
   {
