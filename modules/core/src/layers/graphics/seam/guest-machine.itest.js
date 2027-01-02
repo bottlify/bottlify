@@ -50,6 +50,7 @@ import {
     IID_IDirect3DVolume9, IID_IDirect3DVolumeTexture9,
 } from '../d3d9/interfaces.js';
 import { createDirect3D9 } from '../d3d9/device.js';
+import { valuesInCrate } from '../d3d9/values-in-crate.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { commandObjects as commandObjects9 } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
@@ -369,6 +370,8 @@ export function machine(version, guestCode, options = {}){
                 const lent = space && spaceLending(space, host.framesAt(), writeBytes);
                 const root = lent
                     ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages,
+                        // As a program's: what a played one draws by stays in script.
+                        direct3dValues: valuesInCrate(lent.run),
                         // The engine's watch, which every process's recording lends by.
                         watchWrites: createWriteClock({ take: host.takeWrites,
                             epochs: ()=>[] }, space).watch },

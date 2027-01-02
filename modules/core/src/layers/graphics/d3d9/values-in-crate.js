@@ -36,6 +36,7 @@ const HIGH = 2 ** 32;
 /** What a block holds of what the guest's own getters read, noted as it is recorded. */
 const nothingHeld = ()=>({ renderStates: /** @type {Set<number>} */ (new Set()),
     transforms: /** @type {Set<number>} */ (new Set()),
+    lights: /** @type {Set<number>} */ (new Set()),
     stageStates: /** @type {Set<number>} */ (new Set()),
     samplerStates: /** @type {Set<number>} */ (new Set()), viewport: false, scissor: false });
 
@@ -72,6 +73,8 @@ export const valuesInCrate = (run, divergence)=>of=>{
     let noted = /** @type {ReturnType<typeof nothingHeld> | null} */ (null);
     /** The matrices ever set, which a block of everything holds. @type {Set<number>} */
     const matrices = new Set();
+    /** And the lights, by index. @type {Set<number>} */
+    const lights = new Set();
 
     /** A call whose arguments are numbers. @param {string} name @param {number} [a]
      * @param {number} [b] @param {number} [c] */
@@ -162,6 +165,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             {
                 return D3DERR_INVALIDCALL;
             }
+            (noted?.lights ?? lights).add(index);
             putLight(floats, words, light);
             return callAt('SetLight', index);
         },
@@ -175,7 +179,10 @@ export const valuesInCrate = (run, divergence)=>of=>{
             return hr;
         },
         /** @param {number} index @param {boolean} enable */
-        LightEnable: (index, enable)=>call('LightEnable', index, enable === true ? 1 : 0),
+        LightEnable(index, enable){
+            (noted?.lights ?? lights).add(index);
+            return call('LightEnable', index, enable === true ? 1 : 0);
+        },
         /** @param {number} index @param {{ enabled?: number }} out */
         GetLightEnable(index, out){
             const hr = callAt('GetLightEnable', index);
@@ -341,6 +348,29 @@ export const valuesInCrate = (run, divergence)=>of=>{
     const now = {
         renderStates: reader(state=>/** @type {number} */ (valueOf('GetRenderState', state))),
         stageStates: (/** @type {number} */ stage)=>stages[stage],
+        // What vertices processed into a buffer of the program's are made by (`process.js`).
+        transforms: { get(/** @type {number} */ type){
+            callAt('GetTransform', type);
+            return floats.slice(0, 16);
+        } },
+        get material(){
+            callAt('GetMaterial');
+            return materialOf(floats);
+        },
+        get lights(){
+            /** @type {Map<number, { light: import('./device.js').Light, enabled: boolean }>} */
+            const all = new Map();
+            for (const index of lights)
+            {
+                if (callAt('GetLightEnable', index) === D3D_OK)
+                {
+                    const enabled = words[0] !== 0;
+                    callAt('GetLight', index);
+                    all.set(index, { enabled, light: lightFromDwords(floats, words) });
+                }
+            }
+            return all;
+        },
         // How many there are is all that is read of them here.
         vertexConstants: constantLengths(CONSTANT_FILE.vertex),
         pixelConstants: constantLengths(CONSTANT_FILE.pixel),
@@ -366,6 +396,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             capture: ()=>void engine.block(id, number, CAPTURE),
             apply(){
                 holds.transforms.forEach(held=>matrices.add(held));
+                holds.lights.forEach(held=>lights.add(held));
                 engine.block(id, number, APPLY);
             },
             letGo: ()=>void engine.block(id, number, RELEASE) };
@@ -373,6 +404,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
     return { now, methods,
         reset(){
             matrices.clear();
+            lights.clear();
             native.reset_values(engine.head, id, depthOf());
         },
         wholeOf: (width, height, keepsDepth = false)=>
@@ -396,6 +428,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             const { renderStates, stageStates, samplerStates } = statesOfKind(type);
             return made({ renderStates, stageStates: new Set(stageStates),
                 samplerStates: new Set(samplerStates), transforms: new Set(all ? matrices : []),
+                lights: new Set(type === D3DSBT.PIXELSTATE ? [] : lights),
                 viewport: all, scissor: all }, 'CreateStateBlock', type);
         },
         letGo(){

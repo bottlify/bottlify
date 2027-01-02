@@ -21,8 +21,9 @@ export const liveHooks = {
         {
             change("import { createDirect3D9 } from '../d3d9/device.js';",
                 "import { PLAY as RUST } from './plays-d3d9-rust.js';");
-            change('d3d9: services=>playedDirect3D('
-                + 'createDirect3D9, { ...services, direct3dRenderer }),',
+            change('d3d9: services=>playedDirect3D(createDirect3D9,\n'
+                + '        { ...services, direct3dRenderer,'
+                + ' direct3dValues: createValuesInScript }),',
             'd3d9: RUST.d3d9,');
         }
         return code;

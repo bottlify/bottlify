@@ -16,6 +16,7 @@ import { createMemory } from '@bottlify/cellar';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { deviceRooms } from '../device-rooms.fixture.js';
 import { bitsFloat } from '../../../system/floats.js';
+import { IDENTITY } from '../d3d8/matrix.js';
 import { D3DFMT, D3DRS, D3DSWAPEFFECT } from './constants.js';
 import { D3DCREATE, createDirect3D9 } from './device.js';
 import { D3DSAMP, D3DTSS9 } from './samplerstates.js';
@@ -54,14 +55,21 @@ const plain = value=>{
         ? Object.fromEntries(Object.entries(value).map(([k, v])=>[k, plain(v)])) : value;
 };
 
+/** What vertices are processed by, of each device. @type {WeakMap<object, any>} */
+const PROCESSED = new WeakMap();
+
 /** @param {any} run @param {number} flags @param {boolean} ex @param {boolean} depth */
 function pair(run, flags, ex, depth){
-    return [createValuesInScript, valuesInCrate(run)].map(direct3dValues=>{
+    return [createValuesInScript, valuesInCrate(run)].map(make=>{
+        /** @type {any} */
+        let values;
+        const direct3dValues = (/** @type {any} */ of)=>(values = make(of));
         const root = createDirect3D9({ ...deviceRooms(), direct3dValues, maxPointSize: 41 });
         /** @type {any} */
         const made = {};
         assert.equal(root.CreateDevice({ ...PARAMETERS, enableAutoDepthStencil: depth,
             autoDepthStencilFormat: D3DFMT.D24S8 }, made, flags, {}, ex), 0);
+        PROCESSED.set(made.device, values.now);
         return made.device;
     });
 }
@@ -100,6 +108,10 @@ function told(device){
         ask(`Get${name}`, 0, count);
         ask(`Get${name}`, count - 1, 2);
     });
+    const now = PROCESSED.get(device);
+    all.lights = [...now.lights].sort(([a], [b])=>a - b).map(plain);
+    all.material = plain(now.material);
+    all.world = plain(Float32Array.from(now.transforms.get(256) ?? IDENTITY));
     all.patches = device.GetNPatchMode();
     all.recording = device.recording;
     const { rect, constants } = device.viewportState;

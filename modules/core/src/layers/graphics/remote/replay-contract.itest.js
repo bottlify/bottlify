@@ -53,6 +53,7 @@ import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPRESENTFLAG, D3DPT, D3DRS, D3DTS, D3DTSS,
 } from '../d3d8/constants.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
+import { valuesInCrate } from '../d3d9/values-in-crate.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/shader.js';
@@ -469,7 +470,8 @@ async function rig(version, way, caps = {}){
             close = carried.close;
             lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
-                ...services, holdPages, walkRoom }, refusing(sender));
+                ...services, holdPages, walkRoom,
+                ...over ? { direct3dValues: valuesInCrate(over.run) } : {} }, refusing(sender));
         }
         else if (way.startsWith('ring'))
         {
@@ -513,7 +515,8 @@ async function rig(version, way, caps = {}){
             };
             lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
-                ...services, holdPages, walkRoom }, refusing(sender));
+                ...services, holdPages, walkRoom,
+                ...over ? { direct3dValues: valuesInCrate(over.run) } : {} }, refusing(sender));
         }
     }
     return { version, way, early, walked, d3d, gpu, memory, settle, release, meanwhile, close, lent,
