@@ -88,7 +88,7 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
   triangles with their neighbours, `DrawAuto`, an indirect draw of patches, and a strip too long for
   the buffers between its passes, each said as lost; a predicate, which neither renderer asks: every
   draw runs, and that is said;
-- a device context over a texture; a shared texture seen in a second format;
+- a shared texture seen in a second format;
 - blocks out of a texture whose GPU has none of them: it is kept as the texels they make
   (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which
   the JavaScript has not either; a copy between two textures whose texels are kept in other ways;

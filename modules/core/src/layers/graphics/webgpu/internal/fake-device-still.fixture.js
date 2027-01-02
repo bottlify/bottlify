@@ -257,7 +257,8 @@ export class PassRules {
     }
 }
 
-/** @typedef {{ stats: { draws: number, bindGroups: number }, refuse: (message: string) => void }}
+/** @typedef {{ stats: { draws: number, bindGroups: number, passes: number },
+ *     refuse: (message: string) => void }}
  *     Told  what the still frames say to their device */
 
 class StillPass {
@@ -354,6 +355,7 @@ class StillEncoder {
 
     /** @param {any} descriptor */
     beginRenderPass(descriptor){
+        this.told.stats.passes++;
         this.hold(this.pass.rules.begin(descriptor));
         return this.pass;
     }

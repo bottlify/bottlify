@@ -31,6 +31,9 @@
  * With `lights` a buffered draw has a scissor box of its own and a stencil test, and every other
  * one writes depth: a light whose shadows are drawn into the stencil; with `cleared`, the whole
  * stencil is cleared before each in place of the boxes.
+ * With `beside` another thread computes, and the one that draws is pinned to the first processor,
+ * which an executor past the process's own plays: a call the host answers crosses to the thread
+ * that is computing.
  * With `moves` the client array is written before each draw of it, as a game's sprites are.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
@@ -93,11 +96,13 @@ const MADE_EDGE = 16;
 /** The sides of the texture of `patches`, and of what each draw gives of it. */
 const PATCHED_EDGE = 32;
 const PATCH_EDGE = 16;
+/** Where the code of the thread `beside` lies, past any other. */
+const BESIDE_AT = 0x1000;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
  *     stream?: boolean, lists?: boolean, makes?: boolean, patches?: boolean | 'each',
- *     moves?: boolean, lights?: boolean | 'cleared',
+ *     moves?: boolean, lights?: boolean | 'cleared', beside?: boolean,
  *     priorities?: number,
  *     reserve?: number, high?: boolean }} [shape]  `priorities`: textures given one before each
  *     draw, a call each
@@ -105,13 +110,16 @@ const PATCH_EDGE = 16;
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
     buffered = false, stream = false, lists = false, makes = false, patches = false,
-    moves = false, lights = false, priorities = 0, reserve = 0, high = false } = {})
+    moves = false, lights = false, beside = false, priorities = 0, reserve = 0,
+    high = false } = {})
 {
     const f = floatBits;
     return buildExe({
         reserve,
         high,
         imports: importsWith({
+            ...(beside ? { 'KERNEL32.dll': ['CreateThread', 'GetCurrentThread',
+                'SetThreadAffinityMask'] } : {}),
             'OPENGL32.dll': ['glClear', 'glLoadMatrixf', 'glColor4f', 'glBindTexture',
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',
                 'glEnableClientState', 'glVertexPointer', 'glDrawArrays', 'glGenTextures',
@@ -123,7 +131,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                     'glShadeModel', 'glTexImage2D', 'glGetError',
                     'glFrontFace', 'glTexEnvfv', 'glTexParameteri'] : [])],
         }),
-        codeSize: 0x800,
+        codeSize: beside ? BESIDE_AT + 0x40 : 0x800,
         data: {
             ...setupData(),
             frames: u32(frames),
@@ -143,7 +151,10 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
             ...Object.fromEntries(EXTENSIONS.flatMap(name=>[
                 [name, [...Buffer.from(name), 0]], [`${name} slot`, u32(0)]])),
         },
-        code: ({ iat, at })=>{
+        code: ({ iat, at, code })=>{
+            /** SetThreadAffinityMask(GetCurrentThread(), mask) @param {number} mask */
+            const pin = mask=>[...call(iat, 'GetCurrentThread'), 0x6a, mask, 0x50,
+                ...call(iat, 'SetThreadAffinityMask')];
             const triangle = [[0, 0], [1, 0], [0, 1]].flatMap(([x, y])=>[
                 ...call(iat, 'glTexCoord2f', [f(x), f(y)]),
                 ...call(iat, 'glVertex3f', [f(x), f(y), f(0)]),
@@ -296,7 +307,9 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                         PATCHED_EDGE, 0, GL.RGBA, GL.UNSIGNED_BYTE, at('texels')]),
                 ] : [],
             ];
-            return [
+            const drawing = [
+                ...(beside ? [...call(iat, 'CreateThread', [0, 0, code(BESIDE_AT), 0, 0, 0]),
+                    ...pin(1)] : []),
                 ...setupCode(iat, at),
                 // wglSwapIntervalEXT(0): a missing function is a call to 0, a fault.
                 ...(vsync ? [] : [...call(iat, 'wglGetProcAddress', [at('swapInterval')]),
@@ -336,6 +349,9 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 0x0f, 0x85, ...u32(-(frame.length + 6)),
                 ...call(iat, 'ExitProcess', [0]),
             ];
+            return !beside ? drawing : [...drawing,
+                ...new Array(BESIDE_AT - drawing.length).fill(0xcc),
+                0xb9, ...u32(1000), 0x49, 0x75, 0xfd, 0xeb, 0xf6]; // computes for ever
         },
     });
 }
