@@ -41,7 +41,7 @@
  * each of its entries (`drawSources`).
  */
 
-import { loseToRoom } from '../internal/lost-rooms.js';
+import { loseCall } from '../internal/lost-rooms.js';
 import {
     commandSet, commandWord, walkWords, wordBase,
 } from '../d3d8/commands.js';
@@ -967,7 +967,7 @@ function drawMarked(context, records, from, to, how, refused, passed){
         }
     }
     catch (e){
-        loseToRoom(e);
+        loseCall(e);
     }
     AT_ADDRESS.taken = AT_INDICES.taken = null;
     AT_ADDRESS.records = NO_RECORDS;

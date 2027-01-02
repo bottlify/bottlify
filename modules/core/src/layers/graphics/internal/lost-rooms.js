@@ -5,10 +5,11 @@
  */
 
 /**
- * Calls lost because the run's cache had no room for what they needed, where a device plays what
- * another recorded. The program has gone on by then, so nobody can be refused: the one call, or
- * the one record of a ring's run, is not made, those after it are, and the player tells it once
- * as a loss. A device that draws on the program's own thread is refused as before.
+ * Calls lost where a device plays what another recorded: the run's cache had no room for what one
+ * needed, or the device failed in it. The program has gone on by then, so nobody can be refused:
+ * the one call, or the one record of a ring's run, is not made, those after it are, and the player
+ * tells it once as a loss. A device that draws on the program's own thread is refused, or fails,
+ * as before.
  */
 
 import { roomDenied } from '../../../system/byte-range.js';
@@ -23,19 +24,24 @@ export const playedCall = ()=>{
     LOST.playing++;
 };
 
+/** What is no one call's: the two sides number objects apart from here on, and every call after
+ * it would be made on another's. */
+export class Astray extends Error {}
+
 /**
- * The call or record that threw `e` is lost; thrown on where it is no refusal of room, or
- * nobody plays.
+ * The call or record that threw `e` is lost; thrown on where nobody plays, or none after it could
+ * be trusted (`Astray`).
  *
  * @param {any} e
  */
-export const loseToRoom = e=>{
-    if (LOST.playing === 0 || !refusedRoom(e))
+export const loseCall = e=>{
+    if (LOST.playing === 0 || e instanceof Astray)
     {
         throw e;
     }
     LOST.calls++;
-    LOST.first ||= String(e.message);
+    // Only this side has the stack of one that failed.
+    LOST.first ||= String(refusedRoom(e) ? e.message : e?.stack ?? e);
 };
 
 /** A played call is over: what was lost in it, once the outermost is, and null for nothing. */

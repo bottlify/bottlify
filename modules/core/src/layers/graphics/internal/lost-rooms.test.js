@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NoRoom } from '../../cache/scratch.js';
 import { commandSlot, runCommands } from '../d3d9/commands.js';
-import { loseToRoom, lostCalls, playedCall } from './lost-rooms.js';
+import { Astray, lostCalls, playedCall } from './lost-rooms.js';
 
 /** @param {[string, ...number[]][]} calls */
 const recordsOf = calls=>new Uint8Array(Uint32Array.from(calls.flatMap(([name, ...args])=>
@@ -51,12 +51,23 @@ test('a record with no room is not made, and those after it are, with their own 
     assert.equal(lostCalls(), null, 'told once');
 });
 
-test('any other error ends the run, as does a refusal where nobody plays what was recorded', ()=>{
+test('one the device failed in is lost alone too, and told with where it failed', ()=>{
+    const { made, target } = device(['SetIndices'], ()=>new TypeError('ours'));
     playedCall();
-    assert.throws(()=>runCommands(device(['SetIndices'], ()=>new TypeError('ours')).target,
-        RECORDS, OBJECTS, never), TypeError);
+    assert.equal(runCommands(target, RECORDS, OBJECTS, never), 5);
+    assert.match(String(lostCalls()), /^a call not made: TypeError: ours\n\s+at /);
+    assert.equal(made.length, 4);
+});
+
+test('a failure ends the run where nobody plays what was recorded, or none after it is to be'
+    + ' trusted', ()=>{
+    for (const error of [noRoom, ()=>new TypeError('ours')])
+    {
+        assert.throws(()=>runCommands(device(['SetIndices'], error).target, RECORDS, OBJECTS,
+            never), { name: error().name });
+    }
+    playedCall();
+    assert.throws(()=>runCommands(device(['SetIndices'], ()=>new Astray('apart')).target,
+        RECORDS, OBJECTS, never), Astray);
     assert.equal(lostCalls(), null);
-    assert.throws(()=>runCommands(device(['SetIndices'], noRoom).target, RECORDS, OBJECTS, never),
-        { name: 'NoRoom' });
-    assert.throws(()=>loseToRoom(noRoom()), { name: 'NoRoom' });
 });

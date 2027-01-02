@@ -31,7 +31,7 @@ import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './
 import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
-import { loseToRoom } from '../internal/lost-rooms.js';
+import { loseCall } from '../internal/lost-rooms.js';
 import { sizedList } from '../internal/sized-list.js';
 import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 
@@ -749,7 +749,7 @@ export function commandSet(slots, table){
             }
             catch (e){
                 // The objects it names are read by now, as every call's arguments are.
-                loseToRoom(e);
+                loseCall(e);
             }
             made++;
             if (counting !== null)
