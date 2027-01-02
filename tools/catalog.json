@@ -1888,7 +1888,8 @@
     "tools/gates/gate-pages.test.js"
    ],
    "parts": [
-    "tools/gates/drawing-device.mjs"
+    "tools/gates/drawing-device.mjs",
+    "tools/gates/d3d10-passes.mjs"
    ]
   },
   {

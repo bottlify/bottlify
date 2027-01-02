@@ -6,7 +6,7 @@
 
 /**
  * The gate of the vertex streams a vertex stage reads itself
- * (`VertexPull` in `d3d10/wgsl.js`) beside the ones WebGPU fetches as
+ * (`VertexPull` in `d3d10-core/fetch.rs`) beside the ones WebGPU fetches as
  * vertex buffers, on a real device through the engine's own Direct3D 11
  * device. Each seeded case draws one point a vertex and instance, an
  * attribute of a random format carried to an integer target bit for bit,
@@ -33,7 +33,7 @@
  * must have been drawn.
  *
  * Then the normalised formats a shader reads elsewhere, through a typed buffer
- * (`bufferElement`) or a texture kept as words (`PACKED_TEXELS`), in a compute
+ * (`bufferElement`) or a texture kept as words (`packedTexels`), in a compute
  * shader over the same kind of values: a compiler joins there what it leaves apart
  * in a vertex stage.
  *
@@ -50,7 +50,8 @@ import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from
     '../../modules/core/src/layers/graphics/d3d10/dxbc.js';
 import { PULLED_VERTEX_FORMAT, VERTEX_FORMAT, VERTEX_FORMAT_BYTES } from
     '../../modules/core/src/layers/graphics/d3d10/gpuformats.js';
-import { HELPERS, PACKED_TEXELS } from '../../modules/core/src/layers/graphics/d3d10/wgsl.js';
+// reference: the Rust translator's caller names a pipeline's parts by a list kept beside it.
+import { BUFFER_ELEMENT, packedTexels } from './d3d10-passes.mjs';
 import { DXGI_FORMAT } from '../../modules/core/src/layers/graphics/d3d10/constants.js';
 import { smallFloatOf } from '../../modules/core/src/layers/graphics/d3d10/uavclear.js';
 import { isMain } from '../lib/common.mjs';
@@ -324,18 +325,20 @@ function readings(){
             + (/^b/i.test(name) ? '-bgra' : ''), size: bits * count / 8 };
     };
     const typed = Object.entries(DXGI_FORMAT).filter(([name])=>/^[RGBA\d]+_[US]NORM$/.test(name)
-        && HELPERS.bufferElement.text.some(line=>
+        && BUFFER_ELEMENT.split('\n').some(line=>
             new RegExp(`case [^:]*\\b${/** @type {any} */ (DXGI_FORMAT)[name]}u\\b`).test(line)));
     return [
         ...typed.map(([name, format])=>({ name: `buffer ${name}`,
-            helpers: HELPERS.bufferElement.text.join('\n'),
+            helpers: BUFFER_ELEMENT,
             value: `bufferElement(${format}u, vec4<u32>(w, 0u, 0u), 0u)`,
             of: reader(shape(name).format, shape(name).size) })),
-        ...Object.entries(PACKED_TEXELS).filter(([name])=>name.includes('norm'))
-            .map(([name, { bytes, unpack }])=>({ name: `texel ${name}`,
+        ...packedTexels().map(([name, unpack])=>{
+            const { format, size } = shape(name);
+            return { name: `texel ${name}`,
                 helpers: `fn unpacked(b: u32) -> vec4<u32> { return ${unpack}; }`,
-                value: `unpacked(w.x & ${bytes === 4 ? '0xffffffff' : 2 ** (bytes * 8) - 1}u)`,
-                of: reader(shape(name).format, bytes) })),
+                value: `unpacked(w.x & ${size === 4 ? '0xffffffff' : 2 ** (size * 8) - 1}u)`,
+                of: reader(format, size) };
+        }),
     ];
 }
 

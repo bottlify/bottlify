@@ -19,8 +19,6 @@
   "modules/core/src/layers/graphics/d3d9/sequence.test.js",
   "modules/core/src/layers/graphics/d3d9/upload-rooms.test.js",
   "modules/core/src/layers/graphics/d3d9/wideformats.test.js",
-  "modules/core/src/layers/graphics/d3dcompiler/gate4.test.js",
-  "modules/core/src/layers/graphics/d3dcompiler/geometry4.test.js",
   "modules/core/src/layers/graphics/internal/grown-rooms.test.js",
   "modules/core/src/layers/graphics/no-room.test.js",
   "modules/core/src/layers/graphics/opengl/blocks-let-go.test.js",
@@ -97,15 +95,7 @@
   "modules/core/src/layers/graphics/webgpu/internal/carries.itest.js",
   "modules/core/src/layers/graphics/webgpu/internal/lent-devices.itest.js",
   "modules/core/src/layers/graphics/webgpu/lost-answers.test.js",
-  "modules/core/src/layers/win32/d3dx9/compileshader.test.js",
-  "modules/core/src/layers/win32/d3dx9/hlsl-backend.test.js",
-  "modules/core/src/layers/win32/d3dx9/hlsl-fuzz.test.js",
-  "modules/core/src/layers/win32/d3dx9/hlsl-gate.test.js",
-  "modules/core/src/uploads-apart.itest.js",
-  "tools/gates/gl-lighting-gate.mjs",
-  "tools/gates/spirv-gate.mjs",
-  "tools/gates/tess-gate.mjs",
-  "tools/gates/vertex-pull-gate.mjs"
+  "modules/core/src/uploads-apart.itest.js"
  ],
  "beside": [
   "modules/core/scripts/build-opengl-live.test.js",

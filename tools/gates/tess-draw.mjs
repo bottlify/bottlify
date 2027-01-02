@@ -27,13 +27,12 @@ import { parseDxbc, SHADER_KIND, SYSTEM_VALUE, COMPONENT_TYPE }
 import {
     assemble, dclInput, dclInputSiv, dclOutput, mov, o, ret, v,
 } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
-import {
-    VERTEX_PATCH_BINDING, linkVertexPatches, translateShader,
-} from '../../modules/core/src/layers/graphics/d3d10/wgsl.js';
+import { rustShaders } from
+    '../../modules/core/src/layers/graphics/d3d10-core/rust-shaders.fixture.js';
 import { VERTEX_FORMAT } from '../../modules/core/src/layers/graphics/d3d10/gpuformats.js';
 import {
-    TESS_ARGS_WORDS, TESS_SCAN_BINDINGS, TESS_SCAN_WGSL,
-} from '../../modules/core/src/layers/graphics/d3d10/tessellator-wgsl.js';
+    TESS_ARGS_WORDS, TESS_SCAN_BINDINGS, TESS_SCAN_WGSL, VERTEX_PATCH_BINDING,
+} from './d3d10-passes.mjs';
 import { generator } from './shader-cases.mjs';
 
 /** What runs in the page: a compute program over given buffers, and the draw. */
@@ -186,8 +185,7 @@ export function drawPageRunner(){
         const pixels = [...new Uint8Array(Uint32Array.from(
             await texelsOf(target, width, height, 28, 1)).buffer)];
         const refused = await failure();
-        return { pixels, said, error: refused,
-            tessellation: d3d.diagnostics().tessellation };
+        return { pixels, said, error: refused };
     };
 }
 
@@ -341,8 +339,8 @@ export async function fetchCases(call){
         const registers = outputs.length;
         const hullInputs = outputs.map(one=>({ ...one, register: registers - 1 - one.register,
             mask: 0xf, systemValue: 0, componentType: one.componentType, readWriteMask: 0xf }));
-        const translated = translateShader(/** @type {any} */ (vs));
-        const linked = linkVertexPatches(translated, /** @type {any} */ (hullInputs), registers,
+        const translated = rustShaders.translateShader(/** @type {any} */ (vs));
+        const linked = rustShaders.linkVertexPatches(translated, /** @type {any} */ (hullInputs), registers,
             streams);
         if (linked.unsupported.length > 0)
         {
@@ -614,6 +612,6 @@ export async function drawCase(call, shaders, way = 'direct'){
     const named = way === 'direct' ? '' : ` (${way})`;
     console.log(`draw${named}: ${fine ? 'every pixel as expected' : `${wrong} pixels differ`
         + ` ${examples.join('; ')}${got.error ? `; GPU: ${got.error}` : ''}${got.said.length
-            ? `; said: ${got.said.join(' | ')}` : ''}`}; ${JSON.stringify(got.tessellation)}`);
+            ? `; said: ${got.said.join(' | ')}` : ''}`}`);
     return fine ? 0 : 1;
 }

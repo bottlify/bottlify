@@ -47,7 +47,7 @@ function pageRunner(){
             return { error: opened.error };
         }
         const device = opened.device;
-        const { openDrawingDevice } = await import('/sandbox/drawing-device.mjs');
+        const { mappedBytes, openDrawingDevice } = await import('/sandbox/drawing-device.mjs');
         const { d3d, context, said, check, failure } = openDrawingDevice(device);
         /** @type {any} */
         const made = {};
@@ -99,7 +99,7 @@ function pageRunner(){
         /** @type {any} */
         const mapped = {};
         check('Map', await staging.Map(0, 1, 0, mapped));
-        const words = [...new Float32Array(mapped.data.slice().buffer, 0, scene.bytes / 4)];
+        const words = [...new Float32Array(mappedBytes(mapped).buffer, 0, scene.bytes / 4)];
         /** @type {number[][]} */
         const answers = [];
         for (const query of queries)
