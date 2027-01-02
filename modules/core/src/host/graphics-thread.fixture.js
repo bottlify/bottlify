@@ -12,7 +12,7 @@
  */
 
 import { requireGraphicsWorker } from './graphics-worker.js';
-import { setTimeout } from 'node:timers/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { createApp } from '../app.js';
 import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.fixture.js';
@@ -112,13 +112,24 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
             output.push(text));
         // Asked as it runs: a root let go of answers no more. A look shows what was answered last.
+        // One takes milliseconds of the program's thread where its memory lies in many runs, so
+        // the next comes ten times as long after.
         let by = '';
-        const asking = setInterval(()=>{
+        const ask = ()=>{
+            const began = performance.now();
             const said = app.debug.tables().find((/** @type {any} */ one)=>
                 one.name === 'graphics')?.metrics.drawnBy ?? '';
             by = /not said/.test(said) ? by : said;
-        }, 2);
-        const code = await app.run({ timeoutMs: 100000 }).finally(()=>clearInterval(asking));
+            asking = setTimeout(ask, Math.max(2, 10 * (performance.now() - began)));
+        };
+        let asking = setTimeout(ask, 2);
+        const code = await app.run({ timeoutMs: 100000 }).catch(async(/** @type {any} */ error)=>{
+            // One left running holds the test's process.
+            clearTimeout(asking);
+            await app.dispose();
+            throw error;
+        });
+        clearTimeout(asking);
         const layers = app.diagnostics();
         /** @param {string} name */
         const figures = name=>layers.find((/** @type {any} */ layer)=>layer.name === name)?.metrics;
@@ -129,7 +140,7 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
             || given.seen.slice(0, look?.length).includes(false)) && tries < 1000;
             tries++)
         {
-            await setTimeout(20);
+            await sleep(20);
             given = await saw();
         }
         return { code, text: output.join(''), divergences, graphics, memory, by,
