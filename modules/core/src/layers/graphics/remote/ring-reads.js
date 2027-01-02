@@ -6,27 +6,31 @@
 
 /**
  * A command ring read by the graphics worker too (`roadmap/ring-read-in-place.md`): each run is
- * told of by where it lies, and that the ring is read through up to its end once it was played. The
+ * told of by where it lies (`RUN_WORD`), and is read through once it was played. The
  * program writes the next round meanwhile, as far as the worker is in the one before; where that is
  * not far enough its call is the host's, as with any full ring, and nobody waits.
  *
  * `draws`, as a run has it: no copy goes, and the worker plays the ring, and reads what its draws
- * read of dynamic buffers where it lies. `place`: those bytes are lent. `compare`: the runs go as
- * copies, and the worker compares each with the ring. `copy`: the worker reads no ring.
+ * read of dynamic buffers where it lies. `place`: those bytes are lent. `copy`: the worker reads no
+ * ring.
  */
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
+import { OP, RUN_WORD } from './wire.js';
 import { spareStorages } from '../d3d8/spare-storages.js';
 
 /** D3DUSAGE_DYNAMIC. */
 const DYNAMIC = 0x200;
 
-/** What a run's record in the ring of calls says: where the next run lies, or what was read. */
-export const RING = Object.freeze({ LIES: 0, THROUGH: 1 });
-
-/** @typedef {(at: number, marks: number, from: number, to: number) => void} Through  the ring's
- *     first byte and its reader's words in the run's memory, and bytes of the ring */
+/**
+ * Where the run handed on lies: its ring's first byte and its reader's words in the run's memory,
+ * from where to where in the ring, and the runs before it nobody was told of yet, from and to, the
+ * first `waiting` numbers of `unread`: written over, as a list emptied gives its room back.
+ *
+ * @typedef {{ ring: number, reader: number, from: number, to: number, unread: number[],
+ *     waiting: number }} RunPlace
+ */
 /** @typedef {{ flush?: () => void, ended?: () => boolean }} Carrier  what carries the records */
 /** @typedef {import('@bottlify/cellar/advanced').openTape} OpenTape */
 
@@ -85,7 +89,7 @@ export const ringReads = {
 /**
  * A run's are played in place, and what their draws read, unless it asks otherwise.
  *
- * @param {'compare' | 'draws' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its
+ * @param {'draws' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its
  *     options
  */
 export const readRings = (asked = 'draws')=>{
@@ -103,16 +107,12 @@ export const readRings = (asked = 'draws')=>{
  * @param {number} marks  the reader's words there
  */
 export function createRingHand(memory, tape, at, marks){
-    /** Runs nobody was told of yet, from and to, while the worker has others before them: the
-     * first `waiting` numbers, written over, as a list emptied gives its room back. */
-    const mine = /** @type {number[]} */ ([]);
-    let waiting = 0;
+    /** @type {RunPlace} */
+    const run = { ring: at, reader: marks, from: 0, to: 0, unread: [], waiting: 0 };
     /** The place the worker comes to with all it was told of. */
     let told = tape.seen();
-    let from = 0;
-    let to = 0;
-    /** Who recorded the run, and who carried one last. @type {Through | null} */
-    let record = null;
+    /** Whether a record was sent of the run, and who carried one last. */
+    let sent = false;
     /** @type {Carrier | null} */
     let carrier = null;
     /** What its draws read where it lies. @type {DrawPlaces | null} */
@@ -120,30 +120,40 @@ export function createRingHand(memory, tape, at, marks){
     /** How a wait for the worker is made. @type {(wait: () => boolean) => boolean} */
     let outsideOf = wait=>wait();
     const readHere = ()=>{
-        for (let k = 0; k < waiting; k += 2)
+        for (let k = 0; k < run.waiting; k += 2)
         {
-            readThrough(memory, at, marks, mine[k], mine[k + 1]);
-            told = told + mine[k + 1] - mine[k] | 0;
+            readThrough(memory, at, marks, run.unread[k], run.unread[k + 1]);
+            told = told + run.unread[k + 1] - run.unread[k] | 0;
             ringReads.own++;
         }
-        waiting = 0;
+        run.waiting = 0;
     };
     const hand = {
         /** A run about to be handed on. @param {number} begins @param {number} ends */
         begins(begins, ends){
-            from = begins;
-            to = ends;
-            record = null;
+            run.from = begins;
+            run.to = ends;
+            sent = false;
         },
-        /** Where it lies in the run's memory. */
-        lies: ()=>at + from,
-        /** A record was made of the run. @param {Through} write  says what was read through
-         * @param {Carrier} by @param {DrawPlaces | null} [read] */
-        recorded(write, by, read = null){
-            record = write;
+        /** The run, for who records it. */
+        run,
+        /**
+         * A record was made of it: the worker reads it through, and those before it nobody was told
+         * of. @param {Carrier} by @param {DrawPlaces | null} read  what its draws read in place
+         */
+        sent(by, read){
+            sent = true;
             carrier = by;
             places = read ?? places;
+            for (let k = 0; k < run.waiting; k += 2)
+            {
+                told = told + run.unread[k + 1] - run.unread[k] | 0;
+            }
+            run.waiting = 0;
+            told = told + run.to - run.from | 0;
         },
+        /** Whether it was. */
+        isSent: ()=>sent,
         /** @param {number} place */
         passed: place=>tape.passed(place),
         /** Waits for the worker to be past a place. @param {number} place */
@@ -167,27 +177,18 @@ export function createRingHand(memory, tape, at, marks){
         waitsBy(outside){
             outsideOf = outside;
         },
-        /**
-         * The run was handed on. Recorded, the worker is told that it was read, and those before it
-         * nobody was told of; else it is read here in its turn.
-         */
+        /** The run was handed on. Of none a record was sent of, it is read here in its turn. */
         ends(){
-            mine[waiting++] = from;
-            mine[waiting++] = to;
-            if (record === null)
+            if (!sent)
             {
+                run.unread[run.waiting++] = run.from;
+                run.unread[run.waiting++] = run.to;
                 tape.seen() === told && readHere();
                 return;
             }
-            for (let k = 0; k < waiting; k += 2)
-            {
-                record(at, marks, mine[k], mine[k + 1]);
-                told = told + mine[k + 1] - mine[k] | 0;
-            }
-            waiting = 0;
             places?.ended(hand, told);
             ringReads.runs++;
-            ringReads.bytes += to - from;
+            ringReads.bytes += run.to - run.from;
         },
         /**
          * The worker done with all it was told of, `ms` at most, before the ring's memory goes: it
@@ -219,100 +220,46 @@ export function createRingHand(memory, tape, at, marks){
 /** @typedef {import('./draw-places.js').DrawPlaces} DrawPlaces */
 
 /**
- * The worker's side: a run where it lies compared with its copy, and the ring read through.
+ * The worker's side: the runs of the program's rings, each played where it lies and then read
+ * through (`RUN_WORD`).
  *
- * @param {object | null} run  this thread's part of the run's memory
+ * @param {object | null} memoryOf  this thread's part of the run's memory
  */
-export function createRingCheck(run){
-    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0 };
-    /** @type {any[]} */
-    const args = [null, null, 0, 0];
-    const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (run ?? {});
+export function createRingRuns(memoryOf){
+    /** What was played so, in bytes, for a report. */
+    const figures = { placed: 0 };
+    const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (memoryOf ?? {});
     let view = new Uint8Array(0);
-    let length = 0;
-    const check = {
+    return {
         figures,
-        /** Where in the run's memory the next run lies, -1 where nothing said so. */
-        next: -1,
-        /**
-         * A word of the program's side (`RING`). @param {number | undefined} kind
-         * @param {DataView} words @param {number} from  the byte of them it begins at
-         */
-        word(kind, words, from){
-            const at = words.getUint32(from, true) * 4;
-            const last = words.getUint32(from + 12, true);
-            if (kind === RING.THROUGH)
+        /** The call a run's record was read as is given what it plays. @param {any} call */
+        begins(call){
+            const { a: args, batch, runAt } = call;
+            const ring = batch.getUint32(runAt + RUN_WORD.RING * 4, true) * 4;
+            const from = ring + batch.getUint32(runAt + RUN_WORD.FROM * 4, true);
+            const to = ring + batch.getUint32(runAt + RUN_WORD.TO * 4, true);
+            args[0] = view = viewReaching(view, memory, to);
+            args[2] = from;
+            args[3] = to;
+            call.op = OP.CALL;
+            figures.placed += to - from;
+        },
+        /** It was played. @param {DataView} batch @param {number} at  its head in it */
+        ends(batch, at){
+            if (batch.getUint32(at + RUN_WORD.THROUGH * 4, true) === 0)
             {
-                readThrough(memory, at, words.getUint32(from + 4, true) * 4,
-                    words.getUint32(from + 8, true), last);
                 return;
             }
-            check.lies(at, last);
-        },
-        /**
-         * The arguments of a run sent as its place alone: the run's memory, its objects, and from
-         * where to where it lies there.
-         *
-         * @param {any} objects
-         */
-        played(objects){
-            args[0] = view;
-            args[1] = objects;
-            args[2] = check.next;
-            args[3] = check.next + length;
-            check.next = -1;
-            figures.placed += length;
-            return args;
-        },
-        /**
-         * The call that plays the next run, as it is read: given what it plays where that was
-         * sent as its place, else compared. What differs, null for none.
-         *
-         * @param {any} call  a `commands` of the reader's @returns {string | null}
-         */
-        meets(call){
-            const given = call.a[0];
-            if (given === null)
+            const ring = batch.getUint32(at + RUN_WORD.RING * 4, true) * 4;
+            const reader = batch.getUint32(at + RUN_WORD.READER * 4, true) * 4;
+            let before = at + (RUN_WORD.HEAD + batch.getUint32(at + RUN_WORD.OBJECTS * 4, true)) * 4;
+            for (let k = batch.getUint32(at + RUN_WORD.BEFORE * 4, true); k > 0; k--, before += 8)
             {
-                call.a = check.played(call.a[1]);
-                return null;
+                readThrough(memory, ring, reader, batch.getUint32(before, true),
+                    batch.getUint32(before + 4, true));
             }
-            return check.run(given, call.a[2] ?? 0, call.a[3] ?? given.byteLength);
-        },
-        /** Where the next run lies. @param {number} place @param {number} bytes */
-        lies(place, bytes){
-            view = viewReaching(view, memory, place + bytes);
-            check.next = place;
-            length = bytes;
-        },
-        /**
-         * The run played next, its copy's bytes from `from` to `to`. What differs, null for none.
-         *
-         * @param {Uint8Array} copy @param {number} from @param {number} to @returns {string | null}
-         */
-        run(copy, from, to){
-            const place = check.next;
-            check.next = -1;
-            figures.runs++;
-            figures.bytes += to - from;
-            const most = length === to - from ? length : 0;
-            let k = 0;
-            while (k < most && view[place + k] === copy[from + k])
-            {
-                k++;
-            }
-            return k === to - from ? null : otherAt(figures, to - from, length, k);
+            readThrough(memory, ring, reader, batch.getUint32(at + RUN_WORD.FROM * 4, true),
+                batch.getUint32(at + RUN_WORD.TO * 4, true));
         },
     };
-    return check;
 }
-
-/** @param {{ runs: number, others: number, first: string }} figures @param {number} copied
- * @param {number} length @param {number} byte */
-const otherAt = (figures, copied, length, byte)=>{
-    figures.others++;
-    const what = `run ${figures.runs} of ${copied} bytes, ${length} in the ring, is another from`
-        + ` byte ${byte} on`;
-    figures.first ||= what;
-    return what;
-};

@@ -13,12 +13,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readThrough } from '@bottlify/cellar/advanced';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { putBytes } from '../internal/guest-span.js';
 import { COMMAND, SHADOW } from '../seam/block.js';
 import { createCommandReader } from '../seam/shadow.js';
-import { createRingCheck } from './ring-reads.js';
+import { createRingRuns } from './ring-reads.js';
+import { NumberList } from '../internal/number-list.js';
+import { OP, createReader } from './wire.js';
+import { writerOverRing } from './wire.fixture.js';
 
 const [BLOCK, RING_AT, UP, BYTES, SLACK] = [0x1000, 0x3000, 0x10000, 4096, 512];
 
@@ -31,7 +33,13 @@ function made(below){
     words[at(BLOCK + SHADOW.COMMAND_BYTES)] = BYTES;
     /** What the worker was sent and has not played. @type {(() => void)[]} */
     const sent = [];
-    const check = createRingCheck({ memory });
+    const runs = createRingRuns({ memory });
+    const writer = writerOverRing();
+    const objects = [{}, null, {}];
+    const named = (/** @type {number} */ number)=>objects[number];
+    const reads = createReader({ ref: named, service: ()=>null, run: 'commands' });
+    const none = new NumberList();
+    let played = 0;
     /** @type {string[]} */
     const others = [];
     /** @type {string[]} */
@@ -51,18 +59,26 @@ function made(below){
             }
             const copy = new Uint8Array(records.length);
             putBytes(copy, 0, records, 0, copy.length);
-            const lies = hand.lies();
-            sent.push(()=>{
-                check.lies(lies, copy.length);
-                const other = check.run(copy, 0, copy.length);
-                other !== null && others.push(other);
-            });
-            hand.recorded((ring, marks, from, to)=>void sent.push(()=>
-                void readThrough(memory, ring, marks, from, to)), carrier);
+            const many = below(4);
+            const names = Array.from({ length: many }, (_, k)=>objects[k % 3]);
+            writer.names(names, one=>objects.indexOf(one));
+            writer.ran(7, hand.run, true, many, null, none, none);
+            const batch = writer.give();
+            hand.sent(carrier, null);
+            sent.push(()=>reads.read(batch.buffer, call=>{
+                const { batch: bytes, runAt } = call;
+                assert.equal(call.op, OP.RUN);
+                runs.begins(call);
+                const [within, list, from, to] = /** @type {any[]} */ (call.a);
+                played++;
+                assert.deepEqual([call.t, call.m, call.op, list ?? []], [7, 'commands', OP.CALL, names]);
+                Buffer.compare(within.slice(from, to), copy) === 0 || others.push(`run ${played}`);
+                runs.ends(/** @type {DataView} */ (bytes), runAt);
+            }, batch.length));
             return 1;
         } });
     let number = 0;
-    return { words, at, sent, check, others, refused, carrier, reader,
+    return { words, at, sent, runs, played: ()=>played, others, refused, carrier, reader,
         /** A record as a routine writes it, where the limit leaves room: else the host's call. */
         write(length = 8 + 4 * below(100)){
             const head = words[at(BLOCK + SHADOW.COMMAND_HEAD)];
@@ -100,8 +116,8 @@ for (const lag of [1, 3, 40])
         }
         assert.deepEqual(one.others, []);
         assert.deepEqual(one.refused, []);
-        assert.ok(one.check.figures.runs > 3000, `${one.check.figures.runs} runs`);
-        assert.ok(one.check.figures.bytes > 20 * BYTES);
+        assert.ok(one.played() > 3000, `${one.played()} runs`);
+        assert.ok(one.runs.figures.placed > 20 * BYTES);
         lag === 40 && assert.ok(full > 100, 'the program came upon a full ring');
     });
 }

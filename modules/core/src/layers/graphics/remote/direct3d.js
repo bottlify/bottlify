@@ -13,7 +13,7 @@
 import { keepsFloat32 } from '../d3d8/kept-format.js';
 import { createRecording, playedInPlace } from './replay.js';
 import { OP, WAIT } from './wire.js';
-import { createRingCheck } from './ring-reads.js';
+import { createRingRuns } from './ring-reads.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createRoom } from '../internal/room.js';
@@ -270,7 +270,7 @@ export function playedAtOnce(played, { lent, calls, run }){
     const lender = createLender({ ...lent, beforeWait: playHeld, lost: detail=>{
         throw new Error(`remote: ${detail}`);
     } });
-    const ring = createRingCheck(run);
+    const ring = createRingRuns(run);
     /** @type {any} */
     let answer;
     // A batch an answer still to come views is kept, as the worker keeps it, until it settles.
@@ -278,15 +278,13 @@ export function playedAtOnce(played, { lent, calls, run }){
         let given = false;
         let taking = true;
         played.read(buffer, call=>{
-            if (call.op === OP.RING)
+            if (call.op === OP.RUN)
             {
-                ring.word(call.serial, /** @type {DataView} */ (call.batch), call.lentAt);
+                const { batch, runAt } = call;
+                ring.begins(call);
+                played.play(call);
+                ring.ends(/** @type {DataView} */ (batch), runAt);
                 return;
-            }
-            const other = ring.next >= 0 && call.m === 'commands' ? ring.meets(call) : null;
-            if (other !== null)
-            {
-                throw new Error(`a ring read where it lies: ${other}`);
             }
             answer = played.play(call);
         }, length, start);
@@ -345,6 +343,10 @@ export function playedAtOnce(played, { lent, calls, run }){
                 ? back.then(()=>result) : back;
         },
         recorded: ()=>void playAll(),
+        ran(){
+            open = Math.max(0, open - 1);
+            playAll();
+        },
         // Every call is played as it is made.
         fence: playHeld,
     };

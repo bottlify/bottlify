@@ -57,7 +57,7 @@ import { grantWrites, requestWrites } from './read-back.js';
 import { FRAME, GATHER_LOOK_MS, GATHER_ROOM_MS, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn,
     openRingOut } from './ring.js';
 import { refusedRoom } from '../internal/lost-rooms.js';
-import { createRingCheck } from './ring-reads.js';
+import { createRingRuns } from './ring-reads.js';
 
 /** @import { createOrder, createPassed } from './order.js' */
 
@@ -949,6 +949,34 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
         }
     };
 
+    /** The record of a call nobody waits for ended. */
+    const unwaited = ()=>{
+        recordEnded();
+        brake();
+        // Lent bytes are claimed when the program locks them again, often
+        // the next frame: the batch goes at once, so the played side has
+        // read them by then rather than the claim copying them.
+        if (lender?.unsent() && elapsed(LENT_GAP_MS))
+        {
+            flush();
+            return;
+        }
+        // A turn may be long -- a program drawing a frame without giving
+        // the thread back -- and the played side idle until it ends: a
+        // call that finds the gap past sends the batch itself, at the end
+        // of a record. The clock is read only every so many calls.
+        if (gapMs > 0 && ++unchecked >= CHECKED_EVERY)
+        {
+            unchecked = 0;
+            if (elapsed(gapMs))
+            {
+                flush();
+                return;
+            }
+        }
+        soon();
+    };
+
     // Each promise is made apart from `called`: a closure there has every call, waited for or
     // not, make a context for it.
     /**
@@ -1022,42 +1050,30 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
                 }
                 return answerTo(number, name, arrived);
             }
-            recordEnded();
-            brake();
-            if (wait === WAIT.PACED)
+            if (wait !== WAIT.PACED)
             {
-                presents++;
-                flush();
-                const owed = presents - framesAhead;
-                if (presented >= owed)
-                {
-                    return undefined;
-                }
-                return hold(owed, name, result);
-            }
-            // Lent bytes are claimed when the program locks them again, often
-            // the next frame: the batch goes at once, so the played side has
-            // read them by then rather than the claim copying them.
-            if (lender?.unsent() && elapsed(LENT_GAP_MS))
-            {
-                flush();
+                unwaited();
                 return undefined;
             }
-            // A turn may be long -- a program drawing a frame without giving
-            // the thread back -- and the played side idle until it ends: a
-            // call that finds the gap past sends the batch itself, at the end
-            // of a record. The clock is read only every so many calls.
-            if (gapMs > 0 && ++unchecked >= CHECKED_EVERY)
+            recordEnded();
+            brake();
+            presents++;
+            flush();
+            const owed = presents - framesAhead;
+            if (presented >= owed)
             {
-                unchecked = 0;
-                if (elapsed(gapMs))
-                {
-                    flush();
-                    return undefined;
-                }
+                return undefined;
             }
-            soon();
-            return undefined;
+            return hold(owed, name, result);
+        },
+
+        /** A run's record was written (`RUN_WORD`): a call nobody waits for. */
+        ran(){
+            if (failure)
+            {
+                throw new Error(`remote: the played device stopped: ${failure}`);
+            }
+            unwaited();
         },
 
         recorded: soon,
@@ -1822,8 +1838,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
      * until `playBatch` returns, and `given` once nothing played from it views its bytes.
      */
     const batch = { queued: 0, sentAt: 0, taking: false, given: false };
-    /** What the rings read where they lie too are compared by, once one is told of. */
-    const ring = createRingCheck(run);
+    /** The runs of the program's rings, played where they lie. */
+    const ring = createRingRuns(run);
     /** @param {any} call  the reader's, filled again by the next record */
     const playCall = call=>{
         if (call.op === OP.FENCE)
@@ -1831,16 +1847,15 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
             post({ type: 'fenced', serial: call.serial });
             return undefined;
         }
-        if (call.op === OP.RING)
+        if (call.op === OP.RUN)
         {
-            ring.word(call.serial, call.batch, call.lentAt);
-            return undefined;
-        }
-        if (ring.next >= 0 && call.m === 'commands')
-        {
-            const other = ring.meets(call);
-            other !== null && post({ type: 'divergence', api: 'graphics', severity: 'loss',
-                detail: `a ring read where it lies: ${other}` });
+            const { batch: bytes, runAt } = call;
+            ring.begins(call);
+            doing.name = call.m;
+            played.play(call);
+            ring.ends(bytes, runAt);
+            did(doing.name);
+            return !failed;
         }
         // A call the caller waits for may be answered later, filling
         // its arguments then: they must outlive the batch's bytes.

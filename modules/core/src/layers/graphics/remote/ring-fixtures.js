@@ -91,6 +91,10 @@ export function carriedTo(played, options = {}){
             sender.recorded();
             after();
         } },
+        ran: { value: ()=>{
+            sender.ran();
+            after();
+        } },
         flush: { value: ()=>{
             sender.flush();
             after();
