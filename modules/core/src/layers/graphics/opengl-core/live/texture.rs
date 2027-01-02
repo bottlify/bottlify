@@ -1347,7 +1347,7 @@ pub unsafe fn whole(s: &mut State, id: usize, mips: bool) -> Option<u32> {
     let size = [first(w), first(h), if solid { first(layers) } else { layers }];
     let (old, next) = (d.whole as u32, if d.whole == 14 { 15 } else { 14 });
     drain(s);
-    allocate_storage(volume_key(id, next), fmt, size, last as u32 + 1, solid);
+    allocate_storage(s, [id as u32, next], fmt, size, last as u32 + 1, solid);
     for level in 0..=last {
         let Some(one) = level_size(s, id, &d, level) else { continue; };
         // One before the base may be of any size, and is read by itself.
@@ -1360,9 +1360,7 @@ pub unsafe fn whole(s: &mut State, id: usize, mips: bool) -> Option<u32> {
     if old != 0 { emit(50, core::ptr::null(), volume_key(id, old), 0); }
     d.whole = next as u16;
     d.gathered = last as u16 + 1;
-    let made = save(s, id, d);
-    *field(s, revision(id)) = serial(s);
-    made.then_some(volume_key(id, next))
+    save(s, id, d).then_some(volume_key(id, next))
 }
 
 unsafe fn level_image(s: &State, id: usize, level: u32) -> u32 {
@@ -1839,16 +1837,23 @@ pub(super) fn say_coarse(s: &mut State, fmt: u32) {
     if matches!(fmt, 0x8052..=0x8054 | 0x8059..=0x805b) { raster::report(s, 1 << 16, 0x1003, fmt); }
 }
 
-unsafe fn allocate_volume(key: u32, fmt: u32, w: u32, h: u32, d: u32, solid: bool) {
+unsafe fn allocate_volume(
+    s: &mut State, [id, level]: [u32; 2], fmt: u32, [w, h, d]: [u32; 3], solid: bool,
+) {
     if w == 0 || h == 0 || d == 0 {
-        emit(50, core::ptr::null(), key, 0);
+        emit(50, core::ptr::null(), volume_key(id as usize, level), 0);
     } else {
-        allocate_storage(key, fmt, [w, h, d], 1, solid);
+        allocate_storage(s, [id, level], fmt, [w, h, d], 1, solid);
     }
 }
 
-// So many levels in one storage.
-unsafe fn allocate_storage(key: u32, fmt: u32, [w, h, d]: [u32; 3], levels: u32, solid: bool) {
+// So many levels in one storage. What was bound of the texture is another storage's from here on:
+// a bind group is known by the texture's revision alone.
+unsafe fn allocate_storage(
+    s: &mut State, [id, level]: [u32; 2], fmt: u32, [w, h, d]: [u32; 3], levels: u32, solid: bool,
+) {
+    *field(s, revision(id as usize)) = serial(s);
+    let key = volume_key(id as usize, level);
     if block_bytes(fmt) != 0 {
         let (w, h) = (w.next_multiple_of(4), h.next_multiple_of(4));
         emit(59, [key, w, h, d, levels, texels::named(BLOCK_ARRAYS + block_format(fmt))].as_ptr(), 6, 0);
@@ -1917,7 +1922,7 @@ pub unsafe extern "C" fn multisample(
     if save(s, id, next) {
         drain(s);
         framebuffer::invalidate(s);
-        allocate_volume(volume_key(id, 0), fmt, w, h, d, false);
+        allocate_volume(s, [id as u32, 0], fmt, [w, h, d], false);
     }
 }
 
@@ -1997,7 +2002,7 @@ unsafe fn volume_storage(s: &mut State, t: u32, id: usize, proxy: Option<usize>,
     framebuffer::invalidate(s);
     release_layers(id, &old);
     if together {
-        allocate_storage(volume_key(id, 14), fmt, [w, h, d], levels, solid);
+        allocate_storage(s, [id as u32, 14], fmt, [w, h, d], levels, solid);
         for l in 0..levels {
             move_level(volume_key(id, l), volume_key(id, 14), l,
                 next.volumes[l as usize].map(u32::from));
@@ -2007,9 +2012,9 @@ unsafe fn volume_storage(s: &mut State, t: u32, id: usize, proxy: Option<usize>,
     for l in 0..levels {
         let [w, h, d, _] = next.volumes[l as usize].map(u32::from);
         if block_bytes(fmt) != 0 {
-            allocate_blocks(volume_key(id, l), fmt, w, h, d, native);
+            allocate_blocks(s, [id as u32, l], fmt, [w, h, d], native);
         } else {
-            allocate_volume(volume_key(id, l), fmt, w, h, d, solid);
+            allocate_volume(s, [id as u32, l], fmt, [w, h, d], solid);
         }
     }
 }
@@ -2027,12 +2032,14 @@ unsafe fn release_blocks(address: u32) {
     if address != 0 { emit(39, core::ptr::null(), address, 0); }
 }
 
-unsafe fn allocate_blocks(key: u32, fmt: u32, w: u32, h: u32, d: u32, native: bool) {
+unsafe fn allocate_blocks(
+    s: &mut State, [id, level]: [u32; 2], fmt: u32, [w, h, d]: [u32; 3], native: bool,
+) {
     if !native || w == 0 || h == 0 || d == 0 {
-        emit(50, core::ptr::null(), key, 0);
+        emit(50, core::ptr::null(), volume_key(id as usize, level), 0);
         return;
     }
-    allocate_storage(key, fmt, [w, h, d], 1, false);
+    allocate_storage(s, [id, level], fmt, [w, h, d], 1, false);
 }
 
 fn block_format(fmt: u32) -> u32 {
@@ -2160,7 +2167,7 @@ pub unsafe extern "C" fn compressed_volume(s: &mut State, target: u32, level: u3
     if !sub {
         framebuffer::invalidate(s);
         release_blocks(old);
-        allocate_blocks(key, fmt, w, h, d, native);
+        allocate_blocks(s, [id as u32, level], fmt, [w, h, d], native);
     }
     if !present { return; }
     if base != source {
@@ -2287,11 +2294,10 @@ pub unsafe fn array_mipmap(s: &mut State, id: usize) -> bool {
             let [w, h, layers] = size(level);
             d.volumes[level as usize] = [w, h, layers, fmt].map(|v| v as u16);
             release_blocks(core::mem::take(&mut d.blocks[level as usize]));
-            allocate_volume(volume_key(id, level), fmt, w, h, layers, solid);
+            allocate_volume(s, [id as u32, level], fmt, [w, h, layers], solid);
         }
         d.gathered = 0;
         if !save(s, id, d) { return true; }
-        *field(s, revision(id)) = serial(s);
     }
     framebuffer::invalidate(s);
     let how = if solid { framebuffer::AVERAGED_DEEP } else if texels::filtered(kept) { 1 }
@@ -2344,7 +2350,8 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
         framebuffer::invalidate(s);
         release_blocks(old);
         say_coarse(s, fmt);
-        allocate_volume(key, fmt, w, h, d, kind(s, id) == THREE);
+        let solid = kind(s, id) == THREE;
+        allocate_volume(s, [id as u32, level], fmt, [w, h, d], solid);
     }
     if source == 0 { return; }
     if depth_format(fmt) {
@@ -2386,8 +2393,7 @@ pub unsafe fn buffer_image(s: &mut State, id: usize) -> Option<u32> {
     d.seen = version;
     if d.volumes[0] != shape {
         d.volumes[0] = shape;
-        allocate_volume(key, internal, w, h, 1, false);
-        *field(s, revision(id)) = serial(s);
+        allocate_volume(s, [id as u32, 0], internal, [w, h, 1], false);
     }
     if !save(s, id, d) { return None; }
     let kept = texels::stored(internal);
