@@ -2310,7 +2310,7 @@ export function createGraphicsModule(){
                             ?? 'not said: the worker has not answered'
                             : `this thread, ${instance.glHere?.drawnBy()
                                 ?? (instance.playedHere.length > 0 ? 'Direct3D in Rust'
-                                    : 'nothing of OpenGL or Direct3D 7 to 9')}`,
+                                    : 'in JavaScript')}`,
                         // GLSL programs with what Rust leaves undrawn, linked once it drew: an
                         // earlier one would have had JavaScript draw (`graphics.rust`).
                         glslLate: seam?.glslLate ?? null,

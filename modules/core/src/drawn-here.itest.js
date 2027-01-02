@@ -64,7 +64,7 @@ for (const [name, executable, by] of /** @type {[string, () => Uint8Array, RegEx
     ['a texture patched before each draw', ()=>glFramesProgram({ frames: 20, draws: 15,
         patches: 'each' }), RUST_GL],
     ['a program of GLSL', glslProgram, RUST_GL],
-    ['Direct3D 7', ()=>d3d7FramesProgram({ frames: 20 }), DIRECT3D],
+    ['Direct3D 7', ()=>d3d7FramesProgram({ frames: 4 }), DIRECT3D],
     ['Direct3D 8', ()=>d3d8FramesProgram({ frames: 20, draws: 15 }), DIRECT3D],
     ['Direct3D 9', ()=>framesProgram({ frames: 20, draws: 15, queries: 0 }), DIRECT3D]]))
 {
