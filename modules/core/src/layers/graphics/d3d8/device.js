@@ -1417,6 +1417,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const bufferHome = {
         renderer, allocate, free,
         left: services.leftStorage, vertexFormat: D3DFMT_VERTEXDATA, reachable: false,
+        flags: behaviourFlags,
         spare: (bytes, kind)=>storage.whole(()=>allocate(bytes, true, kind), 0),
         more: 0,
         counts: videoMemory.counts,
