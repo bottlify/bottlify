@@ -53,7 +53,8 @@ in order, by one thread: they fit a readback or a query, not a frame.
 
 ## One count of references
 
-Status: by reading the routines and the crate, 2027-01-01; the program below is the test it is to pass.
+Status: what it rests on is held by a test of the engine as it is (`getters-contract.itest.js`, "only the
+host takes a count to zero"), 32 bits, one thread, 2027-01-02. The crate does not count so yet.
 
 **It can be one.** The count stays where the program's AddRef and Release move it, a word of guest memory
 (`createCountCells`). The crate keeps its address in the object's row and no number of its own. What the
@@ -64,8 +65,9 @@ go to the host at a count of 0 and at the last Release, and so does a getter of 
 (`boundGetterCode`). So another thread's guest code may move the count, but only the host takes it to zero
 or from it. The crate asks nothing else of it: whether it is zero, as a binding goes or a Release comes.
 
-**But it has to move the word too, not only read it.** An object the device owns, a back buffer or its depth
-surface, crosses zero in the guest, and the routine then moves the device's word with it. The first
+**But it has to move the word too, not only read it.** An object of Direct3D 9 that the device owns, a back
+buffer, crosses zero in the guest, and the routine then moves the device's word with it (Direct3D 8's has no
+such word, and goes to the host). The first
 reference to any object takes one on the device as well. So the crate moves the device's word by
 compare and exchange, as the routines do, and never by a store.
 
