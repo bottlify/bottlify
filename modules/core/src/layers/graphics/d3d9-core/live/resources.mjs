@@ -7,7 +7,8 @@
 import { commandSlot } from '../../d3d9/commands.js';
 import { D3DLOCK, D3DPRESENTFLAG } from '../../d3d8/constants.js';
 import { HANDED } from '../../internal/handed.js';
-import { D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
+import { CallRefused } from '../../internal/lost-rooms.js';
+import { D3DERR_INVALIDCALL, D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
 import { ByPlace } from '../../remote/by-place.js';
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../../d3d9/resources.js';
 
@@ -184,7 +185,8 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         const ref = held.get(owner);
         if (!ref)
         {
-            throw new Error('Unregistered D3D9 object ' + owner.constructor?.name);
+            throw new CallRefused('unregistered D3D9 object ' + owner.constructor?.name,
+                D3DERR_INVALIDCALL);
         }
         if (!ref.active)
         {
@@ -713,10 +715,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 const r = rects[first+j];
                 words.set([r.x1, r.y1, r.x2, r.y2], 8 + 4*j);
             }
-            if (probe.replay(words[1]) !== 1)
-            {
-                throw new Error('Expected one direct D3D9 Clear');
-            }
+            probe.replay(words[1]);
         }
     });
     if (eight)
@@ -792,10 +791,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             writeRect(words, 7, area);
             writeRect(words, 11, region);
         }
-        if (probe.replay(words[1]) !== 1)
-        {
-            throw new Error('Expected one direct D3D9 StretchRect');
-        }
+        probe.replay(words[1]);
     }
     /**
      * @param {number} w @param {number} h @param {any} autoDepth @param {any} [autoDepthFormat]

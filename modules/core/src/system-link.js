@@ -371,6 +371,13 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
             /** @param {any} request  as values @returns {boolean} whether the run took it */
             start: request=>ask('processes', 'start', [request]),
             /**
+             * This process's program ended, others still running in its worker: its parent
+             * waits for it, not for them. @param {number} code
+             */
+            left: code=>tell('process', 'left', [code]),
+            /** The last of those it left has ended, servers aside. @param {number} code */
+            lastEnded: code=>tell('process', 'lastEnded', [code]),
+            /**
              * Ends one of them where it runs, with the code; not waited on.
              *
              * @param {number} id @param {number} code

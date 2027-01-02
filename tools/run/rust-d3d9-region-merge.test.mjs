@@ -199,7 +199,7 @@ for (const [kind, dims, faces] of shapes)
     });
     if (!cube)
     {
-        test(kind + ' packet repeated scratch, direct followup and rejected batch', t=>{
+        test(kind + ' packet repeated scratch, direct followup and one refused', t=>{
             const { devices, calls } = pair(t);
             const [ref, got] = devices.map(d=>create(d, 1));
             const slot = commandSlot(box ? 'VolumeTexture.AddDirtyBox' : 'Texture.AddDirtyRect');
@@ -216,8 +216,9 @@ for (const [kind, dims, faces] of shapes)
             assert.equal(calls(), 2);
             for (const v of [p, q]) assert.equal(add(ref, v, 0), 0);
             for (const tex of [ref, got]) assert.equal(add(tex, area(10, 4, 12, 8), 0), 0);
-            assert.throws(()=>send([p, area(7, 0, 16, 1)]), /D3D9 error -1/);
-            assert.equal(calls(), 3);
+            assert.equal(send([p, area(7, 0, 16, 1)]), 2);
+            assert.equal(add(ref, p, 0), 0);
+            assert.equal(calls(), 4);
             assert.deepEqual(got.takeDirtyRegion(), ref.takeDirtyRegion());
         });
     }
