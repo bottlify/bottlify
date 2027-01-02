@@ -1223,6 +1223,10 @@ export function createScheduler(options){
     /** Set when another executor's call, answered inside this one's slice, made a thread ready. */
     let readiedInAnswer = false;
 
+    /** @param {any} thread @param {any} other  the thread on the processor, or null */
+    const ranksAbove = (thread, other)=>other !== null
+        && absolutePriority(thread.priority) > absolutePriority(other.priority);
+
     /**
      * A thread made ready during a long turn here that one of the other
      * executors is free to run ends the turn, so it starts there now rather
@@ -1232,7 +1236,8 @@ export function createScheduler(options){
      * ahead of the one that let it go: the turn is long for threads that only
      * compute, and a thread woken by another -- a loader's event for the
      * thread that draws -- waited out a quarter of a millisecond, the loading
-     * screen of a game a fifth slower in frames.
+     * screen of a game a fifth slower in frames. One of a higher priority than
+     * the running thread ends any turn, a solo one too.
      *
      * @param {any} thread
      */
@@ -1267,7 +1272,7 @@ export function createScheduler(options){
             }
             canMove ||= current !== null && allowedOn(current, remote.index);
         }
-        if (longTurn)
+        if (longTurn || ranksAbove(thread, current))
         {
             longTurn = false;
             cpu.stop();
@@ -3485,6 +3490,31 @@ export function createScheduler(options){
                 noteReady(thread);
             }
             return previous;
+        },
+
+        /**
+         * Sets a thread's relative priority. A ready thread this puts above the
+         * running one takes the processor at once, as on Windows: a sound library
+         * starts its mixer, makes it time-critical and counts on it having run.
+         *
+         * @param {any} thread @param {number} relative
+         */
+        setPriority(thread, relative){
+            thread.priority = relative;
+            if (thread !== current)
+            {
+                if (ranksAbove(thread, current))
+                {
+                    noteReady(thread);
+                }
+                return;
+            }
+            const above = threads.find(one=>one.state === ThreadState.READY
+                && !(one.suspendCount > 0) && !placedElsewhere(one) && ranksAbove(one, thread));
+            if (above)
+            {
+                noteReady(above);
+            }
         },
 
         /** @param {any} thread @param {number} exitCode */

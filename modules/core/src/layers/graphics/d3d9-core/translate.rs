@@ -184,13 +184,14 @@ struct Info {
     // Inputs or outputs of model 3 are named by an index that is known as the shader runs.
     indexed_in: bool,
     indexed_out: bool,
-    // Coordinates divided by their third or fourth, of ps_1_4.
-    divided: bool,
     // The subroutines: a label's number, and where its first instruction is.
     labels: [(usize, usize); 64],
     labelled: usize,
     // The temporary the first of a co-issued pair writes, and where: the second reads it as it was.
     held: Option<(usize, usize)>,
+    // One of them, or the program, is left from inside a block. Each is then a loop that goes round
+    // once, which a `ret` breaks: out of the loops in it too, by a word of its own (`gone`).
+    left_early: bool,
     texcoords: u32,
     temp: u32,
     colors: u32,
@@ -236,10 +237,10 @@ impl Info {
             shared: 0,
             indexed_in: false,
             indexed_out: false,
-            divided: false,
             labels: [(0, 0); 64],
             labelled: 0,
             held: None,
+            left_early: false,
             texcoords: 0,
             temp: 0,
             colors: 0,
@@ -510,8 +511,7 @@ impl Info {
             match (s.register >> 8) & 15 {
                 0 | 1 | 11 | 12 => {}
                 2..=8 if p && self.version.major == 1 => {}
-                9 | 10 if p && self.version.major == 1 && self.version.minor == 4
-                    && matches!(opcode, 64 | 66) => self.divided = true,
+                9 | 10 if self.version.major == 1 && matches!(opcode, 64 | 66) => {}
                 _ => return Err(Error::Operand),
             }
             if relative(s) {
@@ -661,6 +661,22 @@ fn by(text: &mut Text, s: Operand) -> Result {
     Ok(())
 }
 fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
+    // _dz and _dw of ps_1_4's texld and texcrd: x and y over the swizzled z or w, 1.0 over none.
+    // The components left are undefined there.
+    if let over @ (9 | 10) = (s.register >> 8) & 15 {
+        let whole = Operand { register: s.register & !0xf00, ..s };
+        let over = if over == 9 { ".z" } else { ".w" };
+        for (before, after) in [
+            ("vec4f(select(", ".xy/"),
+            ("", over),
+            (",vec2f(1.0),", over),
+        ] {
+            text.write_str(before)?;
+            source(text, info, whole, plus)?;
+            text.write_str(after)?;
+        }
+        return Ok(text.write_str("==0.0),0.0,1.0)")?);
+    }
     let n = index(s) + plus;
     // Wrap the entire swizzled read, including any PS 1.x constant clamp.
     let (prefix, suffix) = match (s.register >> 8) & 15 {
@@ -673,8 +689,6 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
         6 => ("(vec4f(1.0)-", ")"),
         7 => ("(", "*2.0)"),
         8 => ("(", "*(-2.0))"),
-        9 => ("byThird(", ")"),
-        10 => ("byFourth(", ")"),
         11 => ("abs(", ")"),
         12 => ("(-abs(", "))"),
         _ => return Err(Error::Operand),
@@ -861,10 +875,6 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             "@group({group}) @binding({}) var samp{n}:sampler;",
             binding + 1
         )?;
-    }
-    if info.divided {
-        t.write_str("fn byThird(v:vec4f)->vec4f{return select(v/v.z,vec4f(0.0),v.z==0.0);}\n")?;
-        t.write_str("fn byFourth(v:vec4f)->vec4f{return select(v/v.w,vec4f(0.0),v.w==0.0);}\n")?;
     }
     if info.beyond {
         // Zero past what the program ever wrote, and wherever the hardware processes vertices:
@@ -1343,6 +1353,10 @@ impl Flow {
         *self.blocks.get_mut(self.depth).ok_or(Error::Limit)? = code;
         self.depth += 1;
         Ok(())
+    }
+    // Of the program or of a subroutine, and not in a block of it.
+    fn at_the_end(&self) -> bool {
+        self.depth == 0 || self.blocks[self.depth - 1] == 25
     }
     fn close(&mut self) -> Result<u8> {
         self.depth = self.depth.checked_sub(1).ok_or(Error::Control)?;
@@ -1920,6 +1934,7 @@ fn translate(
     t.write_str(MATH)?;
     let mut end = 1;
     let mut legacy = Legacy::default();
+    let mut inside = 0usize;
     while let Some(i) = decoder.next().map_err(|error| {
         meta[0] = error.at as u32;
         meta[1] = words.get(error.at).copied().unwrap_or_default() & 65535;
@@ -1939,6 +1954,12 @@ fn translate(
             legacy.lower(&mut i, &mut info)?;
         }
         info.inspect(&i)?;
+        match i.token & 65535 {
+            27 | 38 | 40 | 41 => inside += 1,
+            29 | 39 | 43 => inside = inside.saturating_sub(1),
+            28 => info.left_early |= inside > 0,
+            _ => {}
+        }
         if i.token & 65535 == 30 {
             *info.labels.get_mut(info.labelled).ok_or(Error::Limit)? = (index(i.sources[0]), decoder.place());
             info.labelled += 1;
@@ -2034,17 +2055,29 @@ fn translate(
     // A subroutine is written out at each of its calls, as none calls itself.
     let mut callers = [decoder; 8];
     let mut calls = 0;
+    let early = info.left_early;
+    let once = |t: &mut Text, calls: usize| match early {
+        true => write!(t, "var gone{calls}=false;loop{{\n"),
+        false => Ok(()),
+    };
+    let done = |t: &mut Text| t.write_str(if early { "break;}\n" } else { "" });
+    once(t, 0)?;
     while let Some(i) = decoder.next()? {
         meta[0] = i.at as u32;
         meta[1] = i.token & 65535;
         let mut i = i;
         match i.token & 65535 {
+            28 if !flow.at_the_end() => {
+                writeln!(t, "gone{calls}=true;break;")?;
+                continue;
+            }
             // The first past the program's own instructions is a subroutine's.
             28 | 30 if calls == 0 => break,
             28 | 30 => {
                 if flow.close()? != 25 {
                     return Err(Error::Control);
                 }
+                done(t)?;
                 t.write_str("}\n")?;
                 calls -= 1;
                 decoder = callers[calls];
@@ -2061,6 +2094,7 @@ fn translate(
                 flow.open(25)?;
                 *callers.get_mut(calls).ok_or(Error::Limit)? = decoder;
                 calls += 1;
+                once(t, calls)?;
                 decoder.goes_to(place);
                 continue;
             }
@@ -2084,7 +2118,11 @@ fn translate(
         if first {
             info.held = Some((index(i.dest), i.at));
         }
+        if early && matches!(i.token & 65535, 29 | 39) {
+            writeln!(t, "if(gone{calls}){{break;}}")?;
+        }
     }
+    done(t)?;
     if calls != 0 {
         return Err(Error::Control);
     }
