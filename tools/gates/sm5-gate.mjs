@@ -24,7 +24,7 @@ import { assemble, dclTemps, dclThreadGroup, dclUavRaw, ishl, ldRaw, lu, modifie
     u, vThreadID } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
 // reference: the values the gate compares are worked out here, and no renderer is run
 import { parseDxbc, SHADER_KIND } from '../../modules/core/src/layers/graphics/d3d10/dxbc.js';
-import { MODIFIER, OPCODE } from '../../modules/core/src/layers/graphics/d3d10/sm4.js';
+import { MODIFIER, OPCODE, OPERAND } from '../../modules/core/src/layers/graphics/d3d10/sm4.js';
 import { rustShaders } from
     '../../modules/core/src/layers/graphics/d3d10-core/rust-shaders.fixture.js';
 import { isMain } from '../lib/common.mjs';
@@ -302,6 +302,55 @@ function programs(){
     return all;
 }
 
+/** How many elements a shader of written numbers works out, one after another. */
+const WRITTEN = 8;
+/**
+ * The same commands over numbers written in the shader itself, one source at a time and all of
+ * them: WGSL works out what it can of those as it reads the module, and refuses the whole of it for
+ * an infinity, an overflow or a division by nought.
+ */
+function writtenPrograms(){
+    /** @type {ReturnType<typeof programs>} */
+    const all = [];
+    for (const [name, command] of Object.entries(COMMANDS))
+    {
+        // A denormal is flushed or not as the compiler has it, which no program can count on.
+        const input = inputs(command).slice(0, WRITTEN * 16).map(word=>(command.takes === 'f'
+            && (word & 0x7f800000) === 0 ? word & 0x80000000 : word));
+        const sources = Array.from({ length: command.sources }, (_, at)=>at);
+        const wide = command.takes === 'd';
+        for (const written of new Set([...sources.map(at=>[at]), sources,
+            sources.slice(0, -1)].filter(one=>one.length).map(String)))
+        {
+            const of = written.split(',').map(Number);
+            const instructions = Array.from({ length: WRITTEN }, (_, row)=>{
+                const from = sources.map(at=>{
+                    const place = row * 16 + at * 4;
+                    const words = [...input.slice(place, place + 4)];
+                    return !of.includes(at) ? r(1 + at) : wide
+                        ? { type: OPERAND.IMMEDIATE64, indices: [], immediate: words }
+                        : lu(...words);
+                });
+                const into = Array.from({ length: command.results ?? 1 }, (_one, at)=>(
+                    wide && command.gives !== 'd' ? r(5, 'xy') : r(5 + at)));
+                return [...sources.filter(at=>!of.includes(at)).map(at=>ldRaw(r(1 + at),
+                    lu(row * 64 + at * 16), u(0))),
+                { opcode: OPCODE[/** @type {keyof typeof OPCODE} */ (name)],
+                    operands: [...into, ...from], destinations: into.length },
+                ...into.map((_one, at)=>storeRaw(u(1), lu(row * 64 + at * 16), r(5 + at)))];
+            }).flat();
+            const shader = rustShaders.translateShader(/** @type {any} */ (parseDxbc(assemble(
+                /** @type {any} */ ({ kind: SHADER_KIND.COMPUTE, major: 5, instructions: [
+                    dclUavRaw(0), dclUavRaw(1), dclTemps(8), dclThreadGroup(1, 1, 1),
+                    ...instructions, ret()] })))), {});
+            const { code, entries } = rustShaders.linkCompute(shader);
+            all.push({ name: `${name} with source ${written} written in it`, command, code, entries,
+                refused: shader.unsupported, input, modifier: 0, saturate: false });
+        }
+    }
+    return all;
+}
+
 /** What WGSL leaves to the card where a source or the answer is no finite number: a software one
  * answers otherwise than any card of Direct3D does, and nothing of ours is in it. */
 const CARDS = new Set(['EXP', 'LOG', 'FRC'].map(name=>COMMANDS[name]));
@@ -344,7 +393,7 @@ function wrong({ command, input, modifier, saturate }, output){
     };
     const moves = (command === COMMANDS.MOV || chooses) && modifier === 0 && !saturate;
     const flush = (/** @type {number} */ value)=>(takes === 'f' && !moves ? flushed(value) : value);
-    for (let at = 0; at < CASES; at++)
+    for (let at = 0; at < input.length / 16; at++)
     {
         const lanes = across ? 1 : takes === 'd' || gives === 'd' ? 2 : 4;
         for (let lane = 0; lane < lanes; lane++)
@@ -358,6 +407,11 @@ function wrong({ command, input, modifier, saturate }, output){
                 continue;
             }
             if (CARDS.has(command) && !(Number.isFinite(given[0]) && Number.isFinite(answer)))
+            {
+                continue;
+            }
+            // What a compiler makes of a written NaN is its own; that it takes one is asked here.
+            if (input.length < CASES * 16 && given.flat().some(Number.isNaN))
             {
                 continue;
             }
@@ -540,7 +594,7 @@ function runner(){
 }
 
 async function main(){
-    const all = programs();
+    const all = [...programs(), ...writtenPrograms()];
     const shapes = forms();
     const runs = memoryRuns(), reads = textureReads();
     let fine = 0, taken = 0, left = 0, seen = 0;
@@ -549,7 +603,8 @@ async function main(){
         {
             const { name, refused, code, entries, input } = program;
             const got = refused.length ? { error: `refused: ${refused.join()}` }
-                : await call('commandRun', code, entries, [...input], CASES);
+                : await call('commandRun', code, entries, [...input],
+                    input.length === CASES * 16 ? CASES : 1);
             const said = got.error ?? wrong(program, got.words);
             fine += said ? 0 : 1;
             said && console.log(`${name}: ${said}`);
@@ -581,7 +636,7 @@ async function main(){
         }
     });
     console.log(`${fine} of ${all.length} shaders of one command answer as the specification has`
-        + ` them, over ${CASES * 4} values of each source`);
+        + ` them, over ${CASES * 4} values of each source, or ${WRITTEN * 4} written in it`);
     console.log(`${left} of ${runs.length} stores and atomic operations leave what the`
         + ' specification has');
     console.log(`${seen} of ${reads.length} reads of textures, over ${READS} places each, answer`
