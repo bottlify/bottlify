@@ -394,7 +394,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     /** How far its GPU ran behind, as it said last. @type {FrameLatencyState | null} */
     let latency = null;
     /** @type {{ runs: number, bytes: number, others: number, first: string,
-     *     placed: number } | null} */
+     *     placed: number, draws: string } | null} */
     let ringCheck = null;
     /** What the worker's device held, as it said last (`ledger.js`). @type {any} */
     let gpuMemory = null;

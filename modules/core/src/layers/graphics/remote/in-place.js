@@ -882,6 +882,22 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             }
             return into;
         },
+        /**
+         * Where a range lies in one place as the program has it now, whatever was lent of it; null
+         * where it does not. Read before the next is asked.
+         *
+         * @param {number} address @param {number} length
+         */
+        whereLies(address, length){
+            const place = placed(address, length);
+            if (place < 0)
+            {
+                return null;
+            }
+            LIES.view = borrower.memory(place + length);
+            LIES.at = place;
+            return LIES;
+        },
         /** @param {boolean} now  whether a call is being played @param {string} [name]  which */
         playing(now, name = ''){
             playing = now;
@@ -943,6 +959,8 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
 
 /** No lend of `taken`: past any there may be, and a number made nowhere, as Infinity is. */
 const NONE = 2 ** 30 - 1;
+/** What `whereLies` answers, filled again. */
+const LIES = { view: /** @type {Uint8Array} */ (new Uint8Array(0)), at: 0 };
 
 /** A frame of the memory: a span lies together in it within one. */
 const FRAME = 0x10000;

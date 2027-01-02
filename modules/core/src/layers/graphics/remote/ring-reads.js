@@ -16,6 +16,7 @@
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
+import { drawReads } from './draw-reads.js';
 
 /** D3DUSAGE_DYNAMIC. */
 const DYNAMIC = 0x200;
@@ -167,14 +168,18 @@ export function createRingHand(memory, tape, at, marks){
  * @param {object | null} run  this thread's part of the run's memory
  */
 export function createRingCheck(run){
-    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0 };
+    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0, draws: '' };
     /** @type {any[]} */
     const args = [null, null, 0, 0];
     const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (run ?? {});
     let view = new Uint8Array(0);
     let length = 0;
     const check = {
-        figures,
+        /** And the draws' reads, as they are now. */
+        get figures(){
+            figures.draws = drawReads.line();
+            return figures;
+        },
         /** Where in the run's memory the next run lies, -1 where nothing said so. */
         next: -1,
         /**
@@ -223,6 +228,7 @@ export function createRingCheck(run){
             check.next = -1;
             figures.runs++;
             figures.bytes += to - from;
+            drawReads.on = true;
             const most = length === to - from ? length : 0;
             let k = 0;
             while (k < most && view[place + k] === copy[from + k])

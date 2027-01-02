@@ -9,6 +9,7 @@ import { D3DLOCK, D3DPRESENTFLAG } from '../../d3d8/constants.js';
 import { HANDED } from '../../internal/handed.js';
 import { D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
 import { ByPlace } from '../../remote/by-place.js';
+import { DYNAMIC } from '../../remote/draw-reads.js';
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../../d3d9/resources.js';
 
 /** @param {Uint32Array} words @param {number} at @param {any} rect */
@@ -393,7 +394,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         resource(owner, 'Buffer', (/** @type {number} */ id)=>{
             probe['create'+kind](id, ...args);
             probe.addStorage(id, owner.base, true);
-            memory.add(id, owner.base, owner.length, true);
+            memory.add(id, owner.base, owner.length, true, (owner.usage & DYNAMIC) !== 0);
         });
         const id = identify(owner);
         memory.attach(probe, owner, id);
@@ -403,7 +404,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             if (address)
             {
                 probe.addStorage(id, address);
-                memory.add(id, address, owner.length, false);
+                memory.add(id, address, owner.length, false, true);
             }
             return address;
         };
