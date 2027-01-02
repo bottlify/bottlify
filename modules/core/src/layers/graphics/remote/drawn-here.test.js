@@ -12,6 +12,10 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
 import { D3DPT } from '../d3d8/constants.js';
+import { DEVICE_IDS } from '../d3d7/constants.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
+import { DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT,
+    DDSD_WIDTH } from '../ddraw/constants.js';
 import { machineHere } from './drawn-here.fixture.js';
 
 const BASE = 0x40000000;
@@ -97,5 +101,35 @@ test('createDirect3D10: what the core in Rust has of a buffer comes back to the 
     const at = (mapped.mapped ?? mapped).pData - BASE;
     assert.deepEqual([...here.ram.subarray(at, at + 16)], Array(16).fill(7));
     assert.ok(gpu.of('copyBufferToBuffer').length > 0, 'the GPU copied it');
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('createDirect3D7: a draw over a surface of DirectDraw\'s is the core\'s in Rust', async()=>{
+    const gpu = createFakeDevice();
+    const here = machineHere({ gpu, base: BASE });
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    let next = BASE;
+    const draw = createDirectDraw({ version: 7, screenWidth: 8, screenHeight: 8,
+        allocate: (/** @type {number} */ bytes)=>{
+            const at = next;
+            next += bytes + 0x100;
+            return at;
+        } });
+    draw.setCooperativeLevel(0x10044, DDSCL_NORMAL);
+    const { surface } = draw.createSurface({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
+        caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 });
+    const { device: d3d } = here.createDirect3D7(draw, { backend })
+        .createDevice(DEVICE_IDS.TNLHAL, surface);
+    // It has none of its own, and draws nothing without.
+    assert.equal(d3d.SetViewport({ X: 0, Y: 0, Width: 8, Height: 8,
+        MinZ: 0, MaxZ: 1 }), D3D_OK);
+    d3d.BeginScene();
+    assert.equal(d3d.DrawPrimitive(D3DPT.TRIANGLELIST, FVF.XYZ,
+        new Uint8Array(new Float32Array(9).fill(0.5).buffer), 3), D3D_OK);
+    d3d.EndScene();
+    await d3d.idle();
+    assert.equal(gpu.of('draw').length + gpu.of('drawIndexed').length, 1);
+    assert.deepEqual(vertexRead(gpu), new Float32Array(9).fill(0.5));
     assert.deepEqual(gpu.errors, []);
 });
