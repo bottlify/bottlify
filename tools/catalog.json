@@ -1942,6 +1942,20 @@
    ]
   },
   {
+   "path": "tools/gates/gl-assembly-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust draw ARB vertex and fragment programs as their extensions have them: every instruction, state, parameter, target and result?",
+   "command": "npm run cdp:assembly",
+   "tests": [
+    "tools/gates/gl-assembly-gate.test.js"
+   ],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-format-gate.mjs",
    "category": "gates",
    "kind": "gate",

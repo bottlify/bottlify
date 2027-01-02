@@ -1848,6 +1848,7 @@ unsafe fn queue_pixels(s: &mut State, count: u32) -> Option<()> {
     s[KEY + 2 + 9] = 0;
     s[KEY + 2 + 17] = 0;
     let pipe = find_pipeline(s, KEY + 26)?;
+    if lost(s, pipe) { return Some(()); }
     reserve(s, 0)?;
     queue_draw(s, pipe, false, 0, count, NON_INDEXED)
 }

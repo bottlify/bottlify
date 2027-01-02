@@ -41,6 +41,8 @@ import { portOver } from '../src/layers/memory/pointers.fixture.js';
 import { glRun } from '../src/layers/graphics/opengl/run.fixture.js';
 import { roomy } from '../src/layers/cache/testing.fixture.js';
 
+/** Of a pipeline's table: where its textures, and the count of its vec4s, lie (shader.rs). */
+const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [2560, 2576, 2597];
 const url = new URL('../src/layers/graphics/opengl-core/live/renderer.wasm', import.meta.url);
 const module = new WebAssembly.Module(readFileSync(url));
 /** How many commands were played, negative where one of them was left out. */
@@ -58,7 +60,7 @@ const triangle = record('glDrawElements', 4, 3, 0x1405, 0, 0, 1, 2);
 /** The text `link` made, whose place is after the slots in its scratch. */
 /** The text of two ARB programs' pipeline, null where one is refused; `slots` gets its layout. */
 function linkArb({ state, wasm, memory }, slots, vertex, fragment){
-    let at = slots + 4096;
+    let at = slots + 4 * SLOT_WORDS;
     [vertex, fragment].forEach((text, stage)=>{
         const bytes = new TextEncoder().encode(text);
         new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
@@ -69,7 +71,7 @@ function linkArb({ state, wasm, memory }, slots, vertex, fragment){
     return size > 0 ? linkedText(memory, slots, size) : null;
 }
 const linkedText = (memory, slots, size)=>{
-    const text = new Uint32Array(memory.buffer, slots, 660)[658];
+    const text = new Uint32Array(memory.buffer, slots, SLOT_WORDS)[COUNT_AT + 2];
     return new TextDecoder().decode(new Uint8Array(memory.buffer, text, size).slice());
 };
 
@@ -116,7 +118,7 @@ function context(heap = false, objects = false){
     const params = layout + 65536;
     const indices = params + 8388608;
     const input = new Uint32Array(memory.buffer, data, 16384);
-    const vectors = new Uint32Array(memory.buffer, layout + 656*4, 1);
+    const vectors = new Uint32Array(memory.buffer, layout + COUNT_AT*4, 1);
     vectors[0] = 9;
     wasm.init(state, 640, 480);
     wasm.targets(state, params, indices);
@@ -177,7 +179,7 @@ test('EXT back face selected before enabling two-sided stencil survives the swit
 
 test('a new sampler changes a binding while the vertex layout is reused', ()=>{
     const c = context();
-    new Uint32Array(c.memory.buffer, c.layout + 640*4, 8)[0] = 1;
+    new Uint32Array(c.memory.buffer, c.layout + TEXTURES_AT*4, 8)[0] = 1;
     assert.equal(c.play(record('glBindTexture', 0xde1, 13), triangle,
         record('glTexParameteri', 0xde1, 0x2802, 0x812f), triangle), 4);
     assert.equal(c.draws[0][0], c.draws[1][0]);
@@ -230,7 +232,7 @@ test('the fixed shader packs only live fields and respects dynamic offset alignm
     new Uint32Array(c.memory.buffer, c.layout, 2).set([COLOUR, 1]);
     assert.equal(c.play(triangle, record('glColor4f', ...floats(1, 0, 0, 1)), triangle), 3);
     assert.equal(c.draws[1][2], 512);
-    c.vectors[0] = 129;
+    c.vectors[0] = 513;
     assert.ok(c.play(triangle) < 0);
 });
 
@@ -838,16 +840,16 @@ test('Rust links fixed and ARB stages and rejects an unknown instruction', ()=>{
     const c = context(true);
     const { memory, play } = c;
     const at = 20 << 20;
-    const slots = new Uint32Array(memory.buffer, at, 660);
+    const slots = new Uint32Array(memory.buffer, at, SLOT_WORDS);
     play(record('glBindBuffer', 0x8892, 1), record('glVertexPointer', 3, 0x1406, 12, 0),
         record('glEnableClientState', 0x8074), triangle);
     assert.ok(linkArb(c, at, '', ''));
-    assert.equal(slots[656], 6);
+    assert.equal(slots[COUNT_AT], 6);
     const text = linkArb(c, at, '!!ARBvp1.0\nOPTION ARB_position_invariant; MOV result.color,'
         + ' vertex.color; END',
     '!!ARBfp1.0\nTEMP a; TEX a, fragment.texcoord[0], texture[1], 2D;'
         + ' MUL result.color, a, program.env[0]; END');
-    assert.equal(slots[641], 1);
+    assert.equal(slots[TEXTURES_AT + 1], 1);
     assert.match(text, /textureSample/);
     assert.equal(linkArb(c, at, '', '!!ARBfp1.0\nBOGUS result.color, fragment.color; END'), null);
 });
@@ -5279,6 +5281,90 @@ test('six user planes store the inverse transpose at call time and keep f64 repl
     check('glIsEnabled', 0x3005);
     check('glClipPlane', 0x3006, source);
     check('glGetClipPlane', 0x2fff, out);
+});
+
+test('ARB texts are taken and refused alike, right ones and ones with a word wrong', async t=>{
+    /** @type {any[]} */
+    let clients = [];
+    const random = (seed=>n=>{
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return Math.floor(seed / 2 ** 32 * n);
+    })(20270102);
+    const one = list=>list[random(list.length)];
+    const masks = ['', '', '.x', '.xyz', '.yw', '.w'];
+    /** By how many sources each takes, and those of scalars. */
+    const shapes = (names, count, scalar)=>names.split(' ').map(op=>[op, count, scalar]);
+    const both = [...shapes('ABS FLR FRC LIT MOV', 1), ...shapes('ADD DP3 DP4 DPH DST MAX MIN', 2),
+        ...shapes('MUL SGE SLT SUB XPD', 2), ['MAD', 3], ...shapes('EX2 LG2 RCP RSQ', 1, true),
+        ['POW', 2, true]];
+    const ofVertex = [...both, ...shapes('EXP LOG', 1, true)];
+    const ofFragment = [...both, ...shapes('CMP LRP', 3), ...shapes('COS SIN SCS', 1, true)];
+    const state = ['light[1].position', 'light[0].diffuse', 'material.ambient',
+        'material.back.specular', 'matrix.mvp.row[2]', 'matrix.modelview.inverse.row[1]',
+        'matrix.texture[3].transpose.row[0]', 'fog.color', 'fog.params', 'lightmodel.ambient',
+        'lightprod[2].front.diffuse', 'clip[1].plane', 'texenv[1].color', 'texgen[0].eye.s',
+        'point.size', 'depth.range', 'light[2].spot.direction'];
+    /** A program as the grammar has it, by words. */
+    const made = vertex=>{
+        const lines = [];
+        if (random(4) === 0)
+        {
+            lines.push(vertex ? 'OPTION ARB_position_invariant' : one(['OPTION ARB_fog_exp',
+                'OPTION ARB_precision_hint_fastest']));
+        }
+        lines.push('TEMP r0 , r1', 'PARAM c = { 1 , - 0.5 , .25 }', 'PARAM p = program.local[ 3 ]',
+            'PARAM m[4] = { state.matrix.projection }',
+            'PARAM n[] = { program.env[2..4] , { 1 } , 2.5 }',
+            `ATTRIB in0 = ${vertex ? 'vertex.texcoord[2]' : 'fragment.texcoord[2]'}`,
+            `OUTPUT out0 = ${vertex ? 'result.texcoord[1]' : 'result.color'}`, 'ALIAS s = r1');
+        vertex && lines.push('ADDRESS a0', 'ARL a0.x , c.y');
+        const source = scalar=>{
+            const from = one(['r0', 's', 'c', 'p', 'm[2]', 'n[1]', 'in0', '{ 1 , 2 }',
+                'program.env[7]', `state.${one(state)}`, ...vertex ? ['m[a0.x + 1]', 'vertex.normal']
+                    : ['fragment.color', 'fragment.position']]);
+            return `${one(['', '', '- ', '+ '])}${from}${scalar ? one(['.x', '.w', '.y'])
+                : one(['', '', '.x', '.wzyx', '.xxyy'])}`;
+        };
+        const to = ()=>one(['r0', 's', 'out0', vertex ? 'result.color' : 'r1']) + one(masks);
+        for (let n = 1 + random(8); n > 0; n--)
+        {
+            const [op, count, scalar] = one(vertex ? ofVertex : ofFragment);
+            lines.push(`${op}${!vertex && random(4) === 0 ? '_SAT' : ''} ${to()} , ${
+                Array.from({ length: count }, ()=>source(scalar)).join(' , ')}`);
+        }
+        lines.push(`SWZ ${to()} , ${one(['r0', 'c', 'in0'])} , x , - 1 , - y , 0`);
+        vertex || lines.push(`${one(['TEX', 'TXP', 'TXB'])} ${to()} , ${source()} , texture[${
+            random(8)}] , ${one(['2D', 'CUBE', '3D', 'RECT', '1D'])}`, `KIL ${source()}`);
+        return `${vertex ? '!!ARBvp1.0' : '!!ARBfp1.0'}\n${lines.join(' ;\n')} ;\nEND`;
+    };
+    const words = ['r0', ',', ';', '.x', '5', 'c', '{', '}', '-', 'MOV', 'result.color',
+        'TEMP', 'END', 'a0.x', 'fragment.color', 'vertex.position', '2D', '0.5', '[', ']', '.xy', '#',
+        'OPTION'];
+    let [taken, refused] = [0, 0];
+    for (let k = 0; k < 1200; k++)
+    {
+        // Nothing is given back of a fixture's memory.
+        clients = k % 60 ? clients : await libraries(t);
+        const vertex = random(2) === 0;
+        let text = made(vertex);
+        if (k % 2)
+        {
+            const parts = text.split(' ');
+            const at = 1 + random(parts.length - 1);
+            parts.splice(at, random(2), ...random(3) ? [one(words)] : []);
+            text = parts.join(' ');
+        }
+        const target = vertex ? 0x8620 : 0x8804;
+        const answers = clients.slice(0, 2).map(({ call, bytes })=>{
+            bytes.set(new TextEncoder().encode(text), 0x3000);
+            call('glProgramStringARB', target, 0x8875, text.length, 0x3000);
+            return call('glGetError');
+        });
+        assert.equal(answers[1], answers[0], text);
+        k % 2 || assert.equal(answers[1], 0, text);
+        answers[0] ? refused++ : taken++;
+    }
+    assert.ok(taken > 600 && refused > 300, `${taken} taken and ${refused} refused`);
 });
 
 test('ARB fog links the raw coordinate separately from fixed fog visibility', ()=>{

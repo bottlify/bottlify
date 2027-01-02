@@ -60,6 +60,8 @@ const drawElements = slot('glDrawElements');
 const KB = 1024;
 /** Whose memory it is that is asked for, in a report. */
 const ROOM = Object.freeze({ name: 'gl' });
+/** GL_PROGRAM_ERROR_STRING_ARB. @param {number} byte */
+const wrongAt = byte=>(byte < 0 ? '' : `wrong at byte ${byte}`);
 /** A context's state past the module's own constants and the stack, which grows down from it. */
 export const STATE_AT = 192 * KB;
 /** The stack a shader is walked in (shader-language/mod.rs STACK). */
@@ -881,12 +883,9 @@ export function createRustRoot(given, module, createDevice, local){
         const textureParameter =
             (named, integer = false)=>
                 (/** @type {any} */ target, /** @type {string} */ key, /** @type {any} */ values)=>{
-                    if (!wasm.set_texture_parameter(state, target, key, named, integer,
-                        values.length,
-                        values[0], values[1], values[2], values[3]))
-                    {
-                        throw new Error('Unsupported texture parameter ' + key);
-                    }
+                    wasm.set_texture_parameter(state, target, key, named, integer, values.length,
+                        values[0], values[1], values[2], values[3])
+                        || leftOut(`the texture parameter 0x${Number(key).toString(16)}`);
                 };
         /** @param {any} target @param {any} key */
         const getTexParameter = (target, key)=>
@@ -1382,10 +1381,7 @@ export function createRustRoot(given, module, createDevice, local){
             },
             /** @param {any} target */
             glGenerateMipmap(target){
-                if (!wasm.mipmap(state, target, false))
-                {
-                    throw new Error('Unsupported GL mipmap format');
-                }
+                wasm.mipmap(state, target, false) || leftOut('glGenerateMipmap');
             },
             /** @param {any} target @param {any} point @param {any} id @param {any} level */
             glFramebufferTexture(target, point, id, level){
@@ -1694,10 +1690,7 @@ export function createRustRoot(given, module, createDevice, local){
             },
             /** @param {any} name */
             glGenerateTextureMipmap(name){
-                if (!wasm.mipmap(state, name, true))
-                {
-                    throw new Error('Unsupported named GL mipmap format');
-                }
+                wasm.mipmap(state, name, true) || leftOut('glGenerateTextureMipmap');
             },
             glGenFramebuffers: targetNames(false, false),
             glCreateFramebuffers: targetNames(false, true),
@@ -1727,7 +1720,7 @@ export function createRustRoot(given, module, createDevice, local){
                     case 0x1f02: return versionString(version);
                     case 0x1f03: return extensions.join(' ');
                     case 0x8b8c: return shadingLanguageVersion(version);
-                    case 0x8874: return '';
+                    case 0x8874: return wrongAt(wasm.query(state, 0x864b));
                     default: wasm.error(state, 0x500, 0); return null;
                 }
             },
@@ -2267,7 +2260,7 @@ export function createRustRoot(given, module, createDevice, local){
          *
          * @param {any} ok
          */
-        function checkedDraw(ok){ ok || abort(new Error('Rust GL rejected extended draw')); }
+        function checkedDraw(ok){ ok || leftOut('a draw of instances, or an indirect one'); }
         /**
          * @param {boolean} indexed @param {any} mode @param {any} count @param {number} type
          * @param {number} first @param {number} n @param {number} origin @param {number} start

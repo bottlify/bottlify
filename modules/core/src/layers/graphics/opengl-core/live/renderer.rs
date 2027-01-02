@@ -118,7 +118,7 @@ const POINTED: usize = TESSELLATION + 8;
 /// The table of what a run leaves to the context that draws, 0 for none.
 const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
 /// The viewport and the layer a repeated draw is for, as whole numbers; negative for any.
-const ROUTE: usize = LEAVES + 4;
+const ROUTE: usize = LEAVES + 4; // the last of its four words is `assembly::WRONG_AT`
 const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
 const _: () = assert!(WORDS * 4 == 1041 * 1024 + 240); // as bridge.mjs places it
 const _: () = assert!(HIGH_MATRICES + 512 < assembly::FOG_INPUT);
@@ -174,6 +174,7 @@ mod generation;
 mod environment;
 mod paged;
 mod assembly;
+mod assembly_text;
 mod glsl;
 mod vao;
 mod instances;
@@ -701,6 +702,7 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
 // changes of base level. A fixed-function key can already fill all 254 words.
 unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
     if slots.is_null() { return false; }
+    if slots as u32 == LOST { return true; }
     for k in 0..shader::TEXTURES {
         let word = *slots.add(shader::TEXTURES_AT + k);
         if word == 0 { continue; }
@@ -709,6 +711,14 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
         }
     }
     true
+}
+
+/// What stands for the table of a pipeline that could not be made: its draws are not, each said
+/// as it was asked for, and the program goes on.
+const LOST: u32 = 1;
+
+fn lost(s: &State, pipe: usize) -> bool {
+    s[PIPELINES + pipe*256 + 255] == LOST
 }
 
 unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
@@ -1112,6 +1122,7 @@ unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u
     lighting::prepare(s);
     let split=raster::plan(s,primitive==4);
     let pipe = pipeline(s)?;
+    if lost(s, pipe) { return Some(()); }
     // The device takes the count from where `glsl::recall` left it.
     let recalled = s[PIPE+7] & raster::THROUGH == 0 && buffer::recalled(s).is_some();
     queue_draw(s,pipe,split,first,count,source)?;
@@ -1151,7 +1162,7 @@ unsafe fn uniform_room(s: &mut State, bytes: u32) -> (u32, u32) {
 unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,source:u32)->Option<()> {
     let slots = s[PIPELINES+pipe*256+255] as *const u32;
     let vectors = *slots.add(shader::COUNT_AT);
-    if vectors == 0 || vectors > 128 { return None; }
+    if vectors == 0 || vectors > shader::VECTORS as u32 { return None; }
     // A program of GLSL has its own before them.
     let lead = *slots.add(shader::LEAD_AT);
     let whole = lead + vectors;
@@ -2494,11 +2505,15 @@ pub unsafe extern "C" fn unpack(src: *const u8, pixels: *mut u32, w: usize, h: u
 pub unsafe extern "C" fn uniforms(state: *const State, slots: *const u32, count: usize,
                                  out: *mut u32) {
     let s = &*state;
+    let mut derived = None;
     for i in 0..count {
         let from = slots.add(i*5);
         let source = *from as usize;
         for k in 0..4 {
-            let value = if source == 0 { *from.add(1+k) }
+            let value = if *from >= shader::DERIVED {
+                    derived.get_or_insert_with(glsl::Derived::new)
+                        .word(s, *from - shader::DERIVED, *from.add(1+k))
+                } else if source == 0 { *from.add(1+k) }
                 else if (LOCAL..RECT).contains(&source) {
                     assembly::local_word(s,source-LOCAL+k)
                 } else if source>=vao::CURRENT_BASE {
@@ -2582,7 +2597,7 @@ fn scalar(s: &mut State, key: u32) -> i32 {
         0x910e..=0x9110 => texture::MAX_SAMPLES,
         0x88ff => 256,
         0xd33 => 8192, 0x84e2 | 0x8e71 => 4, 0x8871 => 8, 0x8b4d | 0x8872 | 0x84ff => 16,
-        0x864b => -1,
+        0x864b => s[assembly::WRONG_AT] as i32 - 1,
         0xb46 => s[WINDING] as i32, 0xbe2 => (s[FLAGS] & BLEND != 0) as i32,
         0xbe0 | 0x80c8 => s[DST] as i32, 0xbe1 | 0x80c9 => s[SRC] as i32,
         0x80ca => s[DST_ALPHA] as i32, 0x80cb => s[SRC_ALPHA] as i32,

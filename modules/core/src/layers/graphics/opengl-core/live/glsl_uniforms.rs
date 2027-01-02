@@ -511,6 +511,92 @@ impl Variable {
     }
 }
 
+/// What an ARB program reads of the state computed, by the numbers its gather list has of it.
+pub mod state {
+    /// Each matrix four times: as it is, transposed, inverted and both.
+    pub const MODEL_VIEW: u32 = 0;
+    pub const PROJECTION: u32 = 4;
+    pub const PRODUCT: u32 = 8;
+    pub const TEXTURE: u32 = 12;
+    pub const DEPTH_RANGE: u32 = 16;
+    pub const POINT: u32 = 17;
+    /// Of each side.
+    pub const MATERIAL: u32 = 18;
+    pub const LIGHTS: u32 = 20;
+    pub const LIGHT_MODEL: u32 = 21;
+    pub const SCENE: u32 = 22;
+    pub const PRODUCTS: u32 = 24;
+    pub const FOG: u32 = 26;
+    /// The objects' four coordinates, then the eye's.
+    pub const PLANES: u32 = 27;
+    /// Those set by a number or by a name.
+    pub const ATTRIBUTES: u32 = 35;
+}
+
+fn numbered(n: u32) -> Variable {
+    use Modifier::*;
+    let modifier = [None, Transpose, Inverse, InverseTranspose][n as usize % 4];
+    match n {
+        0..=3 => Variable::ModelView(modifier),
+        4..=7 => Variable::Projection(modifier),
+        8..=11 => Variable::Product(modifier),
+        12..=15 => Variable::Texture(modifier),
+        state::DEPTH_RANGE => Variable::DepthRange,
+        state::POINT => Variable::Point,
+        18 | 19 => Variable::Material { back: n == 19 },
+        state::LIGHTS => Variable::Lights,
+        state::LIGHT_MODEL => Variable::LightModel,
+        22 | 23 => Variable::ModelProduct { back: n == 23 },
+        24 | 25 => Variable::LightProducts { back: n == 25 },
+        state::FOG => Variable::Fog,
+        _ => {
+            let k = n - state::PLANES;
+            Variable::Planes { eye: k >= 4, coordinate: k as usize % 4 }
+        }
+    }
+}
+
+/// A component of an attribute's current value by its number; past the sixteen, 1 where one was
+/// given so and no array stands in its place.
+fn attribute(s: &State, at: usize) -> u32 {
+    let one = 1f32.to_bits();
+    let own = |at: usize| unsafe { vao::word(s, at) };
+    if at < 64 {
+        return own(at);
+    }
+    let k = at - 64;
+    let given = (0..4).any(|c| own(4 * k + c) != if c == 3 { one } else { 0 });
+    if given && s[GENERIC_MASK] >> k & 1 == 0 { one } else { 0 }
+}
+
+/// The values a gather list computes, a variable's kept while the next are of it too.
+pub struct Derived {
+    of: u32,
+    all: [u32; 4 * 96],
+}
+
+impl Derived {
+    pub fn new() -> Derived {
+        Derived { of: u32::MAX, all: [0; 4 * 96] }
+    }
+
+    pub fn word(&mut self, s: &State, variable: u32, at: u32) -> u32 {
+        match at {
+            super::shader::NOUGHT => return 0,
+            super::shader::UNIT => return 1f32.to_bits(),
+            _ => {}
+        }
+        if variable == state::ATTRIBUTES {
+            return attribute(s, at as usize);
+        }
+        if self.of != variable {
+            self.of = variable;
+            numbered(variable).write(s, &mut self.all);
+        }
+        self.all[at as usize]
+    }
+}
+
 /// gl_LightSource's element, its half vector and cosine the specification's: as for a viewer
 /// far away, and of the angle, -1 for no cone.
 fn one_light(s: &State, at: usize, out: &mut Slots) {
