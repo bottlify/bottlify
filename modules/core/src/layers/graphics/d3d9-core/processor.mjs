@@ -151,7 +151,7 @@ export function makeProcessor(module){
             a[160] = state.material.Power;
             for (let i = 0; i < 4; i++)
             {
-                a[161 + i] = colorVertex ? state.renderState(ids[i]) : 0;
+                a[161 + i] = colorVertex ? (state.renderStates.get(ids[i]) ?? 0) : 0;
                 const c = state.material[names[i]];
                 rgb(168 + i * 4, c);
                 a[171 + i * 4] = c.a;

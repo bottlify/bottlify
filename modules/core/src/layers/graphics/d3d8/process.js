@@ -16,10 +16,9 @@
  * under it.
  */
 
-import { D3D_OK, D3DERR_INVALIDCALL } from './constants.js';
+import { D3DRS, D3D_OK, D3DERR_INVALIDCALL } from './constants.js';
 import { D3DVOP, processVertices as transformAndLight } from '../d3d7/process.js';
 import { FVF, POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { IDENTITY } from './matrix.js';
 
 /**
  * One member of the source vertex: where it lies in which stream.
@@ -122,7 +121,6 @@ export function processStreams(request){
     }
     const byName = new Map(attributes.map(attribute=>[attribute.name, attribute]));
     const stride = decodeFvf(destinationFvf).stride;
-    const rs = (/** @type {number} */ state)=>model.renderStates.get(state) ?? 0;
     const rect = model.viewport.rect;
     const hr = transformAndLight({
         memory: { from: guest, into: guest },
@@ -149,12 +147,13 @@ export function processStreams(request){
             },
         },
         state: {
-            transform: type=>model.transforms.get(type) ?? IDENTITY,
+            transforms: model.transforms,
             viewport: {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
                 minDepth: rect.minDepth, maxDepth: rect.maxDepth,
             },
-            renderState: rs,
+            renderStates: model.renderStates,
+            lit: (model.renderStates.get(D3DRS.LIGHTING) ?? 0) !== 0,
             lights: [...model.lights.entries()]
                 .filter(([, record])=>record.enabled)
                 .sort(([left], [right])=>left - right)
