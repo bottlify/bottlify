@@ -152,11 +152,11 @@ async function played(seed, { gpu, device, later, turn, coming }){
         ()=>{
             const x = dice(WIDTH), y = dice(HEIGHT), size = [WIDTH - x, HEIGHT - y];
             const pitch = WIDTH * 4 + 4 * dice(3), bytes = filled(8 + pitch * HEIGHT);
-            const origin = [x, y, 0];
+            const origin = pick([[x, y, 0], { x, y, z: 0 }]);
             queue.writeTexture({ texture: pick(textures), origin }, bytes,
                 { offset: 8, bytesPerRow: pitch }, size);
             bytes.fill(0);
-            origin.fill(0);
+            Object.assign(origin, Array.isArray(origin) ? [0, 0] : { x: 0, y: 0 });
         },
         ()=>{
             // Its commands read it, and it goes as soon as they are submitted.

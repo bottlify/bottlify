@@ -216,7 +216,7 @@ function pageRunner(){
     const page = /** @type {any} */ (globalThis);
     /** @param {any[][][]} lists @param {number} size @param {boolean} whole */
     page.depthRun = async(lists, size, whole)=>{
-        const { openGl } = await import('/sandbox/gl-depth-draw.mjs');
+        const { openGl, lateOf } = await import('/sandbox/gl-depth-draw.mjs');
         const adapter = await /** @type {any} */ (navigator).gpu.requestAdapter();
         const device = await adapter.requestDevice();
         const draw = await openGl(device, size, whole);
@@ -228,7 +228,7 @@ function pageRunner(){
             const refused = await device.popErrorScope();
             results.push({ ...drawn, refused: refused?.message ?? null });
         }
-        return { results };
+        return { results, late: lateOf(device) };
     };
 }
 
@@ -239,8 +239,13 @@ async function main(){
     for (const whole of [false, true])
     {
         await onGatePage([pageRunner], async call=>{
-            const { results } = sound(await call('depthRun', all.map(one=>one.calls), SIZE,
+            const { results, late } = sound(await call('depthRun', all.map(one=>one.calls), SIZE,
                 whole));
+            if (late === 0)
+            {
+                failed++;
+                console.log('no pipeline came late, as a program\'s do');
+            }
             all.forEach((one, k)=>{
                 const { pixels, error, said, refused } = results[k];
                 const { count, first } = differing(one, pixels);
