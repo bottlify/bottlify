@@ -767,8 +767,8 @@ async()=>{
 
 testAtWidths('FindActCtxSectionString fills an ACTCTX_SECTION_KEYED_DATA as far as its cbSize says',
     async pointerSize=>{
-    // winbase.h's offsets, restated: cbSize, ulDataFormatVersion, lpData, ulLength,
-    // lpSectionGlobalData, its length, lpSectionBase, its length, hActCtx, the roster, ulFlags.
+        // winbase.h's offsets, restated: cbSize, ulDataFormatVersion, lpData, ulLength,
+        // lpSectionGlobalData, its length, lpSectionBase, its length, hActCtx, the roster, ulFlags.
         const at = pointerSize === 8
             ? { lpData: 8, length: 16, global: 24, globalLength: 32, base: 40, total: 48,
                 context: 56, roster: 64, flags: 68, metadata: 72, SIZE: 112 }
@@ -776,7 +776,7 @@ testAtWidths('FindActCtxSectionString fills an ACTCTX_SECTION_KEYED_DATA as far 
                 context: 32, roster: 36, flags: 40, metadata: 44, SIZE: 64 };
         const t = setup({ 'C:\\app\\test.manifest': TESTDEP3 }, { pointerSize });
         const ptr = (/** @type {number} */ from)=>t.dword(from)
-        + (pointerSize === 8 ? t.dword(from + 4) * 2 ** 32 : 0);
+            + (pointerSize === 8 ? t.dword(from + 4) * 2 ** 32 : 0);
         t.bytes.fill(0, SCRATCH, SCRATCH + 56);
         t.view.setUint32(SCRATCH, pointerSize === 8 ? 56 : 32, true);
         t.view.setUint32(SCRATCH + 8, t.putWide(0x200, 'test.manifest'), true);
@@ -797,7 +797,7 @@ testAtWidths('FindActCtxSectionString fills an ACTCTX_SECTION_KEYED_DATA as far 
         const base = ptr(data + at.base);
         assert.equal(t.dword(base), 0x64487353, "'SsHd' at lpSectionBase");
         assert.ok(ptr(data + at.lpData) > base
-        && ptr(data + at.lpData) < base + t.dword(data + at.total), 'lpData in the section');
+            && ptr(data + at.lpData) < base + t.dword(data + at.total), 'lpData in the section');
         assert.equal(t.dword(ptr(data + at.lpData)), 20, 'the entry it names');
         assert.equal(t.dword(data + at.length), 20);
         assert.equal(ptr(data + at.global), 0);
