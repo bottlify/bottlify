@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitGuestOver } from '../common/guest.fixture.js';
+import { splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
 import { shlwapiMachine } from './memory.fixture.js';
 import { applyScheme, escapeUrl, hashData, parseUrl, urlPart } from './url-parts.js';
 
@@ -224,4 +224,23 @@ test('HashData writes independent words directly, including split input and shor
         assert.deepEqual(memory.subarray(dest, dest + size), hashData(data, size));
         assert.equal(memory[dest + size], after);
     }
+});
+
+testAtWidths('ParseURL answers a PARSEDURL of the process\'s width', pointerSize=>{
+    const m = shlwapiMachine({ pointerSize });
+    const { guest } = m.base;
+    // cbSize, the protocol and its length, what follows and its length, the scheme.
+    const at = pointerSize === 8 ? { protocol: 8, length: 16, suffix: 24, rest: 32, scheme: 36,
+        size: 40 } : { protocol: 4, length: 8, suffix: 12, rest: 16, scheme: 20, size: 24 };
+    const parsed = m.put('', false, 64);
+    m.memory.fill(0xcc, parsed, parsed + 64);
+    guest.set32(parsed, at.size);
+    const url = m.put('http://x/');
+    assert.equal(m.fns.ParseURLA.handler([url, parsed]), S_OK);
+    assert.deepEqual([guest.ptr(parsed + at.protocol), guest.u32(parsed + at.length),
+        guest.ptr(parsed + at.suffix), guest.u32(parsed + at.rest),
+        guest.u32(parsed + at.scheme)], [url, 4, url + 5, 4, 2]);
+    assert.equal(guest.u32(parsed + at.size), 0xcccccccc, 'nothing past it');
+    guest.set32(parsed, at.size - 4);
+    assert.equal(m.fns.ParseURLA.handler([url, parsed]), E_INVALIDARG);
 });
