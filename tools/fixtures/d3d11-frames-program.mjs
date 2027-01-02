@@ -94,10 +94,9 @@ const SAVES = [
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
  *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean,
  *     makes?: boolean, patches?: boolean, another?: boolean }} [shape]  `clipsDepth`, its
- *     DepthClipEnable;
- *     `geometry`, every draw through a geometry shader that passes it on; `makes`, of a buffer and
- *     a texture of its own; `patches`, of patches of three, with no stage that takes them;
- *     `another`, beside a device made after its own and let go of, as one that looks at what there is
+ *     DepthClipEnable; `geometry`, every draw through a geometry shader that passes it on; `makes`,
+ *     of a buffer and a texture of its own; `patches`, of patches of three, with no stage that
+ *     takes them; `another`, beside a device made after its own and let go of
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
@@ -172,7 +171,8 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         /** @param {string} name @param {import('./width-program.mjs').Argument[]} args */
         const context = (name, ...args)=>
             w.method('context', slotIn(ID3D11DEVICECONTEXT_SLOTS, name), args);
-        /** A counter's body so many times. @param {string} name @param {number} count @param {() => void} body */
+        /** A counter's body so many times.
+         * @param {string} name @param {number} count @param {() => void} body */
         const times = (name, count, body)=>{
             if (count === 0)
             {

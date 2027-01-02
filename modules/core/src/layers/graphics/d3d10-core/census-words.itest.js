@@ -40,7 +40,6 @@ const { R8G8B8A8_UNORM, R32_UINT, R32_FLOAT, R32_TYPELESS, R16_FLOAT, R16_UNORM,
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
     InstanceDataStepRate: 0 }));
-const BOX = { left: 0, top: 0, front: 0, right: 4, bottom: 4, back: 1 };
 
 /** Reads a constant where a vertex buffer may be bound. */
 const constantVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
