@@ -55,7 +55,7 @@ export function legacyBlocks(device, probe, identify, set){
             }
         }
         const input = new Uint8Array(128);
-        const writer = packets({ input, replay(n = 0){
+        const writer = packets({ input, replayDirect(n = 0){
             words.push(...new Uint32Array(input.buffer, 0, n / 4));
             return 1;
         } });
