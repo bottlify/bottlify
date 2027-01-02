@@ -158,3 +158,35 @@ test('VarRound clears the full wide scalar variant without changing its neighbou
     assert.equal(bytes[VARIANT - 1], 0xa5);
     assert.equal(bytes[VARIANT + 24], 0xa5);
 });
+
+test('DispGetParam and ClearCustData read a 64-bit program\'s DISPPARAMS and CUSTDATA', ()=>{
+    const { bytes, view, call } = setup();
+    const [PARAMS, ARGS, CUSTOM] = [0x500, 0x600, 0x700];
+    /** @param {number} at @param {number} value */
+    const pointer = (at, value)=>view.setBigUint64(at, BigInt(value), true);
+    // rgvarg and rgdispidNamedArgs are quadwords, the counts after them; a VARIANT is 24 bytes.
+    bytes.fill(0xcc, PARAMS, PARAMS + 24);
+    pointer(PARAMS, BASE + ARGS);
+    view.setUint32(PARAMS + 16, 2, true);
+    view.setUint32(PARAMS + 20, 0, true);
+    for (const [index, value] of [7, 9].entries())
+    {
+        bytes.fill(0, ARGS + index * 24, ARGS + index * 24 + 24);
+        view.setUint16(ARGS + index * 24, VT_I4, true);
+        view.setInt32(ARGS + index * 24 + 8, value, true);
+    }
+    bytes.fill(0, VARIANT, VARIANT + 24);
+    assert.equal(call('DispGetParam', [BASE + PARAMS, 0, VT_I4, BASE + VARIANT, 0]), S_OK);
+    assert.equal(view.getInt32(VARIANT + 8, true), 9, 'the last in the array is the first');
+    assert.equal(call('DispGetParam', [BASE + PARAMS, 2, VT_I4, BASE + VARIANT, 0]), 0x80020004);
+
+    // Two CUSTDATAITEMs of a GUID and a VARIANT, 40 bytes each.
+    const items = 0x800;
+    bytes.fill(0, items, items + 80);
+    view.setUint16(items + 40 + 16, VT_I4, true);
+    view.setUint32(CUSTOM, 2, true);
+    pointer(CUSTOM + 8, BASE + items);
+    call('ClearCustData', [BASE + CUSTOM]);
+    assert.equal(view.getUint16(items + 40 + 16, true), 0, 'the second item\'s value cleared');
+    assert.ok(bytes.subarray(CUSTOM, CUSTOM + 16).every(byte=>byte === 0), 'both fields');
+});
