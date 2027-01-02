@@ -47,7 +47,9 @@ Words, little endian, a multiple of 8 bytes: `bytes | kind`, `root`, then the ki
 
 Each step takes the old way out of the package; it stays as a fixture, the reference of the gate: seeded programs by the
 old way and the new to the same calls of the GPU (`replay-contract.itest.js`, `gl-threads-contract.itest.js`), a worker
-late, a worker that ends, memory short; and three faults made on purpose, each found.
+late, a worker that ends, memory short; and three faults made on purpose, each found. Both sides play by the cores in Rust,
+as a package does, and each draw's vertices, as the GPU has them, are held to what the program wrote: two ways that
+play by one core may be wrong alike.
 
 1. **`RUN`, written and read by Rust**, for OpenGL and Direct3D 7 to 9. A crate of the graphics over Cellar's `ring` and
    `bell`: `run_sent(...)`, called by the core that went over the run (`markRing` in Rust calls it itself), and its
