@@ -202,7 +202,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  * @property {number} restingStack Where the stack will be once the stub returns.
  * @property {number} hostReturn
  * @property {number} at           When the call suspended, for diagnostics.
+ * @property {number} beganAt      When a call that waits began, for diagnostics.
  * @property {number} parkedAt     Since when its thread has nothing to run; -1 while it has.
+ * @property {number} engineMs     Of that the engine's own work, before it waited.
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
@@ -1619,7 +1621,7 @@ class Dispatcher {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
             zeroExtends: false, thread: null, entry: null, args: null, sent: undefined, at: 0,
             ebx: 0, esi: 0, edi: 0, ebp: 0,
-            parkedAt: -1,
+            beganAt: -1, parkedAt: -1, engineMs: 0,
         };
         frame.name = entry.name;
         frame.entry = entry;
@@ -1863,7 +1865,15 @@ class Dispatcher {
             if (longCalls !== null)
             {
                 this.readNow();
-                longCalls.worked(entry.name, began, this.nowMs[0] - began);
+                if (kinds[at] === WAITING)
+                {
+                    // Told whole, once its answer is there (callback.js).
+                    frame.beganAt = began;
+                }
+                else
+                {
+                    longCalls.worked(entry.name, began, this.nowMs[0] - began);
+                }
             }
             this.depth = depth;
             this.parking.endCall();
