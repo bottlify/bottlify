@@ -43,6 +43,14 @@ export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6, RUN: 7 };
  */
 export const RUN_WORD = Object.freeze({ BYTES: 0, OBJECT: 1, RING: 2, READER: 3, FROM: 4, TO: 5,
     THROUGH: 6, OBJECTS: 7, BEFORE: 8, MARKS: 9, LENDS: 10, ALLOCS: 11, HEAD: 12 });
+/**
+ * Where the run handed on lies: its ring's first byte and its reader's words in the run's memory,
+ * from where to where in the ring, and the runs before it nobody was told of yet, from and to, the
+ * first `waiting` numbers of `unread`: written over, as a list emptied gives its room back.
+ *
+ * @typedef {{ ring: number, reader: number, from: number, to: number, unread: number[],
+ *     waiting: number }} RunPlace
+ */
 /** What an error calls each of them. @type {Record<number, string>} */
 const OP_NAMES = Object.fromEntries(Object.entries(OP).map(([name, op])=>[op, name]));
 
@@ -725,7 +733,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
          * The record of a run just played where it lies (`RUN_WORD`), its objects those `names` was
          * given. Its lends and its allocations are as a call's.
          *
-         * @param {number} target @param {import('./ring-reads.js').RunPlace} run
+         * @param {number} target @param {RunPlace} run
          * @param {boolean} through @param {number} objects  how many
          * @param {RunMarks | null} marks
          * @param {import('../internal/number-list.js').NumberList} lent
@@ -1280,7 +1288,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
         call.wait = WAIT.NONE;
         const reading = depths[depth - 1];
         const args = call.a = reading.lists[4] ??= new Array(4);
-        args.fill(undefined);
+        args[1] = undefined;
         if (marked > 0)
         {
             const { marks } = reading;

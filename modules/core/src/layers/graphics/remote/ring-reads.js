@@ -23,14 +23,7 @@ import { spareStorages } from '../d3d8/spare-storages.js';
 /** D3DUSAGE_DYNAMIC. */
 const DYNAMIC = 0x200;
 
-/**
- * Where the run handed on lies: its ring's first byte and its reader's words in the run's memory,
- * from where to where in the ring, and the runs before it nobody was told of yet, from and to, the
- * first `waiting` numbers of `unread`: written over, as a list emptied gives its room back.
- *
- * @typedef {{ ring: number, reader: number, from: number, to: number, unread: number[],
- *     waiting: number }} RunPlace
- */
+/** @typedef {import('./wire.js').RunPlace} RunPlace */
 /** @typedef {{ flush?: () => void, ended?: () => boolean }} Carrier  what carries the records */
 /** @typedef {import('@bottlify/cellar/advanced').openTape} OpenTape */
 
