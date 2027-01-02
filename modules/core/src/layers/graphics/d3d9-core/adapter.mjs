@@ -106,8 +106,8 @@ export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7, kept: 11 
 /** An area's, in the order of `merge_dirty`'s. */
 const SIDES = ['left', 'top', 'right', 'bottom', 'front', 'back'];
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
-/** The most arenas a submit fills, 2 MB each, and the submits one is kept unused. */
-const ARENAS = 16, SPARE_SUBMITS = 120;
+/** The most arenas a submit fills, 4 MB each, and the submits one is kept unused. */
+const ARENAS = 8, SPARE_SUBMITS = 120;
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
 
@@ -242,7 +242,7 @@ export function createProbeSync(device, compiledModule, width, height,
     // Max float registers + viewport/point or alpha + 16 integer and
     // four packed boolean registers. Only the active prefixes are uploaded.
     const vertexFloats = core.configure_vertex_processing(options.vertexProcessing ?? 0);
-    const vsBytes = (256 + 2 + 20 + 6) * 16, highBytes = (vertexFloats - 256) * 16;
+    const vsBytes = (256 + 2 + 20 + 6 + 2 * 4) * 16, highBytes = (vertexFloats - 256) * 16;
     const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 32*28)*4;
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
         visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT,
@@ -256,7 +256,7 @@ export function createProbeSync(device, compiledModule, width, height,
     };
     // Registers past the hardware's are a block of their own, which draws share.
     const vertex = registers(ShaderStage.VERTEX, vsBytes, ...highBytes ? [highBytes] : []);
-    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2 + 4) * 16);
+    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2 + 2 * 16) * 16);
     /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({

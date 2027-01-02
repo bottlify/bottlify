@@ -62,6 +62,7 @@ import {
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { roomDenied } from '../../../system/byte-range.js';
+import { deviceOpenedBy } from './device-names.js';
 import { foldName, sameName } from '../../../system/text.js';
 import { struct } from '../../../system/layout.js';
 import { afterWait, asCaller } from '../after-wait.js';
@@ -350,9 +351,6 @@ const TEMP_PATH = 'C:\\WINDOWS\\TEMP\\';
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
 const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
 const PROGRAM_FILES = 'C:\\Program Files';
-
-/** Whether a name is the null device's Win32 one. @param {string} name */
-const isNulDevice = name=>name.length === 7 && name.toLowerCase() === '\\\\.\\nul';
 
 /** @param {string} path @returns {string} the directory holding it */
 const parentOf = path=>{
@@ -3542,25 +3540,16 @@ export function createFileFunctions(host){
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('device', { device: 'mountmgr' });
         }
-        // The console's input and output by their names (CONIN$, CONOUT$, in
-        // any directory or as \\.\CONIN$): the console's own handles, the ones
-        // GetStdHandle answers for a process that was handed none.
-        const consoleDevice = name === 0 || !given.endsWith('$') ? null
-            : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(given);
-        if (consoleDevice)
+        // The null device, and the console's own handles, the ones GetStdHandle
+        // answers for a process that was handed none.
+        const named = name === 0 ? null
+            : deviceOpenedBy(given, files.deviceOf, (access & GENERIC_WRITE) !== 0);
+        if (named !== null)
         {
             host.setLastError(ERROR_SUCCESS);
-            return consoleDevice[1].toUpperCase() === 'CONIN' ? HANDLE_STDIN : HANDLE_STDOUT;
+            return named === 'nul' ? host.handles.open('device', { device: named }) : named;
         }
         const path = fullPath(given);
-        // The null device, by its name in any directory or as \\.\NUL: what
-        // is written to it goes nowhere, and reading it is the end at once.
-        if (name !== 0 && (isNulDevice(given)
-            || files.deviceOf?.(path) === 'NUL'))
-        {
-            host.setLastError(ERROR_SUCCESS);
-            return host.handles.open('device', { device: 'nul' });
-        }
         // The pipe device by its Win32 name, `\\.\pipe` (its root with a
         // separator after), opens as the native name of it does.
         const deviceName = name === 0 || !given.startsWith('\\\\') ? null

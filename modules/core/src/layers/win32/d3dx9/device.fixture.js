@@ -227,10 +227,18 @@ export function deviceRig(options = {}){
     };
 
     let inHandler = false;
-    const callGuest = async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{
+    // As the bridge has it: whose call it is can be asked only until the handler returns.
+    const caller = { name: 'caller' };
+    const callGuest = async(/** @type {{ entry: number, args: number[], thread?: any }} */
+        { entry, args, thread })=>{
         if (inHandler)
         {
             throw new Error('a call into the guest before the handler returned');
+        }
+        if (thread !== caller)
+        {
+            throw new Error('a guest callback made after an await must name the thread whose'
+                + ' call it answers');
         }
         const own = functions.get(entry);
         if (own)
@@ -518,7 +526,16 @@ export function deviceRig(options = {}){
         }
         if (method.builtin === 'release')
         {
-            const owed = com.refCount === 1 ? com.lastRelease?.() : undefined;
+            inHandler = true;
+            let owed;
+            try
+            {
+                owed = com.refCount === 1 ? com.lastRelease?.() : undefined;
+            }
+            finally
+            {
+                inHandler = false;
+            }
             return owed ? owed.then(()=>com.release()) : com.release();
         }
         if (method.builtin === 'queryInterface')
@@ -643,7 +660,7 @@ export function deviceRig(options = {}){
         heap, callGuest,
         vtables: { publish: (/** @type {any} */ com, /** @type {string} */ id)=>
             publishAs(com, id) },
-        currentThread: ()=>undefined,
+        currentThread: ()=>(inHandler ? caller : undefined),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             diverged.push([api, detail]),
     };
@@ -694,11 +711,11 @@ export function deviceRig(options = {}){
     const floats = (at, count)=>Array.from({ length: count }, (_, i)=>
         view.getFloat32(at + i * 4, true));
 
-    return { memory, view, heap, host, device, objects, calls, diverged, invoke, call,
+    return { memory, view, heap, host, caller, device, objects, calls, diverged, invoke, call,
         texture, cubeTexture, surface, mesh, object, putFloats, floats, live, guestFunction,
         published, method: (/** @type {number} */ at, /** @type {number} */ slot,
             /** @type {number[]} */ rest)=>callGuest({ entry: view.getUint32(view.getUint32(at,
-            true) + slot * pointer, true), args: [at, ...rest] }),
+            true) + slot * pointer, true), args: [at, ...rest], thread: caller }),
         get viewport(){
             return viewport;
         } };
