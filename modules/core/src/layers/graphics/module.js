@@ -765,9 +765,7 @@ export function createGraphicsModule(){
             };
             /** What makes the contexts a program's calls are answered by. @param {any} factory */
             const answering = factory=>(answersGl && config?.run
-                ? apiCode.get('openglModel').openglModel(config.run, factory, ()=>{
-                    state.answered++;
-                }) : factory);
+                ? apiCode.get('openglModel').openglModel(config.run, factory, state) : factory);
             /** What draws OpenGL on this thread, loaded before a program calls it. */
             const drawnHere = async()=>{
                 if (glInRust(undefined) && config?.run && memory.shared() && memory.framesAt() >= 0)

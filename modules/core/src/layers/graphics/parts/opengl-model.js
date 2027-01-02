@@ -19,9 +19,10 @@ const noDevice = ()=>{
  * @param {any} run  whose memory they lie in
  * @param {(given: any) => any} factory  `createOpenglRoot`, for a context on a bitmap, which the
  *     processor draws
- * @param {() => void} told  of each context it makes
+ * @param {{ answered: number }} told  counts each context it makes
  */
 export const openglModel = (run, factory, told)=>(/** @type {any} */ given)=>{
+    // cold: once a process.
     const root = createRustRoot({ ...given, run }, openglRust, noDevice);
     const { CreateContext, close } = root;
     /** @type {any} */
@@ -32,7 +33,7 @@ export const openglModel = (run, factory, told)=>(/** @type {any} */ given)=>{
             bitmaps ??= factory(given);
             return bitmaps.CreateContext(options);
         }
-        told();
+        told.answered++;
         return CreateContext(options);
     };
     root.close = ()=>{
