@@ -527,8 +527,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             view[Word.SET + at] = host.readU32(from + at * (long ? 8 : 4));
         }
     };
-    /** The sleep under way: until when, and since. */
-    const sleep = new Float64Array(2);
+    /** The sleep under way: until when, and since; and till when of the guest's time. */
+    const sleep = new Float64Array(3);
     const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
     /** Where the word of queued calls lies, for a wait they end; 0 for one they do not, and
      * `NOWHERE` for one they do while it is not known. */
@@ -555,7 +555,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // Its moment is counted from 1970, as every thread can.
         const now = clock[UPTIME_MS]
             + Math.max(0, sleep[1] + performance.timeOrigin - clock[MACHINE_MS]);
-        return dueAfter(now, ms) - now;
+        sleep[2] = dueAfter(now, ms);
+        return sleep[2] - now;
     };
     /** @type {Float64Array | null} */
     let clockAt = null;
@@ -597,10 +598,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         posts?.refused(isCalled() ? CALL_QUEUED : isWanted() ? WANTED_BACK : LONG);
         if (ms !== INFINITE)
         {
-            // What the process is asked for is the rest: the argument is the callee's to change.
-            const left = Math.ceil(lasts - slept);
-            host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[last], left, 0)
-                : host.writeU32Data((host.readReg32('esp') >>> 0) + 4 + last * 4, left);
+            // The process is asked for the rest of it. Beside the call: what its program gave it
+            // is there to be seen in a thread that is stopped, as it gave it.
+            words.view[Word.UNTIL] = sleep[2] | 0;
+            words.view[Word.UNTIL + 1] = sleep[2] / 2 ** 32;
         }
         return false;
     };
@@ -660,6 +661,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         link.sendWords();
         host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
+        words.view[Word.UNTIL] = words.view[Word.UNTIL + 1] = 0;
         noteWaited(value, performance.now() - asked);
         spent.traps++;
         const flags = link.answer[0];

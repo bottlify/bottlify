@@ -1911,6 +1911,9 @@ export function createScheduler(options){
         const { thread } = heldProcessor;
         thread.context = cpu.captureContext(thread.context);
     };
+    /** Till when the wait lasts that the call being answered is for, where its thread slept through
+     * a part of it on its own executor; 0 for what the call says. */
+    let lastsUntil = 0;
     /**
      * A crossing of the thread on another executor (`answeringOn`), answered
      * with it as the current thread. One function for every crossing, not a
@@ -1933,6 +1936,8 @@ export function createScheduler(options){
         // executor. The processor's own thread stays where the outer call
         // left it, even while the inner thread is current.
         const outer = onProcessor;
+        const before = lastsUntil;
+        lastsUntil = on.remote.until?.() ?? 0;
         if (!outer)
         {
             heldProcessor.thread = was;
@@ -1950,6 +1955,7 @@ export function createScheduler(options){
         }
         finally
         {
+            lastsUntil = before;
             if (!outer)
             {
                 onProcessor = null;
@@ -3169,8 +3175,9 @@ export function createScheduler(options){
             thread.alertable = thread.enteringAlertable === true;
             readNow();
             readWall();
-            choice.blocks(thread, timed?.deadline ?? Infinity, wallMs[0],
-                quantumMs > 0 && timed?.yields === true);
+            choice.blocks(thread, lastsUntil !== 0 && thread === current ? lastsUntil
+                : timed?.deadline ?? Infinity, wallMs[0],
+            quantumMs > 0 && timed?.yields === true);
         },
 
         /**

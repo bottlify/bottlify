@@ -25,17 +25,18 @@ import { doorbellBytes } from '@bottlify/cellar';
  * `EMITTED`: the ms its translator emitted here, by which a pool lends it a worker. `GIVEN`: when
  * the process gave it the slice (`stampUs`). `SLEEPER`: the row by which its thread sleeps here
  * (`sleeps.rs`), 0 for none, on the `SET`; `ASLEEP`: it does, `SLEPT` us, by the `CLOCK`.
+ * `UNTIL`, two words: till when of the guest's ms the wait asked for is to last, begun there.
  */
 /* `THREAD`, the place of the thread it runs, begins the record of a call it answers by itself
  * (`kernel/internal/sched-rust/calls.rs`): its trap, the answer, and the arguments, two words each. */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
     GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9,
     THREAD: 10, TRAP: 11, ANSWER: 12, ARGUMENTS: 14, SLEEPER: 24, SET: 25, ASLEEP: 30,
-    SLEPT: 31, CLOCK: 32 });
+    SLEPT: 31, CLOCK: 32, UNTIL: 33 });
 /** As many arguments as a call answered so has, and handles a set it sleeps on (`calls.rs`). */
 export const MOST_ARGUMENTS = 5;
 export const MOST_OF_SET = 5;
-export const STATE_WORDS = 33;
+export const STATE_WORDS = 35;
 
 /**
  * The words that say what an executor's own interpreters and translator did since it opened, each
