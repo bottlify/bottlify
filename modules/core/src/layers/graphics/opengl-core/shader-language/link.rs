@@ -8,7 +8,7 @@
 //! found, what passes between the stages matched by name, and what the program uses laid out,
 //! which is what it sees as its active attributes and uniforms.
 //!
-//! What OpenGL leaves to the implementation: only what `main` reaches is active. An attribute
+//! What OpenGL leaves to the implementation: only what `main` reaches is active, but for blocks, active as they are declared. An attribute
 //! the program did not bind takes the lowest free location in the order declared, 0 only for
 //! the first and only where gl_Vertex is not read. Uniform locations count from 0, one for each
 //! element of an array. Uniform values lie in one store of 32-bit words, a matrix column by
@@ -76,8 +76,9 @@ impl LinkedStage {
         })
     }
 
-    /// The blocks of a storage its globals are of, those main reaches, in order.
-    fn blocks(&self, storage: Storage) -> Vec<&Block> {
+    /// The blocks of a storage its globals are of, in order: those main reaches, or `idle` the ones it
+    /// does not, which are active too unless they are packed (4.6 section 7.6).
+    fn blocks(&self, storage: Storage, idle: bool) -> Vec<&Block> {
         let mut read: Vec<(&Block, bool)> = Vec::new();
         for (shader, symbol) in self.globals() {
             let Some(block) = symbol.block.filter(|_| symbol.storage == storage) else { continue };
@@ -88,7 +89,8 @@ impl LinkedStage {
                 None => read.push((block, used)),
             }
         }
-        read.into_iter().filter(|one| one.1).map(|one| one.0).collect()
+        read.into_iter().filter(|one| one.1 != idle && !(idle && one.0.layout.has("packed")))
+            .map(|one| one.0).collect()
     }
 }
 
@@ -1051,20 +1053,29 @@ impl Program {
         }
     }
 
+    /// The stages for what each reads of a kind, then again for what it declares alone: that comes
+    /// last, is of no stage, and nothing of it is refused.
+    fn listing(&self) -> impl Iterator<Item = (bool, &LinkedStage)> {
+        [false, true].into_iter().flat_map(|idle| self.each_stage().map(move |one| (idle, one)))
+    }
+
     /// The uniform blocks the stages read, one each however many stages declare it.
     fn place_blocks(&mut self, errors: &mut Errors) {
         let mut blocks: Vec<ActiveBlock> = Vec::new();
         let mut uniforms = Vec::new();
         let mut known: Vec<(&Block, usize)> = Vec::new();
-        for stage in self.each_stage() {
+        for (idle, stage) in self.listing() {
             let word = stage.stage.name();
-            let read = stage.blocks(Storage::Uniform);
-            if count(&read) > BLOCKS_PER_STAGE {
+            let read = stage.blocks(Storage::Uniform, idle);
+            if !idle && count(&read) > BLOCKS_PER_STAGE {
                 error!(errors, "{word} shader: more than {BLOCKS_PER_STAGE} uniform blocks");
             }
             for block in read {
                 let name = &block.name;
                 if let Some((other, first)) = known.iter().find(|one| one.0.name == *name) {
+                    if idle {
+                        continue;
+                    }
                     if shape(other) != shape(block) {
                         error!(
                             errors,
@@ -1078,6 +1089,9 @@ impl Program {
                     continue;
                 }
                 let (laid, packing) = laid(block);
+                if idle && laid.size > BLOCK_BYTES {
+                    continue;
+                }
                 if laid.size > BLOCK_BYTES {
                     error!(
                         errors,
@@ -1097,10 +1111,10 @@ impl Program {
                     let (at, row) = (member.offset, member.place.row_major);
                     variables(name, &member.ty, at, row, packing, first as u32, &mut uniforms);
                 }
-                push_blocks(&mut blocks, block, laid, packing, stage.stage);
+                push_blocks(&mut blocks, block, laid, packing, if idle { 0 } else { 1 << stage.stage as u8 });
             }
         }
-        if blocks.len() > BLOCKS {
+        if blocks.iter().filter(|one| one.stages != 0).count() > BLOCKS {
             error!(errors, "more than {BLOCKS} uniform blocks");
         }
         self.blocks = blocks;
@@ -1110,13 +1124,13 @@ impl Program {
     fn place_storage(&mut self, errors: &mut Errors) {
         let mut blocks: Vec<ActiveBlock> = Vec::new();
         let mut known: Vec<(&Block, usize)> = Vec::new();
-        for stage in self.each_stage() {
+        for (idle, stage) in self.listing() {
             let word = stage.stage.name();
-            let read = stage.blocks(Storage::Buffer);
+            let read = stage.blocks(Storage::Buffer, idle);
             if read.is_empty() {
                 continue;
             }
-            if !matches!(stage.stage, Stage::Fragment | Stage::Compute) {
+            if !idle && !matches!(stage.stage, Stage::Fragment | Stage::Compute) {
                 error!(
                     errors,
                     "{word} shader: a shader storage block is used where this implementation \
@@ -1124,12 +1138,15 @@ impl Program {
                 );
                 continue;
             }
-            if count(&read) > STORAGE_BLOCKS {
+            if !idle && count(&read) > STORAGE_BLOCKS {
                 error!(errors, "{word} shader: more than {STORAGE_BLOCKS} shader storage blocks");
             }
             for block in read {
                 let name = &block.name;
                 if let Some((other, first)) = known.iter().find(|one| one.0.name == *name) {
+                    if idle {
+                        continue;
+                    }
                     if shape(other) != shape(block) {
                         error!(
                             errors,
@@ -1149,10 +1166,10 @@ impl Program {
                     }
                 }
                 known.push((block, blocks.len()));
-                push_blocks(&mut blocks, block, laid, packing, stage.stage);
+                push_blocks(&mut blocks, block, laid, packing, if idle { 0 } else { 1 << stage.stage as u8 });
             }
         }
-        if blocks.len() > STORAGE_BLOCKS {
+        if blocks.iter().filter(|one| one.stages != 0).count() > STORAGE_BLOCKS {
             error!(errors, "more than {STORAGE_BLOCKS} shader storage blocks in a program");
         }
         self.storage_blocks = blocks;
@@ -1270,7 +1287,7 @@ fn push_blocks(
     block: &Block,
     laid: Laid,
     packing: layout::Packing,
-    stage: Stage,
+    stages: Stages,
 ) {
     let name = &block.name;
     let binding = block.layout.number("binding");
@@ -1287,7 +1304,7 @@ fn push_blocks(
             size: laid.size,
             packing,
             members: laid.members.clone(),
-            stages: 1 << stage as u8,
+            stages,
             binding: binding.map_or(0, |at| at + element),
         });
     }
