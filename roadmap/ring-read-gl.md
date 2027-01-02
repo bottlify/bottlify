@@ -43,7 +43,8 @@ the 24 draws of client arrays. In a browser and in a game: not measured.
 ## In what order
 
 1. **In place.** Done, 2027-01-02. The run is told of by where it lies with its cuts and marks; no byte of it is copied, and
-   the worker clears the ring behind itself. The ring is 2 MB then, as Direct3D 9's. `graphics.ringReads` is
+   the worker clears the ring behind itself. The ring is 2 MB then, as Direct3D 9's; the ring of
+   calls stays at 2, as what a program draws from its own arrays goes there whole. `graphics.ringReads` is
    the same switch: `'compare'`, `'place'`, `'copy'`. *Gate:* `gl-threads-contract.itest.js`
    and its kin, 40 seeded programs compared and 40 played in place, to the GPU's every read; `gl64.itest.js`,
    a worker of its own with the ring written over twenty times.

@@ -234,8 +234,9 @@ const phasesOf = senders=>{
 };
 
 /** A root's ring of calls: half as long where the runs of its program's ring, the most of what
- * went there, are played in place. @param {string} api */
-const callsBytes = api=>(ringReads.place && /^(d3d[789]|opengl)$/.test(api) ? CALLS_BYTES / 2 : undefined);
+ * went there, are played in place; OpenGL's has the program's own arrays too, and stays.
+ * @param {string} api */
+const callsBytes = api=>(ringReads.place && /^d3d[789]$/.test(api) ? CALLS_BYTES / 2 : undefined);
 
 /** What the worker compared with the rings where they lie, every root's as it said it last.
  * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string,

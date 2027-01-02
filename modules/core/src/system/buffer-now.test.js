@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
-import { bufferNow, growthOf, liesIn } from './buffer-now.js';
+import { bufferNow, growthOf, liesIn, partOf } from './buffer-now.js';
 
 test('a view lies in its memory, whichever of the memory\'s buffers it was made over', async()=>{
     const { memory } = await createMemory({ memory: { hot: 4 << 20 } });
@@ -19,11 +19,19 @@ test('a view lies in its memory, whichever of the memory\'s buffers it was made 
     assert.ok(liesIn(before, memory) && liesIn(after, memory));
     assert.ok(liesIn(before, now) && liesIn(after, before.buffer));
     const other = await createMemory({ memory: { hot: 4 << 20 } });
-    for (const view of [new Uint8Array(16), new Uint8Array(new SharedArrayBuffer(4096)),
-        new Uint8Array(other.memory.buffer, 4096, 16)])
+    const strangers = [new Uint8Array(16), new Uint8Array(new SharedArrayBuffer(4096)),
+        new Uint8Array(other.memory.buffer, 4096, 16)];
+    for (const view of strangers)
     {
         assert.equal(liesIn(view, memory), false);
     }
+    const ours = partOf(memory);
+    // Each twice over, as a caller's views come one among another.
+    for (const view of [before, ...strangers, after, before, ...strangers, after])
+    {
+        assert.equal(ours(view), !strangers.includes(view));
+    }
+    assert.equal(ours(/** @type {any} */ ({ buffer: undefined })), false);
 });
 
 test('a memory that grew is told once, and one that did not is not', ()=>{
