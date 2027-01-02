@@ -14,9 +14,9 @@
 /** @typedef {{ base: number, length: number, readInPlace?: (read: boolean) => void }} Storage
  *     a buffer, and who is told whether the storage it is on is read still */
 /**
- * Of a storage, kept for the next draws of it once nothing reads it, `buffer` null then. `place` is
- * where the last run that reads it ends in `ring`, not known while `now`, the run being made; `letGo`
- * is its frames', and `then` is done once nothing reads it.
+ * Of a storage, kept for the next draws of it once nothing reads it, `buffer` null then. `place`
+ * is where the last run that reads it ends in `ring`, not known while `now`, the run being made;
+ * `letGo` is its frames', and `then` is done once nothing reads it.
  *
  * @typedef {{ base: number, length: number, place: number, now: boolean, ring: Ring | null,
  *     buffer: Storage | null, letGo: (() => void) | null, then: (() => void)[] }} Use

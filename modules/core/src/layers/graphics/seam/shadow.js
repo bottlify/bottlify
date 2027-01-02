@@ -1630,8 +1630,10 @@ export function createShadow(deps){
      */
     const leftBehind = (block, left)=>{
         moved.made++;
+        const mine = blocks.get(block);
         const free = ()=>{
-            const slot = blocks.has(block) ? spareIndex(guest, block, left) : -1;
+            // The block may be another buffer's by then.
+            const slot = mine && blocks.get(block) === mine ? spareIndex(guest, block, left) : -1;
             if (slot >= 0)
             {
                 guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
