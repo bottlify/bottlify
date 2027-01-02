@@ -8,19 +8,19 @@
  * How long a Direct3D 10 or 11 resource's GPU objects live: as long as anything
  * the program can reach is over them - the resource, a view, another device's
  * object of a share, the swap chain - and the frames that read them are not
- * submitted; then they are destroyed, not left to the collector.
+ * submitted; then they are destroyed, not left to the collector. As in Direct3D, what the program
+ * lets go of is gone with the next frame sent, by a Flush or a Present.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { D3D_FEATURE_LEVEL, DXGI_FORMAT, S_OK } from './constants.js';
-import { D3D11CreateDevice, D3D11CreateDeviceAndSwapChain } from './device.js';
 import { defaultSwapChainDesc } from './dxgi.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
-import { deviceRooms } from '../device-rooms.fixture.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
 
 const TARGET = Object.freeze({ Width: 8, Height: 8, MipLevels: 1, ArraySize: 1,
     Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 }, Usage: 0,
@@ -29,17 +29,16 @@ const TARGET = Object.freeze({ Width: 8, Height: 8, MipLevels: 1, ArraySize: 1,
 /** Devices of one root over one GPU, and that GPU's textures. */
 function harness(){
     const gpu = createFakeDevice();
-    const options = { ...deviceRooms(), backend: createBackend({ scratches: testScratch,
-        device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
-    createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) };
+    const root = machineHere({ gpu }).createDirect3D10({ backend: createBackend({
+        scratches: testScratch, device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
+        now: ()=>0 }) });
     const LEVELS = [D3D_FEATURE_LEVEL.LEVEL_11_0];
     return {
         gpu,
-        options,
         device(){
             /** @type {any} */
             const out = { wantDevice: true, wantContext: true };
-            assert.equal(D3D11CreateDevice(null, 1, null, 0, LEVELS, out, options), S_OK);
+            assert.equal(root.CreateDevice11(null, 1, null, 0, LEVELS, out), S_OK);
             return out;
         },
         chain(){
@@ -48,8 +47,8 @@ function harness(){
             const desc = defaultSwapChainDesc();
             Object.assign(desc.bufferDesc, { width: 8, height: 8 });
             desc.outputWindow = 0x1234;
-            assert.equal(D3D11CreateDeviceAndSwapChain(null, 1, null, 0, LEVELS, desc, out,
-                options), S_OK);
+            assert.equal(root.CreateDeviceAndSwapChain11(null, 1, null, 0, LEVELS, desc, out),
+                S_OK);
             return out;
         },
         /** The textures alive on the GPU. */
@@ -91,9 +90,11 @@ test('a view keeps the texture it looks at, drawn into and handed out after its 
         const again = {};
         view.GetResource(again);
         assert.equal(view.release(), 0);
+        context.Flush();
         await device.idle();
         assert.equal(h.alive(), 1, 'the resource the view handed out keeps it as well');
         assert.equal(again.resource.release(), 0);
+        context.Flush();
         await device.idle();
         assert.equal(h.alive(), 0);
     });
@@ -110,6 +111,7 @@ test('a context keeps what it binds after the program lets go, until it is unbou
     await device.idle();
     assert.equal(h.alive(), 1);
     context.OMSetRenderTargets([], null);
+    context.Flush();
     await device.idle();
     assert.equal(h.alive(), 0);
 });
@@ -156,6 +158,7 @@ test('a shared texture lives as long as the last device\'s object over it, whoev
         assert.deepEqual(h.gpu.errors, []);
         view.release();
         opened.resource.release();
+        other.context.Flush();
         await other.device.idle();
         assert.equal(h.alive(), 0);
     });
@@ -163,7 +166,7 @@ test('a shared texture lives as long as the last device\'s object over it, whoev
 test('a swap chain\'s buffers go as it is resized, one a view still names when the view does',
     async()=>{
         const h = harness();
-        const { device, swapChain } = h.chain();
+        const { device, context, swapChain } = h.chain();
         /** @type {any} */
         const held = {};
         assert.equal(swapChain.GetBuffer(0, '{6F15AAF2-D208-4E89-9AB4-489535D34F9C}', held), S_OK);
@@ -177,9 +180,11 @@ test('a swap chain\'s buffers go as it is resized, one a view still names when t
             assert.equal(h.alive(), 2, `the newest at ${side}, and the viewed one`);
         }
         view.release();
+        context.Flush();
         await device.idle();
         assert.equal(h.alive(), 1);
         swapChain.release();
+        context.Flush();
         await device.idle();
         assert.equal(h.alive(), 0);
     });

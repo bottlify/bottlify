@@ -21,7 +21,7 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testScratch } from '../../cache/testing.fixture.js';
-import { deviceRooms } from '../device-rooms.fixture.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createPublisher } from './com.js';
 import {
@@ -53,7 +53,6 @@ import {
 } from '../d3d10/shader-fixtures.js';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createDirect3D10 } from '../d3d10/root.js';
 import { FX_KIND, effectBinary } from '../d3d10/effect-fixtures.js';
 import { CONSTANT_TYPE } from '../d3d10/effect.js';
 import { D3D10_DST, STATE_BLOCK_MASK_SIZE, stateBlockMask } from '../d3d10/stateblock.js';
@@ -83,16 +82,20 @@ const slot = (slots, name)=>{
     return 3 + index;
 };
 
-/** A flat address space with the bridge's vtable publisher over it. */
-function machine(){
-    const bytes = new Uint8Array(4 << 20);
-    let next = 0x100;
+/** Where a program's memory begins. */
+const BASE = 0x10000;
+/** A program's memory with the bridge's vtable publisher over it, drawn from as the product does.
+ * @param {ReturnType<typeof machineHere>} here */
+function machine(here){
+    const bytes = here.ram;
+    let next = BASE + 0x100;
 
     /** @param {number} address @param {number} length */
-    const readBytes = (address, length)=>bytes.slice(address, address + length);
+    const readBytes = (address, length)=>bytes.slice(address - BASE, address - BASE + length);
     /** @param {number} address @param {Uint8Array} value */
     const writeBytes = (address, value)=>{
-        bytes.set(value, address);
+        here.writing(address, value.length);
+        bytes.set(value, address - BASE);
     };
     const memory = withPointers({ run: stagingRun,
         readBytes,
@@ -130,7 +133,7 @@ function machine(){
         memory,
         allocate,
         /** @param {number} address @param {number} length  the bytes themselves */
-        view: (address, length)=>bytes.subarray(address, address + length),
+        view: (address, length)=>bytes.subarray(address - BASE, address - BASE + length),
         services: withPointers({ run: stagingRun, readMemory: readBytes, writeMemory: writeBytes }),
         /** @param {any} object @param {string} id */
         publishInterface: (object, id)=>vtables.publish(object, id),
@@ -205,12 +208,14 @@ const floatBits = floats=>[...new Uint32Array(Float32Array.from(floats).buffer)]
  *     frames?: import('../webgpu/internal/latency.js').FrameBound }} [assembly]
  */
 function seamed(assembly = {}){
-    const box = machine();
     const gpu = createFakeDevice();
     /** @type {any[]} */
     const presented = [];
     /** @type {string[]} */
     const divergences = [];
+    const here = machineHere({ gpu, divergence: (/** @type {string} */ api,
+        /** @type {string} */ detail)=>void divergences.push(`${api}: ${detail}`) });
+    const box = machine(here);
     const backend = createBackend({
         scratches: testScratch,
         device: gpu.device,
@@ -226,14 +231,10 @@ function seamed(assembly = {}){
         publisher,
         memory: box.services,
         allocate: box.allocate,
-        root: factoryOptions=>createDirect3D10({ ...deviceRooms(), factoryOptions,
-            backend,
-            createSampler: descriptor=>({ kind: 'sampler', descriptor }),
+        root: factoryOptions=>here.createDirect3D10({ factoryOptions, backend,
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
             ...(assembly.frames ? { frames: assembly.frames } : {}),
-            // What GDI draws into lies in the program's memory.
-            ...assembly.gdi ? { guest: { allocate: box.allocate, free: ()=>{},
-                memory: box.services.guest } } : {},
+            guest: { allocate: box.allocate },
         }),
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         gdi: assembly.gdi,
@@ -448,11 +449,10 @@ test('a triangle: buffer, layout and shaders from guest memory draw through the 
 
         assert.deepEqual(h.divergences, []);
         assert.deepEqual(h.gpu.of('draw').map((/** @type {any} */ call)=>call.args), [[3, 1, 0, 0]]);
-        const written = h.gpu.of('writeBuffer').find((/** @type {any} */ call)=>
-            call.buffer.descriptor.label.startsWith('d3d10:buffer#48'));
-        assert.ok(written);
-        assert.deepEqual([...new Uint32Array(written.bytes.buffer, written.bytes.byteOffset, 12)],
-            vertices, 'the guest\'s vertices are what the queue got');
+        const words = h.gpu.of('writeBuffer').filter((/** @type {any} */ { bytes })=>
+            bytes.length >= 48).map((/** @type {any} */ { bytes })=>
+            [...new Uint32Array(bytes.slice(0, 48).buffer)].join());
+        assert.ok(words.includes(vertices.join()), 'the guest\'s vertices are what the queue got');
 
         // The stream reads back as the same pointer, at its stride.
         const streamAt = h.box.place([0]);
@@ -518,15 +518,12 @@ test('a map hands the program guest memory and the unmap reads it back', async()
     assert.equal(h.box.memory.readU32(descOut + 8), D3D10_BIND.CONSTANT_BUFFER);
     assert.equal(h.box.memory.readU32(descOut + 12), D3D10_CPU_ACCESS.WRITE);
 
-    const object = h.publisher.objectAt(buffer);
-    /** @type {{ data?: Uint8Array | null }} */
-    const held = {};
-    assert.equal(object.Map(0, D3D10_MAP.WRITE_NO_OVERWRITE, 0, held), S_OK);
-    const words = new Uint32Array(/** @type {Uint8Array} */ (held.data).buffer,
-        /** @type {Uint8Array} */ (held.data).byteOffset, 4);
-    assert.equal(words[0], 0x11223344, 'the first dword the program wrote');
-    assert.equal(words[3], 0x55667788, 'and the last');
-    object.Unmap(0);
+    assert.equal(h.box.call(buffer, slot(ID3D10BUFFER_SLOTS, 'Map'),
+        [D3D10_MAP.WRITE_NO_OVERWRITE, 0, dataAt]), S_OK);
+    const again = h.box.memory.readU32(dataAt);
+    assert.equal(h.box.memory.readU32(again), 0x11223344, 'the first dword the program wrote');
+    assert.equal(h.box.memory.readU32(again + 12), 0x55667788, 'and the last');
+    h.box.call(buffer, slot(ID3D10BUFFER_SLOTS, 'Unmap'), []);
 });
 
 test('DXGI 1.2 and later: every factory version, a window\'s swap chain from two halves of a'
@@ -2632,8 +2629,9 @@ test('an input layout of no elements is made through the seam from a NULL array'
 
 test('the libraries hand DXGI the window\'s client area for a swap chain asked for at zero',
     ()=>{
-        const box = machine();
         const gpu = createFakeDevice();
+        const here = machineHere({ gpu });
+        const box = machine(here);
         const backend = createBackend({ scratches: testScratch,
             device: gpu.device, queue: gpu.queue,
             presentTo: ()=>{}, now: ()=>0 });
@@ -2643,8 +2641,7 @@ test('the libraries hand DXGI the window\'s client area for a swap chain asked f
             scratches: testScratch,
             graphics: {
                 create: (/** @type {string} */ name, /** @type {any} */ caps)=>(name === 'd3d10'
-                    ? createDirect3D10({ ...deviceRooms(), ...caps, backend,
-                        createSampler: (/** @type {any} */ descriptor)=>({ descriptor }) })
+                    ? here.createDirect3D10({ ...caps, backend })
                     : null),
                 available: ()=>false,
                 card: ()=>videoCard(),
@@ -2704,12 +2701,13 @@ test('multisample quality levels through the seam: a count out of range writes i
 
 test('DXGI names the adapter, the output and the monitor as user32 and Direct3D 9 do'
     + ' (test_get_containing_output, dxgi.c:2494-2513)', ()=>{
-    const box = machine();
+    const here = machineHere({ gpu: createFakeDevice() });
+    const box = machine(here);
     let display = { width: 1280, height: 720, bitsPerPixel: 32 };
     const { libraries } = createGraphicsLibraries({
         scratches: testScratch,
         graphics: { create: (/** @type {string} */ name, /** @type {any} */ caps)=>
-            createDirect3D10({ ...deviceRooms(), ...caps }), available: ()=>false,
+            here.createDirect3D10(caps), available: ()=>false,
         card: ()=>videoCard({ vendor: 'nvidia' }) },
         only: ['D3D10.dll', 'DXGI.dll'],
         memory: box.services,
@@ -2941,7 +2939,7 @@ test('UpdateSubresource hands the device the program\'s bytes in place, copied o
     h.device(device, 'Flush', []);
     await /** @type {any} */ (h.publisher.objectAt(device)).idle();
     const mapped = h.box.place([0, 0]);
-    assert.equal(h.box.call(staging, slot(ID3D10TEXTURE_SLOTS, 'Map'),
+    assert.equal(await h.box.callParked(staging, slot(ID3D10TEXTURE_SLOTS, 'Map'),
         [0, D3D10_MAP.READ, 0, mapped]), S_OK);
     assert.deepEqual([...readMemory(h.box.memory.readU32(mapped), 64)], [...texels]);
     assert.deepEqual(h.divergences, []);

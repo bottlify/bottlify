@@ -182,8 +182,8 @@ pub extern "C" fn unmap(number: u32, place: f64, how: u32) {
 /// Whether a map of a resource waits for bytes on their way. What the frame being made is to bring
 /// it goes now.
 #[no_mangle]
-pub extern "C" fn lands(number: u32) -> bool {
-    device().lands(number)
+pub extern "C" fn lands(number: u32, others: bool) -> bool {
+    device().lands(number, others)
 }
 /// A part of a subresource into another: the room has where it goes, whether there is a box of the
 /// source, and its six words.
@@ -241,7 +241,8 @@ pub extern "C" fn texture_of(number: u32) -> u32 {
     device().texture_of(number)
 }
 /// What a stage no record names is bound, 3 the compute, 4 the hull and 5 the domain one: of 0 its
-/// shader, 1 constants, 2 views, 3 samplers. The room has the first slot, how many, and the objects.
+/// shader, 1 constants, 2 views, 3 samplers, 4 constants in part. The room has the first slot, how
+/// many words, and the objects; of the last, then the first constant seen of each, and how many.
 #[no_mangle]
 pub extern "C" fn set_stage(stage: usize, what: u32, count: usize) {
     device().set_stage(stage, what, given(count + 2));

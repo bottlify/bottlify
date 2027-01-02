@@ -9407,9 +9407,7 @@
   "close: cleared": 1,
   "controls: object answered": 1,
   "debug: arrow handed over": 2,
-  "debug: awaited": 1,
   "debug: object answered": 2,
-  "debug: set or map walked": 1,
   "debug: spread": 3,
   "done: key taken off": 1,
   "family: object answered": 1,
@@ -10121,11 +10119,7 @@
   "windowClientSize: object answered": 1
  },
  "modules/core/src/process/live-dump.js": {
-  "(anonymous): awaited": 2,
   "liveDumpOf: object answered": 1,
-  "pick: arrow handed over": 2,
-  "pick: awaited": 1,
-  "pick: empty default": 1,
   "snapshot: key taken off": 1
  },
  "modules/core/src/process/idle-rounds.js": {

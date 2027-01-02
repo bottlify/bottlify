@@ -157,6 +157,8 @@ pub struct Buffer {
     /// Words that hold how much is in a buffer: where, and the most each may be.
     pub counted: Vec<(u32, u32)>,
     pub laid: Laid,
+    /// The last change of its bytes, of all there were of any buffer's.
+    pub change: u32,
     /// Where the bytes streamed into it are counted, from one.
     pub counter: u32,
     /// The last frame whose commands read it or wrote into it, and the last whose commands wrote: what
@@ -392,7 +394,7 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
                 kept: if held { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
                 known: constant || (counts && known), shaded: false, counted: Vec::new(),
-                laid: Laid::default(), counter: 0, touched: 0, written: 0 })
+                laid: Laid::default(), change: 0, counter: 0, touched: 0, written: 0 })
         }
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
             elements: request.some(), told: NONE }),

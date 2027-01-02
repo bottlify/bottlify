@@ -949,8 +949,9 @@ export function bindAll(from, to){
     for (const name of STAGES)
     {
         to[`${name}SetShader`](asked(`${name}GetShader`).shader);
-        to[`${name}SetConstantBuffers`](0, asked(`${name}GetConstantBuffers`, 0,
-            D3D10_LIMITS.CONSTANT_BUFFER_SLOTS).buffers);
+        const constants = asked(`${name}GetConstantBuffers`, 0,
+            D3D10_LIMITS.CONSTANT_BUFFER_SLOTS);
+        to[`${name}SetConstantBuffers`](0, constants.buffers, constants.first, constants.count);
         to[`${name}SetSamplers`](0, asked(`${name}GetSamplers`, 0,
             D3D10_LIMITS.SAMPLER_SLOTS).samplers);
     }

@@ -126,6 +126,8 @@ impl Device {
         if buffer.is_laid() {
             bytes.read(0, &mut buffer.kept[offset as usize..][..count as usize]);
             buffer.laid.frame = 0;
+            self.frame.changes = self.frame.changes.wrapping_add(1);
+            buffer.change = self.frame.changes;
             return;
         }
         buffer.counted.retain(|&(at, _)| at + 4 <= offset || at >= offset + count);
@@ -276,16 +278,16 @@ impl Device {
         }
     }
 
-    /// Constants the GPU is to write have a buffer of theirs there, as large as a shader may declare:
-    /// what is past their end is zero.
+    /// Constants the GPU is to write have a buffer of theirs there, with room past their end for as
+    /// many as a shader may declare: zeros.
     fn lay_on_gpu(&mut self, number: u32) {
         let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
         if !buffer.is_laid() {
             return;
         }
-        buffer.room = MOST_CONSTANTS;
-        buffer.gpu = self.frame.buffer(MOST_CONSTANTS);
-        self.frame.clear_buffer(buffer.gpu, 0, MOST_CONSTANTS);
+        buffer.room = buffer.size.next_multiple_of(16) + MOST_CONSTANTS;
+        buffer.gpu = self.frame.buffer(buffer.room);
+        self.frame.clear_buffer(buffer.gpu, 0, buffer.room);
         self.taken.clear();
         self.taken.extend_from_slice(&buffer.kept);
         self.taken.resize(buffer.kept.len().next_multiple_of(4), 0);
@@ -733,13 +735,18 @@ impl Device {
     }
     /// Whether bytes are on their way into a resource the program maps, or a frame is yet to read
     /// what is there. Those the frame being made is to bring are not before it goes.
-    pub fn lands(&mut self, number: u32) -> bool {
+    pub fn lands(&mut self, number: u32, others: bool) -> bool {
+        // Only a staged one has bytes to wait for: a map of another that did would be made after
+        // its own unmap, and what the program wrote there lost.
+        if !matches!(self.objects[number as usize].object, Object::Staged(_)) {
+            return false;
+        }
         let of_frame = self.waiting(number).is_some_and(|one| one.frame == self.frame.number
             || one.read == self.frame.number);
         if of_frame {
             self.finish(NONE);
         }
-        self.waiting(number).is_some()
+        self.waiting(number).is_some() || others
     }
 }
 

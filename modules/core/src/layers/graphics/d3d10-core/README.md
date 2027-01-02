@@ -90,6 +90,8 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
   draw runs, and that is said;
 - a pixel shader's `SV_PrimitiveID` with no geometry or domain shader before it, on a GPU without
   `primitive-index`;
+- a window of a constant buffer (`*SetConstantBuffers1`) that only the GPU has the bytes of: what a
+  shader declares past the window's end is what the buffer has there, and not zero;
 - a shared texture seen in a second format;
 - blocks out of a texture whose GPU has none of them: it is kept as the texels they make
   (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which

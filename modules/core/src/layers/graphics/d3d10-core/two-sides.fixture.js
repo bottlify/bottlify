@@ -578,9 +578,8 @@ export function inRust(can){
         /** @param {'CS' | 'HS' | 'DS'} stage
          * @param {'Shader' | 'ConstantBuffers' | 'ShaderResources' | 'Samplers'} what
          * @param {number} start @param {readonly number[]} numbers */
-        setStage: (stage, what, start, numbers)=>drawing.setStage({ CS: STAGE.COMPUTE,
-            HS: STAGE.HULL, DS: STAGE.DOMAIN }[stage], { Shader: BINDS.SHADER,
-            ConstantBuffers: BINDS.CONSTANTS, ShaderResources: BINDS.VIEWS,
+        setStage: (stage, what, start, numbers)=>drawing.setStage(STAGE[stage], {
+            Shader: BINDS.SHADER, ConstantBuffers: BINDS.CONSTANTS, ShaderResources: BINDS.VIEWS,
             Samplers: BINDS.SAMPLERS }[what], start, numbers),
         /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
         setWritten: (start, views, counts)=>drawing.setWritten(3, start, views, counts),
