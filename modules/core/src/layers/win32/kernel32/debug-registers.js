@@ -90,9 +90,9 @@ export function debugGroupOf(guest, at){
 export function noteStep(thread){
     if (thread)
     {
-        const was = thread.debugRegisters ?? clear();
-        thread.debugRegisters = { ...was,
-            dr6: Number(BigInt(was.dr6) & ~DR6_BREAKPOINTS | DR6_STEP) };
+        // Its own record: what gives a thread its registers copies them (`setDebugRegisters`).
+        const own = thread.debugRegisters ??= clear();
+        own.dr6 = Number(BigInt(own.dr6) & ~DR6_BREAKPOINTS | DR6_STEP);
     }
 }
 

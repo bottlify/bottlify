@@ -8,12 +8,12 @@
  * The open files the guest reads by itself (`file-guest.js`): a few rows in its memory, each a
  * window of a file and an open's file pointer. An open has one from a read of the host's until
  * the host does anything else with it, which takes the row, and the pointer, first (`taken`); of
- * a read by itself it has the pointer alone, so that the guest seeks by itself. A window is small
- * at first and large where reads follow one another, and its memory is another open's once its
- * own reads elsewhere (`windowFor`). A file being written, by whatever handle, has its windows
- * emptied (`watchWriters`); one that a view of the program's writes with no call has none. What
- * another process changes, or this one by another name, the file's change word tells, the host
- * and the guest alike.
+ * a read by itself it has the pointer alone, so that the guest seeks by itself.
+ */
+/*
+ * A file being written, by whatever handle, has its windows emptied (`watchWriters`); one that a
+ * view of the program's writes with no call has none. What another process changes, or this one
+ * by another name, the file's change word tells, the host and the guest alike.
  */
 
 import {
@@ -25,7 +25,8 @@ import { guestTarget } from './vfs.js';
 
 export const ROWS = 32;
 const ROW_BYTES = 48;
-/** What a large window has: of every row one, 2 MiB. */
+/** What a large window has, for reads that follow one another: of every row one, 2 MiB. A window's
+ * memory is another open's once its own reads elsewhere. */
 export const LARGE_BYTES = 65536;
 /** A read of more than this has a large window at once, as a small one would hold three of it. */
 const LARGE_FROM = 4096;
