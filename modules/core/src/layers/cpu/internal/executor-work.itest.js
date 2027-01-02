@@ -118,8 +118,9 @@ test('an executor at work says what it interprets with nothing asked of it', asy
         assert.ok(spent.slices > 0 && spent.wallMs > 3000);
         assert.ok(interpreted > 0 && regionPace.instructions > 0 && agoMs >= 0);
         assert.equal(metCode.ran, interpreted);
-        // Its code translated, nothing comes by its event loop: 50 ms between turns, and not 4.
-        const turns = spent.inChainYields + spent.asyncWaits + spent.turnsBetween;
+        // Its code translated, nothing comes by its event loop: 50 ms between turns, and not 4. Where
+        // it waits for the process (`asyncWaits`) that is late, and not a turn it takes.
+        const turns = spent.inChainYields + spent.turnsBetween;
         assert.ok(turns > 0 && turns < spent.wallMs / 20, `${turns} in ${spent.wallMs} ms`);
     }
     finally
