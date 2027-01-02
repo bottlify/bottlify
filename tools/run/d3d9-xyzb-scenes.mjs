@@ -122,3 +122,79 @@ export function xyzbScenes(device, ram, base, rust){
     }
     return scenes;
 }
+
+/** @param {number} turn @param {number} size @param {number} x @param {number} y  row by row */
+const placed = (turn, size, x, y)=>{
+    const c = Math.cos(turn) * size, d = Math.sin(turn) * size;
+    return [c, d, 0, 0, -d, c, 0, 0, 0, 0, 1, 0, x, y, 0, 1];
+};
+const bones = [placed(0.2, 0.7, 0, 0), placed(-0.5, 0.9, 0.25, -0.125),
+    placed(0.9, 0.5, -0.25, 0.25), placed(0, 1.1, 0.125, 0.25)];
+const identity = placed(0, 1, 0, 0);
+/** @param {number[]} m @param {number[]} v */
+const through = (m, v)=>[0, 1, 2].map(i=>m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2]
+    + m[12 + i] * v[3]);
+/** @param {number[][]} terms @param {number[]} shares */
+const mixed = (terms, shares)=>[0, 1, 2].map(i=>
+    shares.reduce((sum, share, n)=>sum + terms[n][i] * share, 0));
+/**
+ * Vertices blended of world matrices by their weights, and beside each (`reference`) the same ones
+ * blended already: a picture of the second is what the first is to draw.
+ */
+export function blendScenes(){
+    /**
+     * @param {string} name @param {number} weights  asked for @param {any} [options]
+     */
+    function blended(name, weights, { lit, tex, clip, fog, points, has = weights } = {}){
+        const fvf = 0x40 | (lit ? 0x10 : 0) | (tex ? 0x100 : 0);
+        const used = Math.min(weights, has);
+        /** @param {boolean} already */
+        const vertices = already=>corners.flatMap(([x, y], k)=>{
+            const own = [0.5, 0.125 * k, 0.25].slice(0, has);
+            const shares = own.slice(0, used);
+            shares.push(1 - shares.reduce((sum, w)=>sum + w, 0));
+            const normal = [0.3 * x, 0.2 * y, -0.9];
+            // By the inverse transposed: of a turn and a size, the matrix by its size twice.
+            const sizes = bones.map(m=>m[0] ** 2 + m[1] ** 2);
+            const at = already ? mixed(bones.map(m=>through(m, [x, y, 0.25, 1])), shares)
+                : [x, y, 0.25];
+            const facing = already ? mixed(bones.map((m, i)=>
+                [...through(m, [...normal.slice(0, 2), 0, 0]).slice(0, 2).map(n=>n / sizes[i]),
+                    normal[2]]), shares) : normal;
+            return [...at.map(word), ...(already ? [] : own.map(word)),
+                ...(lit ? facing.map(word) : []), [0xffe44529, 0xff30d699, 0xff275bcf,
+                    0xfffbc347][k], ...(tex ? [word(0.75), word(0.25)] : [])];
+        });
+        /** @param {boolean} already */
+        const scene = already=>{
+            const data = vertices(already);
+            const state = (/** @type {number} */ rs, /** @type {number} */ value)=>
+                record('SetRenderState', rs, value);
+            return frame(name, record('SetFVF', fvf | (already ? 2 : 2 * has + 4)),
+                ...[2, 3].map(kind=>record('SetTransform', kind, 1, ...identity.map(word))),
+                ...bones.map((m, i)=>
+                    record('SetTransform', 256 + i, 1, ...(already ? identity : m).map(word))),
+                state(151, already ? 0 : weights),
+                ...(lit ? [state(137, 1), state(143, 1),
+                    record('SetLight', 0, 1, 3, ...[1, 1, 1, 1, 0, 0, 0, 0, 0.1, 0.1, 0.1, 1,
+                        0, 0, 0, 0.3, -0.2, 1, 10, 1, 1, 0, 0, 0, 0].map(word)),
+                    record('LightEnable', 0, 1)] : []),
+                ...(clip ? [record('SetClipPlane', 0, 1, ...[1, 0.5, 0, 0.25].map(word)),
+                    state(152, 1)] : []),
+                ...(fog ? [state(28, 1), state(34, 0xff30d699), state(36, 0), state(37, word(0.5)),
+                    state(140, 3), state(48, 1)] : []),
+                ...(points ? [state(154, word(24)), record('DrawPrimitiveUP', 1, 4, 1,
+                    data.length, ...data)] : [draw(data, data.length, weights === 2)]),
+                state(151, 0), record('SetTransform', 256, 1, ...identity.map(word)),
+                state(137, 0), state(143, 0), state(152, 0), state(28, 0), state(140, 0),
+                state(48, 0), state(154, word(1)));
+        };
+        return { ...scene(false), reference: scene(true) };
+    }
+    return [blended('blend/one-weight', 1), blended('blend/two-indexed', 2),
+        blended('blend/three', 3), blended('blend/more-than-it-has', 3, { has: 1 }),
+        blended('blend/fewer-than-it-has', 1, { has: 3 }), blended('blend/lit', 3, { lit: true }),
+        blended('blend/lit-coordinates', 2, { lit: true, tex: true }),
+        blended('blend/clipped', 1, { clip: true }), blended('blend/fogged', 2, { fog: true }),
+        blended('blend/points', 1, { points: true })];
+}

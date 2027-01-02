@@ -156,8 +156,8 @@ fn fixed_fvf(words: &[u32]) -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fixed_attributes(id: u32) -> *const u32 {
-    static mut ATTRS: [[u32; 2]; 13] = [[0, 255]; 13];
+pub unsafe extern "C" fn fixed_attributes(id: u32, blended: u32) -> *const u32 {
+    static mut ATTRS: [[u32; 2]; 14] = [[0, 255]; 14];
     let Ok(d) = declaration(id) else {
         return core::ptr::null();
     };
@@ -175,6 +175,7 @@ pub unsafe extern "C" fn fixed_attributes(id: u32) -> *const u32 {
         d.attribute(0x505),
         d.attribute(0x605),
         d.attribute(0x705),
+        if blended != 0 { d.attribute(1) } else { [0, 255] },
     ];
     // Fixed-function POSITION reads xyz and supplies 1 for w. Preserve the
     // original four-float declaration for stride checks and vertex shaders.
@@ -186,11 +187,12 @@ pub unsafe extern "C" fn fixed_attributes(id: u32) -> *const u32 {
 /// Where a vertex of an FVF has each location, as `fixed_attributes` says it of a declaration. The
 /// draw's key tells what it carries; `sets`: whether its texture coordinates are read.
 #[no_mangle]
-pub unsafe extern "C" fn fvf_attributes(key: u32, fvf: u32, shaded: u32, sets: u32) -> *const u32 {
-    static mut ATTRS: [[u32; 2]; 13] = [[0, 255]; 13];
+pub unsafe extern "C" fn fvf_attributes(key: u32, fvf: u32, shaded: u32, sets: u32,
+    blended: u32) -> *const u32 {
+    static mut ATTRS: [[u32; 2]; 14] = [[0, 255]; 14];
     let screen = key & 16 != 0;
     let fvf_read = if shaded != 0 { 0 } else { fvf };
-    let mut attrs = [[0, 255]; 13];
+    let mut attrs = [[0, 255]; 14];
     attrs[0][1] = if screen { 3 } else { 2 };
     // XYZW occupies four floats. XYZB1..5 put one to five DWORDs before NORMAL and the colors,
     // even with packed indices.
@@ -202,6 +204,9 @@ pub unsafe extern "C" fn fvf_attributes(key: u32, fvf: u32, shaded: u32, sets: u
     } else {
         12
     };
+    if let (true, Some(weights)) = (blended != 0, weights_of(0, fvf)) {
+        attrs[13] = weights;
+    }
     let mut put = |location: u32, kind: u32, bytes: u32| {
         attrs[location as usize] = [offset << 16, kind];
         offset += bytes;
@@ -247,6 +252,12 @@ pub unsafe extern "C" fn release_declaration(id: u32) -> i32 {
     };
     d.id = 0;
     0
+}
+
+/// Where a vertex has the weights of its world matrices, and as how many floats.
+pub fn weights_of(id: u32, fvf: u32) -> Option<[u32; 2]> {
+    let place = if id != 0 { declaration(id).ok()?.attribute(1) } else { from_fvf(fvf).ok()?.0.attribute(1) };
+    (place[1] != 255).then_some(place)
 }
 
 pub fn declaration(id: u32) -> Checked<&'static Declaration> {

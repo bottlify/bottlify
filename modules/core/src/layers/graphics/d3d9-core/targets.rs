@@ -39,6 +39,8 @@ pub struct Bindings {
     pub fog: u32,
     // What the fixed stages' pixels are shaded by (`combiner::number`), 0 for none.
     pub shape: u32,
+    // How many world matrices a vertex is blended of, 0 where it is not.
+    pub blend: u32,
 }
 // Of a sampler's word: a level bias (`sampler`).
 pub const BIASED: u32 = 1 << 30;
@@ -76,6 +78,7 @@ impl Bindings {
         second_stage: 0,
         fog: 0,
         shape: 0,
+        blend: 0,
     };
     pub fn texture(&mut self, stage: u32, texture: u32) -> Checked<()> {
         let slot = sampler_slot(stage)?;
