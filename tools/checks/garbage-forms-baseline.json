@@ -1414,6 +1414,10 @@
   "tightRows: view made": 1,
   "wideFormat: spread": 1
  },
+ "modules/core/src/layers/graphics/webgpu/internal/astc.js": {
+  "(anonymous): arrow handed over": 1,
+  "nearest: arrow handed over": 1
+ },
  "modules/core/src/layers/graphics/webgpu/internal/stage-words.js": {
   "argumentsRead: list answered": 5
  },
@@ -1427,10 +1431,15 @@
   "relabel: object answered": 1,
   "relabel: spread": 1
  },
- "modules/core/src/layers/graphics/d3d8/frame-history.js": {
-  "told: arrow handed over": 2,
-  "told: object answered": 1,
-  "told: spread": 2
+ "modules/core/src/layers/graphics/webgpu/internal/viewport.js": {
+  "viewportState: object answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d8/state-values.js": {
+  "blankLight: object answered": 1,
+  "blankMaterial: object answered": 1,
+  "colour: object answered": 1,
+  "depthWordsOf: list answered": 1,
+  "vector: object answered": 1
  },
  "modules/core/src/layers/graphics/d3d9/validity.js": {
   "volumeCreateResult: arrow handed over": 1
@@ -1458,19 +1467,6 @@
   "writePackedRows: view made": 1,
   "writePixels: view made": 3
  },
- "modules/core/src/layers/graphics/d3d9/shader.js": {
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 2,
-  "accessors: object answered": 1,
-  "constantLimits: object answered": 4,
-  "factsOf: arrow handed over": 4,
-  "factsOf: object answered": 1,
-  "functionOf: arrow handed over": 2,
-  "parseShader: arrow handed over": 1,
-  "parseShader: object answered": 2,
-  "stop: object answered": 1,
-  "versionOf: object answered": 1
- },
  "modules/core/src/layers/graphics/seam/com.js": {
   "#finishBeside: arrow handed over": 1,
   "kindOf: arrow handed over": 3,
@@ -1479,16 +1475,6 @@
  },
  "modules/core/src/layers/graphics/seam/vtables.js": {
   "(anonymous): object answered": 1
- },
- "modules/core/src/layers/graphics/webgpu/internal/viewport.js": {
-  "viewportState: object answered": 1
- },
- "modules/core/src/layers/graphics/d3d8/state-values.js": {
-  "blankLight: object answered": 1,
-  "blankMaterial: object answered": 1,
-  "colour: object answered": 1,
-  "depthWordsOf: list answered": 1,
-  "vector: object answered": 1
  },
  "modules/core/src/system/whole-views.js": {
   "(anonymous): shared length": 1
@@ -1653,6 +1639,62 @@
   "fixedFunctionLayoutOf: spread": 3,
   "fvfOfElements: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/d3d9/shader.js": {
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 2,
+  "accessors: object answered": 1,
+  "constantLimits: object answered": 4,
+  "factsOf: arrow handed over": 4,
+  "factsOf: object answered": 1,
+  "functionOf: arrow handed over": 2,
+  "parseShader: arrow handed over": 1,
+  "parseShader: object answered": 2,
+  "stop: object answered": 1,
+  "versionOf: object answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d8/stateblock.js": {
+  "applyBlock: entries walked": 6,
+  "applyBlock: key taken off": 1,
+  "applyBlock: spread": 1,
+  "captureBlock: set or map walked": 7,
+  "captureBlock: spread": 1,
+  "captureBlock: view made": 1,
+  "captureTextures: set or map walked": 1,
+  "constantFiles: list answered": 1,
+  "fillBlock: set or map walked": 5,
+  "statesNamed: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/webgpu/internal/changed.js": {
+  "changedSpans: empty default": 1,
+  "changedSpans: view made": 4
+ },
+ "modules/core/src/layers/graphics/d3d7/constants.js": {
+  "(anonymous): list answered": 1,
+  "textureOpCaps: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/d3d7/process.js": {
+  "(anonymous): arrow handed over": 4,
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1,
+  "(anonymous): spread": 3,
+  "colourOf: object answered": 1,
+  "coversVertex: arrow handed over": 1,
+  "coversVertex: spread": 1,
+  "has: arrow handed over": 1,
+  "invert: arrow handed over": 4,
+  "processVertices: arrow handed over": 10,
+  "processVertices: view made": 1,
+  "reach: arrow handed over": 1,
+  "reach: object answered": 3,
+  "streamOf: object answered": 1,
+  "transform: arrow handed over": 1,
+  "unit: list answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d8/frame-history.js": {
+  "told: arrow handed over": 2,
+  "told: object answered": 1,
+  "told: spread": 2
+ },
  "modules/core/src/layers/graphics/webgpu/internal/blend-part.js": {
   "blendPart: object answered": 1
  },
@@ -1662,10 +1704,6 @@
   "cut: arrow handed over": 1,
   "get: key taken off": 1,
   "stats: object answered": 1
- },
- "modules/core/src/layers/graphics/webgpu/internal/astc.js": {
-  "(anonymous): arrow handed over": 1,
-  "nearest: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/webgpu/internal/textures.js": {
   "blockInfoOf: object answered": 3,
@@ -1874,10 +1912,6 @@
   "blankUpload: object answered": 1,
   "blankViewport: object answered": 1
  },
- "modules/core/src/layers/graphics/webgpu/internal/changed.js": {
-  "changedSpans: empty default": 1,
-  "changedSpans: view made": 4
- },
  "modules/core/src/layers/graphics/webgpu/internal/word-table.js": {
   "turn: cleared": 1
  },
@@ -2076,7 +2110,6 @@
   "snapshotAsked: arrow handed over": 1,
   "snapshotAsked: spread": 1,
   "snapshotsOf: arrow handed over": 1,
-  "srgbViewFormats: list answered": 2,
   "stageCascade: empty default": 1,
   "stageCascade: object answered": 1,
   "stageCascade: spread": 8,
@@ -2115,40 +2148,6 @@
   "writeChecks: arrow handed over": 1,
   "writeChecks: awaited": 8,
   "writesDepth: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/d3d8/stateblock.js": {
-  "applyBlock: entries walked": 6,
-  "applyBlock: key taken off": 1,
-  "applyBlock: spread": 1,
-  "captureBlock: set or map walked": 7,
-  "captureBlock: spread": 1,
-  "captureBlock: view made": 1,
-  "captureTextures: set or map walked": 1,
-  "constantFiles: list answered": 1,
-  "fillBlock: set or map walked": 5,
-  "statesNamed: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/d3d7/constants.js": {
-  "(anonymous): list answered": 1,
-  "textureOpCaps: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/d3d7/process.js": {
-  "(anonymous): arrow handed over": 4,
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1,
-  "(anonymous): spread": 3,
-  "colourOf: object answered": 1,
-  "coversVertex: arrow handed over": 1,
-  "coversVertex: spread": 1,
-  "has: arrow handed over": 1,
-  "invert: arrow handed over": 4,
-  "processVertices: arrow handed over": 10,
-  "processVertices: view made": 1,
-  "reach: arrow handed over": 1,
-  "reach: object answered": 3,
-  "streamOf: object answered": 1,
-  "transform: arrow handed over": 1,
-  "unit: list answered": 1
  },
  "modules/core/src/layers/graphics/d3d8/process.js": {
   "(anonymous): list answered": 2,
@@ -4255,9 +4254,9 @@
   "atomicCountersOf: arrow handed over": 2,
   "checkImageStages: arrow handed over": 1,
   "inOrder: list answered": 1,
+  "list: arrow handed over": 2,
   "shapeOf: arrow handed over": 1,
-  "stagesOf: object answered": 1,
-  "storageBlocksOf: arrow handed over": 2
+  "stagesOf: object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/glsl-link-tess.js": {
   "(anonymous): list answered": 2,
@@ -4283,6 +4282,7 @@
   "linkProgram: entries walked": 1,
   "linkProgram: object answered": 4,
   "linkProgram: spread": 6,
+  "list: arrow handed over": 3,
   "localSizeOf: arrow handed over": 4,
   "localSizeOf: list answered": 1,
   "mergeStage: arrow handed over": 2,
@@ -4297,7 +4297,6 @@
   "subroutinesOf: arrow handed over": 8,
   "subroutinesOf: object answered": 1,
   "subroutinesOf: spread": 1,
-  "uniformBlocksOf: arrow handed over": 3,
   "uniformBlocksOf: object answered": 1,
   "usedOf: arrow handed over": 1,
   "usedOf: list answered": 1,
@@ -6134,9 +6133,8 @@
   "shownCard: object answered": 1
  },
  "modules/core/src/layers/graphics/module.js": {
-  "(anonymous): arrow handed over": 2,
+  "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
-  "(anonymous): spread": 1,
   "blocksFor: object answered": 1,
   "broughtNow: arrow handed over": 3,
   "broughtNow: awaited": 1,

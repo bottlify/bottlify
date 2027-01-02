@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
 import { RESERVE_BYTES } from '../../cache/scratch.js';
+import { devicesRun } from '../../cache/testing.fixture.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createRenderer } from '../d3d8/render.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
@@ -193,7 +194,7 @@ async function direct3D10(eleven, refuse, reserved){
     /** @type {string[]} */
     const lost = [];
     const root = recordedDirect3D10(createDirect3D10, { ...own.services, guest: guest.storage,
-        holdPages: guest.shared.holdPages },
+        run: devicesRun, holdPages: guest.shared.holdPages },
     playedAtOnce(playedDirect3D10(createDirect3D10, { ...rooms.services,
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),

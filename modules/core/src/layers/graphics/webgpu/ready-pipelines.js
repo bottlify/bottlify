@@ -27,8 +27,10 @@ import { utf8 } from '../../../system/text.js';
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
 export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
-const FORMAT = 1;
+const FORMAT = 2;
 const NOTHING_ASKED = Object.freeze({});
+/** The parts a run keeps after its first body, each what came since the last, before one of all. */
+const MOST_PARTS = 64;
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
 const IDLE_RUNS = 1;
 
@@ -39,7 +41,7 @@ const nameOf = text=>`${text.length}-${fnv1aString(text)}-${fnv1aString(`${text.
 const plain = (name, value)=>(name === 'label' || value === null && name === 'constants'
     ? undefined : value);
 
-/** The names of a recipe's texts. cold: as a run begins and as it is kept.
+/** The names of a recipe's texts. cold: as a run begins.
  * @param {string} key @returns {string[]} */
 const textsOf = key=>{
     const { vertex, fragment } = JSON.parse(key);
@@ -53,12 +55,12 @@ const aFrame = ()=>new Promise(go=>{
 
 /**
  * @param {any} device  its pipelines are made through this from now on
- * @param {{ keep?: (bytes: Uint8Array) => Promise<boolean> | undefined,
+ * @param {{ keep?: (bytes: Uint8Array, part: number) => Promise<boolean> | undefined,
  *     most?: { pipelines: number, text: number }, now?: () => number,
  *     turn?: () => Promise<void> }} [options]  `turn`: settled when the next may be made, a frame
  *     later: loading has the GPU's process to itself between them; `keep`: takes what the next
  *     run is to begin with, a while after the last was asked for and as the program's last device
- *     goes
+ *     goes: all of it as part 0, or what came since under the next number
  */
 export function readyPipelines(device, options = NOTHING_ASKED){
     const { most = MOST, now = ()=>performance.now(), turn = aFrame } = options;
@@ -71,10 +73,24 @@ export function readyPipelines(device, options = NOTHING_ASKED){
      * @type {Map<string, { text: string, module: any }>} */
     const texts = new Map();
     /** By recipe: made, being made or neither, the runs since one asked for it.
-     * @type {Map<string, { pipeline: any, making: Promise<any> | null, idle: number }>} */
+     * @type {Map<string, { pipeline: any, making: Promise<any> | null, idle: number,
+     *     names: string[] }>} */
     const recipes = new Map();
     /** Those this run asked for, in that order. @type {Set<string>} */
     const used = new Set();
+    /** Of the body of all and its parts: the recipes, and the characters of their texts. */
+    const size = { recipes: 0, text: 0 };
+    /** Those asked for since the last was kept. @type {string[]} */
+    let fresh = [];
+    /** The names of the texts kept by this run, in the body of all or a part after it.
+     * @type {Set<string>} */
+    const written = new Set();
+    /** What its parts are told from another run's by, and how many it kept. */
+    let run = 0;
+    let lastRun = 0;
+    let parts = 0;
+    /** Those the last run kept, to be made. @type {string[]} */
+    let waiting = [];
     let changed = false;
     let closed = false;
     /** @type {ReadyFigures} */
@@ -171,8 +187,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             return one;
         }
-        recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0 });
+        recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0,
+            names: /** @type {string[]} */ (recipe.names.filter(Boolean)) });
         used.add(recipe.key);
+        fresh.push(recipe.key);
         keep && later.came();
         changed = true;
         return one;
@@ -219,18 +237,21 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             fragment: fragment && { ...fragment, module: moduleOf(fragment.module) } });
     };
     /** The last run's, one at a time: the GPU's process has the program's own work as well.
-     * @param {string[]} waiting */
-    const makeWaiting = async waiting=>{
+     * @param {string[]} all */
+    const makeWaiting = async all=>{
         // As the last run came to them: a menu's before a battle's.
         /** How many are to be made of each text yet: its module goes with the last of them.
          * @type {Map<string, number>} */
         const uses = new Map();
-        for (const name of waiting.flatMap(textsOf))
+        for (const key of all)
         {
-            uses.set(name, (uses.get(name) ?? 0) + 1);
+            for (const name of recipes.get(key)?.names ?? [])
+            {
+                uses.set(name, (uses.get(name) ?? 0) + 1);
+            }
         }
-        const over = (/** @type {string} */ key)=>{
-            for (const name of textsOf(key))
+        const over = (/** @type {string[]} */ names)=>{
+            for (const name of names)
             {
                 const left = (uses.get(name) ?? 1) - 1;
                 uses.set(name, left);
@@ -238,19 +259,20 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                 text && (text.module = null);
             }
         };
-        for (const [i, key] of waiting.entries())
+        for (const [i, key] of all.entries())
         {
-            figures.making = waiting.length - i;
+            figures.making = all.length - i;
             await turn();
             if (closed)
             {
                 return;
             }
             const one = recipes.get(key);
+            const names = one?.names ?? textsOf(key);
             // Asked for by now, and made in the asking.
             if (!one || used.has(key))
             {
-                over(key);
+                over(names);
                 continue;
             }
             device.pushErrorScope?.('validation');
@@ -278,11 +300,44 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                 changed = true;
             }
             one.making = null;
-            over(key);
+            over(names);
         }
         figures.making = 0;
     };
 
+    /** @param {readonly (readonly [string, number])[]} all  recipes and their runs idle
+     * @param {number} part  0 for the body of all */
+    const bodyOf = (all, part)=>{
+        /** @type {Record<string, string>} */
+        const named = {};
+        /** @type {(readonly [string, number])[]} */
+        const pipelines = [];
+        for (const one of all)
+        {
+            const names = recipes.get(one[0])?.names ?? [];
+            for (const name of names)
+            {
+                size.text += written.has(name) ? 0 : texts.get(name)?.text.length ?? 0;
+            }
+            if (size.recipes === most.pipelines || size.text > most.text)
+            {
+                break;
+            }
+            for (const name of names)
+            {
+                if (!written.has(name))
+                {
+                    written.add(name);
+                    named[name] = texts.get(name)?.text ?? '';
+                }
+            }
+            pipelines.push(one);
+            size.recipes++;
+        }
+        figures.kept = size.recipes;
+        fresh = [];
+        return utf8.encode(JSON.stringify({ format: FORMAT, run, part, pipelines, texts: named }));
+    };
     /** What the next run is to begin with, null where nothing was asked for since. */
     const kept = ()=>{
         if (!changed)
@@ -290,11 +345,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             return null;
         }
         changed = false;
-        /** @type {Record<string, string>} */
-        const named = {};
-        /** @type {[string, number][]} */
-        const pipelines = [];
-        let length = 0;
+        parts = 0;
+        run = Math.floor(Math.random() * 2 ** 30);
+        written.clear();
+        size.recipes = size.text = 0;
         /** @type {[string, number][]} */
         const all = [];
         for (const key of used)
@@ -305,68 +359,83 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             used.has(key) || idle >= IDLE_RUNS || all.push([key, idle + 1]);
         }
-        for (const [key, idle] of all)
-        {
-            const names = textsOf(key);
-            for (const name of names)
-            {
-                length += named[name] ? 0 : texts.get(name)?.text.length ?? 0;
-            }
-            if (pipelines.length === most.pipelines || length > most.text)
-            {
-                break;
-            }
-            for (const name of names)
-            {
-                named[name] = texts.get(name)?.text ?? '';
-            }
-            pipelines.push([key, idle]);
-        }
-        figures.kept = pipelines.length;
-        return utf8.encode(JSON.stringify({ format: FORMAT, pipelines, texts: named }));
+        return bodyOf(all, 0);
     };
-    const keepNow = async()=>{
-        const bytes = closed ? null : kept();
+    /** @param {Uint8Array | null} bytes @param {number} part */
+    const give = async(bytes, part)=>{
         try
         {
-            bytes && await keep?.(bytes) === false && figures.unkept++;
+            bytes && await keep?.(bytes, part) === false && figures.unkept++;
         }
         catch {
             // The cache went first: the next run makes them as its draws ask.
             figures.unkept++;
         }
     };
-    const later = keptLater(()=>void keepNow(), now);
+    const keepNow = ()=>give(closed ? null : kept(), 0);
+    /** In a pause of the asking: all of it once, then what came since alone, as the whole again
+     * was megabytes of text to throw away for a pipeline or two. */
+    const keepMore = ()=>{
+        if (run === 0 || parts === MOST_PARTS)
+        {
+            return keepNow();
+        }
+        return give(closed || fresh.length === 0 ? null
+            : bodyOf(fresh.map(key=>/** @type {const} */ ([key, 0])), ++parts), parts);
+    };
+    const later = keptLater(()=>void keepMore(), now);
 
     return {
         kept,
         /**
-         * Begins to make what the last run kept (`kept`): what is no such body is nothing.
+         * Takes a body the last run kept: what is no such body is nothing.
          *
-         * @param {Uint8Array | null} bytes
-         * @returns {Promise<void>}  once all of them are made
+         * @param {Uint8Array | null} bytes @param {number} [part]  the number it was kept under
+         * @returns {boolean}  whether there may be a part after it
          */
-        begin(bytes){
-            /** @type {string[]} */
-            const waiting = [];
+        take(bytes, part = 0){
             try
             {
                 const last = bytes ? JSON.parse(utf8.decode(bytes)) : null;
-                const own = last?.format === FORMAT;
-                for (const [key, idle] of own ? last.pipelines : [])
+                if (last?.format !== FORMAT || last.part !== part
+                    || (part > 0 && last.run !== lastRun))
                 {
-                    recipes.has(key) || recipes.set(key, { pipeline: null, making: null, idle })
-                        && waiting.push(key);
+                    return false;
                 }
-                for (const [name, text] of Object.entries(own ? last.texts : {}))
+                lastRun = last.run;
+                for (const [name, text] of Object.entries(last.texts))
                 {
                     texts.has(name) || texts.set(name, { text, module: null });
                 }
+                for (const [key, idle] of last.pipelines)
+                {
+                    const known = recipes.get(key);
+                    if (known)
+                    {
+                        known.idle = Math.min(known.idle, idle);
+                        continue;
+                    }
+                    recipes.set(key, { pipeline: null, making: null, idle, names: textsOf(key) });
+                    waiting.push(key);
+                }
+                return true;
             }
             catch {
                 // A body cut short: this run keeps a new one.
+                return false;
             }
-            return makeWaiting(waiting);
+        },
+        /**
+         * Begins to make what was taken, and what is in `bytes`.
+         *
+         * @param {Uint8Array | null} [bytes]
+         * @returns {Promise<void>}  once all of them are made
+         */
+        begin(bytes = null){
+            this.take(bytes);
+            const all = waiting;
+            waiting = [];
+            return makeWaiting(all);
         },
         figures: ()=>({ ...figures }),
         /** What was asked for since is kept now: the program's last device went. */

@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScratches } from '../../cache/scratch.js';
-import { testCache, testScratch } from '../../cache/testing.fixture.js';
+import { devicesRun, testCache, testScratch } from '../../cache/testing.fixture.js';
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP, D3D10_SDK_VERSION, D3D10_USAGE, DXGI_FORMAT, S_OK,
 } from '../d3d10/constants.js';
@@ -66,7 +66,7 @@ async function run(seed, recorded, eleven, bits){
             said.push(`${api}: ${detail}`) };
     const root = recorded
         ? recordedDirect3D10(createDirect3D10, { ...holding(own), compressedTextures: true,
-            guest: guest.storage, holdPages: guest.shared.holdPages },
+            guest: guest.storage, run: devicesRun, holdPages: guest.shared.holdPages },
         playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
             borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
         guest.shared))
@@ -403,7 +403,7 @@ async function loads(recorded, bits){
             void said.push(detail) };
     const root = recorded
         ? recordedDirect3D10(createDirect3D10, { holds, compressedTextures: true,
-            guest: guest.storage, holdPages: guest.shared.holdPages },
+            guest: guest.storage, run: devicesRun, holdPages: guest.shared.holdPages },
         playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
             borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
         guest.shared))

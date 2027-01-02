@@ -21,13 +21,11 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws
     import.meta.url));
 
 /**
- * The worker's bytes a frame of 690 draws, at most: 38 KB (the tree made 137 to 144,
- * then 85 to 87, then 62 to 68 with an argument list a call record, then 60 to 64 with
- * three views and the pieces a ring run, then 55 to 59 with views of each batch and each page
- * read, then 51 to 53). Counted after twelve frames, once compiling has settled: counted
- * after three, the code tiered later beside other work and the number moved with the load.
+ * The worker's KB a frame of 690 draws, at most: 20 to 21 now. Counted after twelve frames, once
+ * compiling has settled: counted after three, the code tiered later beside other work and the
+ * number moved with the load.
  */
-const FRAME_KB = 46;
+const FRAME_KB = 26;
 
 /**
  * The engine's, in the GL calls, watching the program's writes by the processor's write

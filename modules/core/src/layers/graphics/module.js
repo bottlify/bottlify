@@ -1260,6 +1260,7 @@ export function createGraphicsModule(){
                 // `caps.factoryOptions`: the seam's window and display answers.
                 /** @returns {any} */
                 d3d10: (/** @type {any} */ caps)=>direct3d10({
+                    run: services.run,
                     factoryOptions: caps?.factoryOptions,
                     // Each resource's bytes, held in the run's cache; the played
                     // side in the graphics worker holds its own under the root's

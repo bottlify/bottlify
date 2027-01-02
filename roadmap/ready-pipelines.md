@@ -22,7 +22,8 @@ knows.
 - **Key**: that JSON, so what is handed over is what was asked for to the letter. A build of ours
   that translates a shader otherwise asks for another text and finds nothing: no version to keep.
 - **Where**: one body of the run's cache kept for the next run (`disk: 'kept'`), as the D3DX
-  compiles are, under the bottle's name and the device's features. WGSL texts are in it once each,
+  compiles are, under the bottle's name and the device's features. All of it is written in the first
+  pause and as the program's last device goes, and in the pauses between a part with what came since. WGSL texts are in it once each,
   and a text is compared whole before a pipeline of it is handed over, its hash being a name.
 - **Limit**: 1,024 pipelines and 4 MB of text, this run's before others; one that two runs in a row
   did not ask for goes, as what is made of it is memory of the GPU's process.

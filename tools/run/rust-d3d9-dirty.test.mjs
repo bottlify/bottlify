@@ -12,6 +12,7 @@ import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/dev
 import { bindings } from '../../modules/core/src/layers/graphics/d3d9-core/live/bindings.mjs';
 import { commandSlot, runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DFMT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -39,7 +40,7 @@ for (const volume of [false, true])
             return result.texture;
         };
         const target = make(), control = make();
-        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+        const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
         assert.equal(core.reset(8, 8), 0);
         assert.ok(core.create_image(17, 8, 8, volume ? 4 : 1, 1, volume ? 4 : 2,
             0, D3DFMT.A8R8G8B8, 2, 0) > 0);

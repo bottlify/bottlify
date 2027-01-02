@@ -1,13 +1,13 @@
 /*
- * Copyright © 2027 Bottlify Project
+ * Copyright © 2026 Bottlify Project
  * Licensed under the Mozilla Public License, version 2.0
  * See LICENSE for details
  */
 
 /**
- * What a device's contexts hold bound, in the run's memory, kept by a walk in Rust over the records
- * of the program's ring (`lib.rs`): an object is a number here, and a record names it by the
- * program's pointer. Nothing of it is joined yet (roadmap/d3d10-recorded-in-rust.md).
+ * What a device's contexts hold bound, in the run's memory, kept in Rust (`lib.rs`): blocks of
+ * words, one a context, and a row for each object bound. `bound.js` is the state a device has of
+ * it, with an object for each number.
  */
 
 import { bufferReaching } from '@bottlify/cellar';
@@ -18,19 +18,34 @@ import { BINDINGS_32, BINDINGS_64 } from './bindings.bytes.js';
 export const KEEPS_ALL = 1;
 export const KEEPS_RASTERIZER = 2;
 
-/** @typedef {{ walk: (head: number, context: number, at: number, end: number) => number,
- *     name: (head: number, pointer: number, object: number) => void,
- *     drawn: (head: number, context: number, count: number, instances: number) => void,
- *     fresh: (context: number) => void }} Calls */
+/** The numbers of the objects one run names, and the rows, there is room for at first: made twice
+ * as much each time it is short. */
+const NAMED = 1 << 10;
+const FIRST_ROWS = 256;
 
+/** What is said of a context in the module, as told by words.
+ *
+ * @typedef {{ walk: (head: number, context: number, at: number, end: number) => number,
+ *     drawn: (head: number, context: number, count: number, instances: number) => void,
+ *     fresh: (context: number) => void,
+ *     copy: (from: number, to: number, count: number) => void,
+ *     names: (context: number, into: number) => number,
+ *     has: (context: number, object: number) => number }} Kept */
 /**
- * @param {import('../../../../system/slot-rows.js').Run} run
- * @param {{ objects: number, keeps: number }} how  how many objects there may be at once, and what
- *     a context keeps alive
+ * What binds there and lets go.
+ *
+ * @typedef {{ bind: (head: number, at: number, count: number, list: number) => void,
+ *     bind_views: (head: number, context: number, at: number, count: number, list: number) => void,
+ *     bind_targets: (head: number, context: number, count: number, depth: number,
+ *         list: number) => void,
+ *     bind_rasterizer: (head: number, context: number, object: number) => void,
+ *     hold_all: (head: number, context: number, more: number) => void }} Binds
  */
-export function createBindings(run, { objects, keeps }){
+
+/** @param {import('../../../../system/slot-rows.js').Run} run */
+export function createBindings(run){
     const exports = rustModule(run.memory, BINDINGS_32, BINDINGS_64);
-    const calls = /** @type {Calls} */ (/** @type {unknown} */ (exports));
+    const calls = /** @type {Kept & Binds} */ (/** @type {unknown} */ (exports));
     /** @type {Record<string, number>} */
     const layout = {};
     for (const [name, value] of Object.entries(exports))
@@ -40,48 +55,69 @@ export function createBindings(run, { objects, keeps }){
             layout[name] = value();
         }
     }
-    /** @type {number[]} */
-    const places = [];
+    /** @type {Set<number>} */
+    const places = new Set();
     /** @param {number} words */
     const placed = words=>{
         const at = run.place(words * 4, { name: 'binds' });
-        places.push(at);
+        places.add(at);
         return new Uint32Array(bufferReaching(run.memory, at + words * 4), at, words).fill(0);
     };
-    // Half empty at the most: a pointer is found in a look or two.
-    const pairs = 2 ** Math.ceil(Math.log2(objects * 2));
+    /** @param {Uint32Array} words */
+    const give = words=>{
+        places.delete(words.byteOffset); // cold: a context, a copy or outgrown room ends.
+        run.give(words.byteOffset);
+    };
     const head = placed(layout.HEAD);
-    const rows = placed((objects + 1) * layout.ROW);
-    const names = placed(pairs * 2);
-    head[layout.ROWS] = rows.byteOffset / 4;
-    head[layout.ROW_COUNT] = objects + 1;
-    head[layout.NAMES] = names.byteOffset / 4;
-    head[layout.MASK] = pairs - 1;
-    head[layout.KEEPS] = keeps;
     const at = head.byteOffset / 4;
+    let rows = placed(FIRST_ROWS * layout.ROW);
+    let named = placed(NAMED);
+    head[layout.ROWS] = rows.byteOffset / 4;
+    head[layout.NAMED] = named.byteOffset / 4;
     return {
         layout: Object.freeze(layout),
+        calls,
         head,
-        rows,
+        /** The head's word, which every call is given first. */
+        at,
+        get rows(){
+            return rows;
+        },
+        /** How many rows there are, the first of them nobody's. */
+        get count(){
+            return rows.length / layout.ROW;
+        },
+        get named(){
+            return named;
+        },
+        /** Room for the rows of twice as many. */
+        grow(){
+            const more = placed(rows.length * 2);
+            calls.copy(rows.byteOffset / 4, more.byteOffset / 4, rows.length);
+            give(rows);
+            rows = more;
+            head[layout.ROWS] = rows.byteOffset / 4;
+        },
+        /** Room for the numbers of as many objects, what was there gone. @param {number} count */
+        room(count){
+            if (count > named.length)
+            {
+                give(named);
+                named = placed(Math.max(count, named.length * 2));
+                head[layout.NAMED] = named.byteOffset / 4;
+            }
+        },
         /** A context's block, fresh. */
         context(){
             const block = placed(layout.BLOCK);
             calls.fresh(block.byteOffset / 4);
             return block;
         },
-        /** What a pointer of the program's names, 0 for nothing. @param {number} pointer
-         * @param {number} object */
-        name: (pointer, object)=>calls.name(at, pointer, object),
-        /**
-         * Walks records, and says where it stopped: at `end`, or where the host has lists to empty
-         * first, or a record to refuse.
-         *
-         * @param {Uint32Array} block @param {number} from  a word of the run's memory
-         * @param {number} end
-         */
-        walk: (block, from, end)=>calls.walk(at, block.byteOffset / 4, from, end) >>> 0,
+        placed,
+        give,
         dispose(){
-            places.splice(0).forEach(place=>run.give(place));
+            places.forEach(place=>run.give(place));
+            places.clear();
         },
     };
 }
